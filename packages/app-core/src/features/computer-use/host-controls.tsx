@@ -25,18 +25,26 @@ type T = (key: Key, vars?: Vars) => string;
 
 /**
  * The broker's global stop hotkey, which works from any app (Dewee's own shortcut works only
- * while Dewee is in front). Windows runs no broker, so it shares Linux's words.
+ * while Dewee is in front). A system the app has no name for shares Linux's words.
  */
 export const GLOBAL_STOP_KEYS: Record<ComputerUsePlatform, { keys: string; spoken: string }> = {
   macos: { keys: "⌃⌥⌘.", spoken: "Control+Option+Command+Period" },
   linux: { keys: "Ctrl+Alt+Super+.", spoken: "Ctrl+Alt+Super+Period" },
+  windows: { keys: "Ctrl+Alt+Shift+.", spoken: "Ctrl+Alt+Shift+Period" },
   other: { keys: "Ctrl+Alt+Super+.", spoken: "Ctrl+Alt+Super+Period" },
+};
+
+const PROVIDER_UNAVAILABLE: Record<ComputerUsePlatform, Key> = {
+  macos: "unavailable.provider-unavailable.macos",
+  linux: "unavailable.provider-unavailable.linux",
+  windows: "unavailable.provider-unavailable.windows",
+  other: "unavailable.provider-unavailable.macos",
 };
 
 function unavailableLine(view: ComputerUseView, t: T): string {
   const reason = view.unavailable ?? "failed";
   if (reason === "provider-unavailable") {
-    return t(view.platform === "linux" ? "unavailable.provider-unavailable.linux" : "unavailable.provider-unavailable.macos");
+    return t(PROVIDER_UNAVAILABLE[view.platform]);
   }
   return t(`unavailable.${reason}`);
 }

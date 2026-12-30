@@ -33,12 +33,17 @@ pub struct StopKeys {
 }
 
 /// The stop keys on this system: on macOS Control-Option-Command-Period, on Linux
-/// Ctrl+Alt+Super+Period (the broker's providers register these).
+/// Ctrl+Alt+Super+Period, on Windows Ctrl+Alt+Shift+Period, as Windows keeps the Windows
+/// key's shortcuts for itself (the broker's providers register these).
 pub fn stop_keys(os: Os) -> StopKeys {
     match os {
         Os::Mac(_) => StopKeys {
             global: "⌃⌥⌘.",
             in_app: "⌘⇧.",
+        },
+        Os::Windows => StopKeys {
+            global: "Ctrl+Alt+Shift+.",
+            in_app: "Ctrl+Shift+.",
         },
         Os::Linux | Os::Other => StopKeys {
             global: "Ctrl+Alt+Super+.",
@@ -545,9 +550,9 @@ pub type Done = Box<dyn FnOnce(bool) + Send>;
 pub struct Dismiss(Option<Box<dyn FnOnce() + Send>>);
 
 impl Dismiss {
-    // Systems without a broker (Windows) show no prompt, so only tests close one there.
+    // Systems without a broker show no prompt, so only tests close one there.
     #[cfg_attr(
-        not(any(target_os = "macos", target_os = "linux", test)),
+        not(any(target_os = "macos", target_os = "linux", windows, test)),
         allow(dead_code)
     )]
     pub fn new(close: impl FnOnce() + Send + 'static) -> Self {
@@ -826,6 +831,13 @@ mod tests {
             stop_keys(Os::Linux),
             StopKeys {
                 global: "Ctrl+Alt+Super+.",
+                in_app: "Ctrl+Shift+."
+            }
+        );
+        assert_eq!(
+            stop_keys(Os::Windows),
+            StopKeys {
+                global: "Ctrl+Alt+Shift+.",
                 in_app: "Ctrl+Shift+."
             }
         );

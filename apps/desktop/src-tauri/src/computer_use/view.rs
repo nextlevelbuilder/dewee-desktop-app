@@ -91,6 +91,7 @@ impl GrantFailed {
 pub enum Platform {
     Macos,
     Linux,
+    Windows,
     Other,
 }
 

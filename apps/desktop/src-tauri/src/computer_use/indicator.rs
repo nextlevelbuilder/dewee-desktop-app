@@ -15,8 +15,11 @@ use super::view::PausedBy;
 use super::wire::ActiveGrant;
 
 /// Whether the person can see the indicator, as far as the system tells.
-// Only the windows of macOS and Linux report it.
-#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+// Only the windows of macOS, Linux and Windows report it.
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux", windows)),
+    allow(dead_code)
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Seen {
     Yes,
@@ -26,8 +29,11 @@ pub enum Seen {
 }
 
 /// What the indicator's window tells the supervisor.
-// Only the windows of macOS and Linux report it.
-#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+// Only the windows of macOS, Linux and Windows report it.
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux", windows)),
+    allow(dead_code)
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     /// The person pressed Stop.
@@ -36,7 +42,10 @@ pub enum Event {
 }
 
 /// A rectangle on screen.
-#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux", windows)),
+    allow(dead_code)
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Area {
     pub x: i32,
@@ -45,7 +54,10 @@ pub struct Area {
     pub height: i32,
 }
 
-#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux", windows)),
+    allow(dead_code)
+)]
 impl Area {
     fn size(self) -> i64 {
         i64::from(self.width.max(0)) * i64::from(self.height.max(0))
@@ -92,8 +104,8 @@ impl Area {
 
     /// Whether `over` hides half of Stop, or more than half of the whole window: a tooltip
     /// at its edge does not take it away from the person.
-    // macOS answers this itself (`occlusionState`), so only the X11 window asks.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    // macOS answers this itself (`occlusionState`), so only the X11 and Windows windows ask.
+    #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
     pub fn hidden_by(self, stop: Area, over: &[Area]) -> bool {
         (stop.size() > 0 && stop.within(over) * 2 >= stop.size())
             || self.within(over) * 2 > self.size()
@@ -340,8 +352,40 @@ fn civil(at_ms: u64) -> Option<Civil> {
     })
 }
 
+#[cfg(windows)]
+fn civil(at_ms: u64) -> Option<Civil> {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+
+    // A FILETIME counts 100 ns from 1601.
+    let ticks = at_ms
+        .checked_mul(10_000)?
+        .checked_add(116_444_736_000_000_000)?;
+    let file = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    // SAFETY: an all-zero SYSTEMTIME is a valid value, read only after it was filled.
+    let (mut utc, mut local): (SYSTEMTIME, SYSTEMTIME) = unsafe { std::mem::zeroed() };
+    // SAFETY: both point to live values of this function.
+    let filled = unsafe {
+        FileTimeToSystemTime(&file, &mut utc) != 0
+            // A null time zone is the one this computer is set to.
+            && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) != 0
+    };
+    filled.then(|| {
+        (
+            i32::from(local.wYear),
+            i32::from(local.wMonth),
+            i32::from(local.wDay),
+            i32::from(local.wHour),
+            i32::from(local.wMinute),
+        )
+    })
+}
+
 /// No broker runs here, so there is never a grant to tell the time of.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn civil(_at_ms: u64) -> Option<Civil> {
     None
 }

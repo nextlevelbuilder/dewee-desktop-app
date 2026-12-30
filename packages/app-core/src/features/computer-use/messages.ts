@@ -40,7 +40,7 @@ export const computerUseMessages = defineMessages({
     statusRunning: "Ready. Agents can ask to use this computer.",
     tryAgain: "Try again",
     "unavailable.not-in-this-build": "Computer Use is not available in this build.",
-    "unavailable.unsupported-platform": "Computer Use is not available on this system yet. It works on macOS and Linux.",
+    "unavailable.unsupported-platform": "Computer Use is not available on this system yet. It works on macOS, Linux and Windows.",
     "unavailable.macos-too-old": "Computer Use needs macOS 12.3 or later.",
     "unavailable.missing": "Computer Use is not included in this build.",
     "unavailable.could-not-start": "Computer Use could not start.",
@@ -51,6 +51,7 @@ export const computerUseMessages = defineMessages({
       "Dewee cannot see or control the screen. Check screen recording and accessibility permissions, then try again.",
     "unavailable.provider-unavailable.linux":
       "Dewee cannot see or control the screen. Computer Use on Linux needs PipeWire 1.0 or later (Ubuntu 24.04, Fedora 40 or later).",
+    "unavailable.provider-unavailable.windows": "Dewee cannot see or control the screen. Unlock this computer, then try again.",
     "unavailable.failed": "Computer Use could not start.",
     "unavailable.kept-ending": "Computer Use stopped working, so Dewee turned it off for now.",
     "unavailable.gateway-address-refused":
@@ -94,6 +95,8 @@ export const computerUseMessages = defineMessages({
     keepAwake: "Keep this computer awake while an agent is working",
     keepAwakeHint:
       "Off by default, and only for one session of an agent’s access. The computer does not sleep or lock itself, so it stays unlocked while you are away, until the time you choose. Stop, locking the screen or the end of the access turns it off.",
+    "keepAwakeHint.windows":
+      "Off by default, and only for one session of an agent’s access. The computer does not go to sleep until the time you choose, though a screen saver or your organisation’s lock can still lock it. Stop, locking the screen or the end of the access turns it off.",
     keepAwakeFor: "For how long",
     "keepAwake.30": "30 minutes",
     "keepAwake.60": "1 hour",
@@ -102,6 +105,7 @@ export const computerUseMessages = defineMessages({
     keepAwakeStart: "Keep awake",
     keepAwakeStop: "Let it sleep",
     keepAwakeHolding: "Keeping this computer awake and unlocked until {time}.",
+    "keepAwakeHolding.windows": "Keeping this computer awake until {time}.",
     keepAwakeWaiting: "Chosen until {time}. It starts when an agent has access.",
     "keepAwakeEnded.expired": "Keep awake ended: the time you chose ran out.",
     "keepAwakeEnded.locked": "Keep awake ended: the screen was locked.",
@@ -163,7 +167,7 @@ export const computerUseMessages = defineMessages({
     statusRunning: "Sẵn sàng. Agent có thể xin phép sử dụng máy tính này.",
     tryAgain: "Thử lại",
     "unavailable.not-in-this-build": "Bản này không có điều khiển máy tính.",
-    "unavailable.unsupported-platform": "Hệ điều hành này chưa hỗ trợ điều khiển máy tính. Tính năng chạy trên macOS và Linux.",
+    "unavailable.unsupported-platform": "Hệ điều hành này chưa hỗ trợ điều khiển máy tính. Tính năng chạy trên macOS, Linux và Windows.",
     "unavailable.macos-too-old": "Điều khiển máy tính cần macOS 12.3 trở lên.",
     "unavailable.missing": "Bản này không kèm điều khiển máy tính.",
     "unavailable.could-not-start": "Không khởi động được điều khiển máy tính.",
@@ -174,6 +178,7 @@ export const computerUseMessages = defineMessages({
       "Dewee không xem hoặc điều khiển được màn hình. Hãy kiểm tra quyền ghi màn hình và trợ năng, rồi thử lại.",
     "unavailable.provider-unavailable.linux":
       "Dewee không xem hoặc điều khiển được màn hình. Điều khiển máy tính trên Linux cần PipeWire 1.0 trở lên (Ubuntu 24.04, Fedora 40 trở lên).",
+    "unavailable.provider-unavailable.windows": "Dewee không xem hoặc điều khiển được màn hình. Hãy mở khoá máy này rồi thử lại.",
     "unavailable.failed": "Không khởi động được điều khiển máy tính.",
     "unavailable.kept-ending": "Điều khiển máy tính bị lỗi liên tục nên Dewee tạm tắt.",
     "unavailable.gateway-address-refused":
@@ -216,6 +221,8 @@ export const computerUseMessages = defineMessages({
     keepAwake: "Giữ máy này thức khi agent đang làm việc",
     keepAwakeHint:
       "Mặc định tắt, và chỉ cho một phiên agent được cấp quyền. Máy không tự ngủ hay tự khoá, nên vẫn mở khoá khi bạn rời đi, cho đến hết thời gian bạn chọn. Bấm Dừng, khoá màn hình hoặc khi quyền truy cập kết thúc thì chế độ này tắt.",
+    "keepAwakeHint.windows":
+      "Mặc định tắt và chỉ áp dụng cho một lượt truy cập của agent. Máy không ngủ cho đến thời điểm bạn chọn, nhưng màn hình chờ hoặc chính sách khoá của tổ chức vẫn có thể khoá máy. Dừng, khoá màn hình hoặc hết quyền truy cập sẽ tắt chế độ này.",
     keepAwakeFor: "Trong bao lâu",
     "keepAwake.30": "30 phút",
     "keepAwake.60": "1 giờ",
@@ -224,6 +231,7 @@ export const computerUseMessages = defineMessages({
     keepAwakeStart: "Giữ máy thức",
     keepAwakeStop: "Cho máy ngủ",
     keepAwakeHolding: "Đang giữ máy thức và không khoá đến {time}.",
+    "keepAwakeHolding.windows": "Đang giữ máy thức đến {time}.",
     keepAwakeWaiting: "Đã chọn đến {time}. Bắt đầu khi agent có quyền truy cập.",
     "keepAwakeEnded.expired": "Đã thôi giữ máy thức: hết thời gian bạn chọn.",
     "keepAwakeEnded.locked": "Đã thôi giữ máy thức: màn hình đã khoá.",

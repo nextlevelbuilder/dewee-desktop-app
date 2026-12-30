@@ -7,7 +7,10 @@
 //!   manager, else the desktop portal, else the screen saver), which the desktop drops with
 //!   the connection, so it cannot outlive the app. The lock is read from logind's
 //!   `LockedHint` and the screen savers.
-//! - Windows: not yet. Computer Use does not run there either.
+//! - Windows: display and system power requests on a handle of this app's, which Windows
+//!   drops with the process. They keep the display and the system from idle sleep; a screen
+//!   saver or an organisation's inactivity lock can still lock, which ends the hold. The lock
+//!   is read from the session's state.
 
 use std::time::Duration;
 
@@ -24,7 +27,12 @@ pub fn native(app: String) -> std::sync::Arc<dyn Power> {
         let _ = app;
         std::sync::Arc::new(macos::Mac)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    {
+        let _ = app;
+        std::sync::Arc::new(windows::Windows)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = app;
         std::sync::Arc::new(Unsupported)
@@ -32,10 +40,10 @@ pub fn native(app: String) -> std::sync::Arc<dyn Power> {
 }
 
 /// A system this app cannot keep awake: nothing is held.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 struct Unsupported;
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 impl Power for Unsupported {
     fn hold(&self, _reason: &'static str, _limit: Duration) -> Pending<Result<Hold, Refused>> {
         Box::pin(async { Err(Refused) })
@@ -330,6 +338,148 @@ mod linux {
                 .await
                 .is_err());
             assert_eq!(desktop.locked().await, None);
+        }
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Power::{
+        PowerCreateRequest, PowerRequestDisplayRequired, PowerRequestSystemRequired,
+        PowerSetRequest,
+    };
+    use windows_sys::Win32::System::RemoteDesktop::{
+        WTSFreeMemory, WTSQuerySessionInformationW, WTSSessionInfoEx, WTSINFOEXW,
+        WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK,
+        WTS_SESSIONSTATE_UNLOCK,
+    };
+    use windows_sys::Win32::System::SystemServices::POWER_REQUEST_CONTEXT_VERSION;
+    use windows_sys::Win32::System::Threading::{
+        POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETSCREENSAVERRUNNING,
+    };
+
+    use super::{Duration, Hold, Pending, Power, Refused};
+
+    /// A power request; closing its handle drops what it asked for.
+    struct Request(HANDLE);
+
+    // SAFETY: a handle may be used and closed from any thread.
+    unsafe impl Send for Request {}
+
+    impl Drop for Request {
+        fn drop(&mut self) {
+            // SAFETY: the handle this value owns, closed once.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    impl Request {
+        fn new(reason: &str) -> Option<Self> {
+            let mut reason: Vec<u16> = reason.encode_utf16().chain(Some(0)).collect();
+            let context = REASON_CONTEXT {
+                Version: POWER_REQUEST_CONTEXT_VERSION,
+                Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,
+                Reason: REASON_CONTEXT_0 {
+                    SimpleReasonString: reason.as_mut_ptr(),
+                },
+            };
+            // SAFETY: the context and its string are valid for the call, which copies them.
+            let handle = unsafe { PowerCreateRequest(&context) };
+            if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+                return None;
+            }
+            let request = Self(handle);
+            for kind in [PowerRequestDisplayRequired, PowerRequestSystemRequired] {
+                // SAFETY: the handle of the request made above.
+                if unsafe { PowerSetRequest(request.0, kind) } == 0 {
+                    return None;
+                }
+            }
+            Some(request)
+        }
+    }
+
+    /// Windows.
+    pub struct Windows;
+
+    impl Power for Windows {
+        fn hold(&self, reason: &'static str, _limit: Duration) -> Pending<Result<Hold, Refused>> {
+            Box::pin(async move {
+                let request = Request::new(reason).ok_or(Refused)?;
+                // The supervisor releases it at the time limit; Windows has none to set.
+                Ok(Hold::new(move || drop(request)))
+            })
+        }
+
+        fn locked(&self) -> Pending<Option<bool>> {
+            Box::pin(async { session_locked() })
+        }
+    }
+
+    /// Whether the screen saver runs or the session is locked; none when Windows does not
+    /// say.
+    fn session_locked() -> Option<bool> {
+        let mut saver = 0i32;
+        // SAFETY: for SPI_GETSCREENSAVERRUNNING the pointer is a writable BOOL.
+        let asked = unsafe {
+            SystemParametersInfoW(
+                SPI_GETSCREENSAVERRUNNING,
+                0,
+                (&mut saver as *mut i32).cast(),
+                0,
+            )
+        };
+        if asked != 0 && saver != 0 {
+            return Some(true);
+        }
+        let mut buffer: *mut u16 = std::ptr::null_mut();
+        let mut bytes = 0u32;
+        // SAFETY: both out-parameters are writable; the buffer is freed below.
+        let read = unsafe {
+            WTSQuerySessionInformationW(
+                WTS_CURRENT_SERVER_HANDLE,
+                WTS_CURRENT_SESSION,
+                WTSSessionInfoEx,
+                &mut buffer,
+                &mut bytes,
+            )
+        };
+        if read == 0 || buffer.is_null() {
+            return None;
+        }
+        let mut flags = None;
+        if bytes as usize >= std::mem::size_of::<WTSINFOEXW>() {
+            // SAFETY: the buffer holds at least a WTSINFOEXW, aligned as the system
+            // allocates it.
+            let info = unsafe { &*buffer.cast::<WTSINFOEXW>() };
+            if info.Level == 1 {
+                // SAFETY: the union's member for level 1, the only level there is.
+                flags = Some(unsafe { info.Data.WTSInfoExLevel1.SessionFlags } as u32);
+            }
+        }
+        // SAFETY: the buffer the query allocated, freed once and not used after.
+        unsafe { WTSFreeMemory(buffer.cast()) };
+        match flags? {
+            WTS_SESSIONSTATE_LOCK => Some(true),
+            WTS_SESSIONSTATE_UNLOCK => Some(false),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// Makes and drops a real power request, on a runner or a person's computer.
+        #[tokio::test]
+        async fn a_power_request_is_made_and_released() {
+            let hold = Windows.hold("Dewee test", Duration::from_secs(60)).await;
+            assert!(hold.is_ok());
+            drop(hold);
         }
     }
 }

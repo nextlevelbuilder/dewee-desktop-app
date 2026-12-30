@@ -1,8 +1,9 @@
 //! Starting the broker: which binary, on which system, and its pipes.
 //!
 //! The broker is a sidecar next to the app's own executable, named per channel. Nothing is
-//! started on a system without Computer Use (Windows), on macOS older than 12.3, or when the
-//! binary is not there (development builds, and builds made before the sidecar was packaged).
+//! started on a system without Computer Use, on macOS older than 12.3, or when the binary is
+//! not there (development builds, builds made before the sidecar was packaged, and the
+//! Windows stable and public-beta builds, which carry none).
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -45,6 +46,7 @@ pub enum Os {
     /// macOS, with its version when it could be read.
     Mac(Option<(u32, u32)>),
     Linux,
+    Windows,
     Other,
 }
 
@@ -55,6 +57,8 @@ impl Os {
             Os::Mac(macos_version())
         } else if cfg!(target_os = "linux") {
             Os::Linux
+        } else if cfg!(windows) {
+            Os::Windows
         } else {
             Os::Other
         }
@@ -65,6 +69,7 @@ impl Os {
         match self {
             Os::Mac(_) => Platform::Macos,
             Os::Linux => Platform::Linux,
+            Os::Windows => Platform::Windows,
             Os::Other => Platform::Other,
         }
     }
@@ -76,6 +81,7 @@ impl Os {
             Os::Mac(Some(version)) if version < (12, 3) => Err(Unavailable::MacosTooOld),
             Os::Mac(_) => Ok("macos"),
             Os::Linux => Ok("linux"),
+            Os::Windows => Ok("windows"),
             Os::Other => Err(Unavailable::UnsupportedPlatform),
         }
     }
@@ -145,6 +151,10 @@ impl Process for Child {
     }
 }
 
+/// `CREATE_NO_WINDOW` of `CreateProcess`.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// The longest broker diagnostic line kept in the log.
 const MAX_LOG_LINE: usize = 512;
 
@@ -160,6 +170,9 @@ impl Launcher for SidecarLauncher {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        // A console program started by a windowed app would otherwise open a console.
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW);
         let mut child = command.spawn().map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => LaunchError::Missing,
             _ => LaunchError::Failed,
@@ -242,7 +255,7 @@ mod tests {
     }
 
     #[test]
-    fn starts_only_on_macos_12_3_and_later_and_on_linux() {
+    fn starts_on_macos_12_3_and_later_linux_and_windows() {
         assert_eq!(Os::Mac(Some((12, 3))).hello_platform(), Ok("macos"));
         assert_eq!(Os::Mac(Some((14, 0))).hello_platform(), Ok("macos"));
         assert_eq!(
@@ -255,6 +268,7 @@ mod tests {
         );
         assert_eq!(Os::Mac(None).hello_platform(), Ok("macos"));
         assert_eq!(Os::Linux.hello_platform(), Ok("linux"));
+        assert_eq!(Os::Windows.hello_platform(), Ok("windows"));
         assert_eq!(
             Os::Other.hello_platform(),
             Err(Unavailable::UnsupportedPlatform)

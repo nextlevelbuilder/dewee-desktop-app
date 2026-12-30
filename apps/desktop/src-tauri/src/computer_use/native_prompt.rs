@@ -1,7 +1,7 @@
-//! The consent prompt on screen: a system alert on macOS and a GTK dialog on Linux. Both can
-//! be closed by the host, so a prompt that timed out, or whose request a stop ended, never
-//! stays on screen, and two are never shown at once. Neither is modal to Dewee's window, so
-//! Stop in Dewee keeps working while a prompt is up. Windows runs no broker and asks nothing.
+//! The consent prompt on screen: a system alert on macOS, a GTK dialog on Linux and a task
+//! dialog on Windows. Each can be closed by the host, so a prompt that timed out, or whose
+//! request a stop ended, never stays on screen, and two are never shown at once. None is
+//! modal to Dewee's window, so Stop in Dewee keeps working while a prompt is up.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -329,7 +329,12 @@ mod imp {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(windows)]
+#[path = "native_prompt_windows.rs"]
+mod imp;
+
+/// No broker runs here, so nothing asks; a request would be denied.
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 mod imp {
     use std::time::Duration;
 
@@ -337,7 +342,6 @@ mod imp {
 
     use super::super::consent::{Dismiss, Done, Prompt};
 
-    /// No broker runs here, so nothing asks; a request would be denied.
     pub struct Inner;
 
     impl Inner {
