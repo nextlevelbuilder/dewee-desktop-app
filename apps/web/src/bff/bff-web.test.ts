@@ -932,6 +932,15 @@ describe("transport", () => {
     }
   });
 
+  it("sends a spend cap change with its body", async () => {
+    const id = "00000000-0000-4000-8000-0000000000c1";
+    const path = `/bff/api/workspaces/ws_1/usage/caps/${id}`;
+    const { parts, bff } = await boot({ [`PATCH ${path}`]: () => Response.json({ policy: {} }) });
+    await parts.parts.transport.request("usage.caps.update", { policyId: id, policy: { enabled: false } });
+    const sent = bff.calls.filter((c) => c.method === "PATCH");
+    expect(sent.map((c) => [c.path, c.body, c.headers.get("content-type")])).toEqual([[path, { enabled: false }, "application/json"]]);
+  });
+
   it("reads a chosen period's usage with the range the screen sends, and refuses half a range before asking", async () => {
     const usage = "/bff/api/workspaces/ws_1/usage?from=2026-11-01T00%3A00%3A00Z&to=2026-12-01T00%3A00%3A00Z&group_by=agent";
     const { parts, bff } = await boot({

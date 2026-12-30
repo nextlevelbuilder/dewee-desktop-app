@@ -27,6 +27,7 @@ pub mod sources;
 pub mod store;
 pub mod tls_pins;
 pub mod tombstones;
+pub mod usage_caps;
 
 /// A scratch path with nothing at it. Process ids come back, so an earlier test run may
 /// have left a file or a directory there, or beside it under the temporary name.

@@ -650,6 +650,25 @@ impl Api {
         json_answer(resp).await
     }
 
+    /// A `PATCH` with a JSON body: a spend cap change.
+    pub async fn patch_json(
+        &self,
+        issuer: &Issuer,
+        path: &str,
+        body: &Value,
+        token: &Secret,
+    ) -> Result<Value, ApiError> {
+        let resp = self
+            .http(issuer)?
+            .patch(issuer.url(path))
+            .bearer_auth(token.expose())
+            .json(body)
+            .send()
+            .await
+            .map_err(send_error)?;
+        json_answer(resp).await
+    }
+
     /// `post_json` with an `Idempotency-Key` header, for the one route that requires one (the
     /// connector reconnect). `key` is already checked by the caller.
     pub async fn post_json_keyed(

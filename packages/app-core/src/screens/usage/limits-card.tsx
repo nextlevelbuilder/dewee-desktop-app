@@ -1,14 +1,15 @@
 import { formatNumber } from "@dewee/core";
 import { Chip, Skeleton } from "@dewee/ui";
-import { Fragment, type ReactNode } from "react";
+import { Fragment, type ReactNode, useState } from "react";
 import { useQuotaUsage } from "../../features/agents/hooks";
 import { formatMoney } from "../../features/agents/model";
 import { ActionsOff, NotReported, OffButton } from "../../features/agents/ui";
 import type { CapPolicy, CapScope } from "../../features/agents/usage-model";
-import { useLocale, useT } from "../../runtime";
+import { useAvailability, useGateReason, useLocale, useT } from "../../runtime";
 import { useReadFailure } from "../../shared/read-failure";
 import { refetchPressed } from "../../shared/read-retry";
 import { RetryAction } from "../../shared/retry-action";
+import { CapDialog, type CapEdit } from "./cap-editor";
 import { usageMessages } from "./messages";
 import { formatUtcTime } from "./spend-chart";
 
@@ -51,6 +52,7 @@ function isReached(c: CapPolicy): boolean {
  */
 export function CapReachedNotice() {
   const t = useT(usageMessages);
+  const editable = useAvailability("spend-caps") === "live";
   const q = useQuotaUsage().data;
   const reached = q?.atLimit === "notify" ? [] : (q?.caps?.filter(isReached) ?? []);
   if (!reached.length) return null;
@@ -59,18 +61,29 @@ export function CapReachedNotice() {
     <div className="card pad col" role="status" style={{ gap: 4, borderColor: "var(--danger)" }}>
       <b className="s13">{t(everyAgent ? "pausedAll" : "pausedSome")}</b>
       <span className="small">{t("pausedChat")}</span>
-      <span className="small muted">{t("pausedLift")}</span>
+      <span className="small muted">{t(editable ? "pausedLiftHere" : "pausedLift")}</span>
     </div>
   );
 }
 
 /**
- * Every cap the server lists, read-only: its window, what it applies to, its limit and the
+ * Every cap the server lists (with `onEdit`, each can be changed or deleted): its window, what it applies to, its limit and the
  * current window's use as reported. Nothing is added up or derived: used and held for runs in
  * progress are shown apart, with when the window ends as sent, and a cap without a reported
  * window says so.
  */
-function CapList({ caps, originLabel }: { caps: CapPolicy[]; originLabel: (origin: string | null) => string }) {
+/** The server keeps this cap from an agent's monthly budget and refuses a change to it here. */
+const AGENT_BUDGET = "agent_budget_monthly_cents";
+
+function CapList({
+  caps,
+  originLabel,
+  onEdit,
+}: {
+  caps: CapPolicy[];
+  originLabel: (origin: string | null) => string;
+  onEdit?: (edit: CapEdit) => void;
+}) {
   const t = useT(usageMessages);
   const locale = useLocale();
   const usd = (n: number) => formatMoney(n, "USD", locale);
@@ -124,6 +137,22 @@ function CapList({ caps, originLabel }: { caps: CapPolicy[]; originLabel: (origi
               </div>
               <span className="small muted">{use(c)}</span>
               {explainZero(c) && <span className="small muted">{t("zeroListedCap")}</span>}
+              {onEdit && c.id && c.source === AGENT_BUDGET && <span className="small muted">{t("capAgentBudget")}</span>}
+              {onEdit && c.id && c.source !== AGENT_BUDGET && (
+                <div className="row wrap" style={{ gap: 8 }}>
+                  {(["edit", "delete"] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className="btn btn-sm"
+                      aria-label={`${t(mode === "edit" ? "edit" : "capDelete")}: ${label(c)}`}
+                      onClick={() => onEdit({ mode, cap: { ...c, id: c.id as string }, label: label(c) })}
+                    >
+                      {t(mode === "edit" ? "edit" : "capDelete")}
+                    </button>
+                  ))}
+                </div>
+              )}
             </li>
           ))}
         </ul>
@@ -133,8 +162,8 @@ function CapList({ caps, originLabel }: { caps: CapPolicy[]; originLabel: (origi
 }
 
 /**
- * Budget caps from `quota.usage`. Editing is a policy write and stays off in
- * this build. A failure here is a quiet inline line: the page-level notice
+ * Budget caps from `quota.usage`. Editing is a policy write, offered only while
+ * the server serves it to this person (`spend-caps`). A failure here is a quiet inline line: the page-level notice
  * stays the screen's only primary action. A monthly cap of `null` is the
  * server saying none is set, which is not the same as not reporting one.
  * A cap scoped to one run origin is its own row, labelled with that origin
@@ -145,6 +174,9 @@ export function LimitsCard() {
   const t = useT(usageMessages);
   const locale = useLocale();
   const quota = useQuotaUsage();
+  const editable = useAvailability("spend-caps") === "live";
+  const gate = useGateReason("spend-caps");
+  const [editing, setEditing] = useState<CapEdit>();
   const failure = useReadFailure(quota.error);
   const q = quota.data;
   const money = (n: number | undefined): ReactNode => (n === undefined ? <NotReported /> : formatMoney(n, q?.currency, locale));
@@ -177,8 +209,8 @@ export function LimitsCard() {
           )}
         </div>
       ) : (
-        <ActionsOff reason={t("editOff")}>
-          {(describedBy) => (
+        (() => {
+          const rows = (describedBy?: string) => (
             <div className="col" style={{ flexBasis: "100%" }}>
               {q?.monthlyCap === undefined && q?.perAgentDaily === undefined && (
                 <span className="small muted">{t("limitsUnavailable")}</span>
@@ -186,9 +218,11 @@ export function LimitsCard() {
               <div className="row s13">
                 <span className="grow">{t("monthlyCap")}</span>
                 <span className="mono">{q?.monthlyCap === null ? t("noMonthlyCap") : money(q?.monthlyCap)}</span>
-                <OffButton className="btn btn-sm" describedBy={describedBy} label={`${t("edit")}: ${t("monthlyCap")}`}>
-                  {t("edit")}
-                </OffButton>
+                {describedBy && (
+                  <OffButton className="btn btn-sm" describedBy={describedBy} label={`${t("edit")}: ${t("monthlyCap")}`}>
+                    {t("edit")}
+                  </OffButton>
+                )}
               </div>
               {q?.monthlyCap === 0 && <span className="small muted">{t("zeroMonthlyCap")}</span>}
               {originRows.map((r) => (
@@ -203,9 +237,11 @@ export function LimitsCard() {
               <div className="row s13">
                 <span className="grow">{t("perAgentDay")}</span>
                 <span className="mono">{money(q?.perAgentDaily)}</span>
-                <OffButton className="btn btn-sm" describedBy={describedBy} label={`${t("edit")}: ${t("perAgentDay")}`}>
-                  {t("edit")}
-                </OffButton>
+                {describedBy && (
+                  <OffButton className="btn btn-sm" describedBy={describedBy} label={`${t("edit")}: ${t("perAgentDay")}`}>
+                    {t("edit")}
+                  </OffButton>
+                )}
               </div>
               {q?.atLimit && (
                 <div className="row s13 wrap">
@@ -213,11 +249,29 @@ export function LimitsCard() {
                   <span>{q.atLimit === "pause-agents" ? t("pauseAgents") : t("notifyOnly")}</span>
                 </div>
               )}
-              {q?.caps && <CapList caps={q.caps} originLabel={originLabel} />}
+              {q?.caps && <CapList caps={q.caps} originLabel={originLabel} onEdit={describedBy ? undefined : setEditing} />}
+              {!describedBy && (
+                <div className="row">
+                  <button type="button" className="btn btn-sm" onClick={() => setEditing({ mode: "create" })}>
+                    {t("capAdd")}
+                  </button>
+                </div>
+              )}
             </div>
-          )}
-        </ActionsOff>
+          );
+          if (editable) return rows();
+          const why =
+            gate === "scope-required"
+              ? "editSignInAgain"
+              : gate === "forbidden"
+                ? "editForbidden"
+                : gate === "off"
+                  ? "editSwitchedOff"
+                  : "editOff";
+          return <ActionsOff reason={t(why)}>{(describedBy) => rows(describedBy)}</ActionsOff>;
+        })()
       )}
+      {editing && <CapDialog edit={editing} onClose={() => setEditing(undefined)} />}
     </section>
   );
 }

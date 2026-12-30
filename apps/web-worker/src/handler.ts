@@ -24,6 +24,7 @@ import {
 } from "@dewee/core/devbox-routes";
 import { KNOWLEDGE_WRITE_SCOPE, serverKnowsKnowledgeWriteScope } from "@dewee/core/knowledge-add";
 import { SETUP_ACTIONS_SCOPE, serverKnowsActionsScope } from "@dewee/core/setup-action-routes";
+import { serverKnowsUsageWriteScope, USAGE_WRITE_SCOPE } from "@dewee/core/usage-cap-routes";
 import { readWorkspaceListing } from "@dewee/core/workspace-list";
 import { serverKnowsSearchScope } from "@dewee/core/workspace-search";
 import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER, accountHeaderValue, CLIENT_OUTDATED_CODE } from "./account-header";
@@ -400,8 +401,10 @@ async function login(request: Request, url: URL, config: BffConfig, deps: Deps):
   const withAgents = serverKnowsAgentsScope(check?.meta) ? `${withActions} ${AGENTS_SCOPE}` : withActions;
   // `knowledge_write` (adding a document) has its own word in the check.
   const withWrites = serverKnowsKnowledgeWriteScope(check?.meta) ? `${withAgents} ${KNOWLEDGE_WRITE_SCOPE}` : withAgents;
+  // `usage_write` (changing spend caps) has its own word in the check.
+  const withCaps = serverKnowsUsageWriteScope(check?.meta) ? `${withWrites} ${USAGE_WRITE_SCOPE}` : withWrites;
   const meta = check?.meta as { supports?: { collab?: unknown } } | undefined;
-  const scope = meta?.supports?.collab === true ? `${withWrites} collab` : withWrites;
+  const scope = meta?.supports?.collab === true ? `${withCaps} collab` : withCaps;
   const target = authorizeUrl(config.signIn.issuer, redirectUriFor(config.appOrigin), state, await pkceChallenge(codeVerifier), scope);
   // The pending sign-in is bound to this browser by an HttpOnly cookie, checked with `state` on return.
   const cookie = serializeCookie(LOGIN_COOKIE, loginId, { maxAge: LOGIN_TTL_MS / 1000, httpOnly: true, sameSite: "Lax" });

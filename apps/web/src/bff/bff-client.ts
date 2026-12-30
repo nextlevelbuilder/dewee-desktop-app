@@ -559,7 +559,7 @@ export class BffClient {
    * `NoAnswerError` when no answer arrived, and the caller's own `AbortError` unchanged.
    */
   async call(
-    method: "GET" | "POST" | "DELETE",
+    method: "GET" | "POST" | "PATCH" | "DELETE",
     path: string,
     body?: unknown,
     signal?: AbortSignal,
@@ -568,14 +568,14 @@ export class BffClient {
     if (this.changed) throw accountChangedError();
     if (options.signsOut) this.noteSignOut();
     // Written once, so a request sent again is the same request.
-    const payload = method === "POST" ? JSON.stringify(body ?? {}) : undefined;
+    const payload = method === "POST" || method === "PATCH" ? JSON.stringify(body ?? {}) : undefined;
     const send = () => this.sendCall(method, path, payload, signal, options);
     return this.answer(method === "GET" ? await send() : (await this.sendRepeatable(send, signal, options)).res);
   }
 
   /** Sends one call under the session as it is now; resolves with the raw answer. */
   private async sendCall(
-    method: "GET" | "POST" | "DELETE",
+    method: "GET" | "POST" | "PATCH" | "DELETE",
     path: string,
     payload: string | undefined,
     signal: AbortSignal | undefined,
@@ -583,11 +583,11 @@ export class BffClient {
   ): Promise<Response> {
     const headers: Record<string, string> = { accept: "application/json" };
     if (this.account !== null) headers[ACCOUNT_HEADER] = accountHeaderValue(this.account);
-    if (method === "POST") {
+    if (method === "POST" || method === "PATCH") {
       headers["content-type"] = "application/json";
       if (options.idempotencyKey !== undefined) headers["idempotency-key"] = options.idempotencyKey;
     }
-    // Every state change (a POST, or the one DELETE: the person's own Google disconnect) carries the CSRF token.
+    // Every state change (anything but a GET) carries the CSRF token.
     if (method !== "GET" && this.csrf) headers["x-dewee-csrf"] = this.csrf;
     try {
       return await this.fetchFn(path, {
@@ -708,7 +708,7 @@ export class BffClient {
   }
 
   async json<T = unknown>(
-    method: "GET" | "POST" | "DELETE",
+    method: "GET" | "POST" | "PATCH" | "DELETE",
     path: string,
     body?: unknown,
     signal?: AbortSignal,

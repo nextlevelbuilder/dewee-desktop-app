@@ -29,6 +29,7 @@ import {
   setupResponseOf,
 } from "./setup-action-routes";
 import { ClientError, RpcError } from "./transport";
+import { type CapCreateBody, type CapUpdateBody, capCreateBody, capUpdateBody, isCapId } from "./usage-cap-routes";
 import { DECISION_KEY, isWorkUuid } from "./work-routes";
 import {
   SEARCH_BODY_MAX,
@@ -646,7 +647,12 @@ function capList(policies: unknown[], utilization: unknown[]): Record<string, un
     if (providerType) scope.push({ kind: "provider-type", name: providerType });
     if (model) scope.push({ kind: "model", name: model });
     const origin = capRunOrigin(p);
-    const cap: Record<string, unknown> = { window, enabled: p.enabled === true, scope };
+    // The cap's own id and last change, for an owner or admin changing it.
+    const cap: Record<string, unknown> = { id, window, enabled: p.enabled === true, scope };
+    if (str(p.updated_at)) cap.updatedAt = p.updated_at;
+    // Who keeps the cap, when not a person: one that follows an agent's monthly budget is changed
+    // on the agent.
+    if (str(p.source) && p.source !== "manual") cap.source = p.source;
     if (origin !== null) cap.origin = origin === "" ? null : origin;
     if (costMicros !== undefined) cap.costLimit = costMicros / CAP_MICROS;
     if (tokens !== undefined) cap.tokenLimit = tokens;
@@ -1271,6 +1277,26 @@ export function knowledgeCreateOf(raw: unknown): { body: KnowledgeAddBody; idemp
   const body = knowledgeAddBody({ agent_id: p.agentId, title: p.title, content: p.content, scope: p.scope });
   if (!body) throw invalidRead("The document is not valid.");
   return { body, idempotencyKey: key };
+}
+
+export type CapWrite =
+  | { kind: "create"; policy: CapCreateBody }
+  | { kind: "update"; policyId: string; policy: CapUpdateBody }
+  | { kind: "delete"; policyId: string };
+
+/** The params of one spend cap write, checked before any request. */
+export function capWriteOf(method: "usage.caps.create" | "usage.caps.update" | "usage.caps.delete", raw: unknown): CapWrite {
+  const p = isRec(raw) ? raw : {};
+  if (method === "usage.caps.create") {
+    const policy = capCreateBody(p.policy);
+    if (!policy) throw invalidRead("The spend cap is not valid.");
+    return { kind: "create", policy };
+  }
+  if (!isCapId(p.policyId)) throw invalidRead("A spend cap is required.");
+  if (method === "usage.caps.delete") return { kind: "delete", policyId: p.policyId };
+  const policy = capUpdateBody(p.policy);
+  if (!policy) throw invalidRead("The change is not valid.");
+  return { kind: "update", policyId: p.policyId, policy };
 }
 
 /** `setup.actions.list` params (`{sessionKey, status?}`), checked before any request. */

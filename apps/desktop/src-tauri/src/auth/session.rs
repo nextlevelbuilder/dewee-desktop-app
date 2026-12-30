@@ -49,6 +49,7 @@ use super::setup_actions::server_knows_actions_scope;
 use super::store::{AccountIndex, AccountRecord, Accounts, StoreError, WorkspaceRef};
 use super::tls_pins::{self, PinStore};
 use super::tombstones::{LoadError, Mark, Tombstones};
+use super::usage_caps::server_knows_usage_write_scope;
 
 /// Refresh this long before the access token's stated expiry.
 const EXPIRY_SKEW: Duration = Duration::from_secs(60);
@@ -1206,6 +1207,10 @@ impl SessionManager {
             .is_some_and(server_knows_knowledge_write_scope)
         {
             scope.push_str(" knowledge_write");
+        }
+        // `usage_write` (changing spend caps) has its own word in the check.
+        if meta.as_ref().is_some_and(server_knows_usage_write_scope) {
+            scope.push_str(" usage_write");
         }
         if meta
             .as_ref()
@@ -2799,6 +2804,20 @@ impl SessionManager {
                 api.post_json_keyed(&issuer, &path, &body, &token, key)
                     .await
             }
+        })
+        .await
+    }
+
+    /// One side effect sent as a `PATCH` to `path` (already built from validated parts).
+    pub(crate) async fn relay_patch(
+        &self,
+        path: String,
+        body: Value,
+    ) -> Result<Value, ClientError> {
+        let api = &self.host.api;
+        self.call(Call::SideEffect, |issuer, token| {
+            let (path, body) = (path.clone(), body.clone());
+            async move { api.patch_json(&issuer, &path, &body, &token).await }
         })
         .await
     }

@@ -12,6 +12,7 @@
     "./chat-file": "./src/chat-file.ts",
     "./knowledge-add": "./src/knowledge-add.ts",
     "./knowledge-search": "./src/knowledge-search.ts",
+    "./usage-cap-routes": "./src/usage-cap-routes.ts",
     "./workspace-list": "./src/workspace-list.ts",
     "./workspace-search": "./src/workspace-search.ts",
     "./connector-reconnect": "./src/connector-reconnect.ts",

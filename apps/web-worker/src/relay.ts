@@ -30,6 +30,7 @@ import {
   SETUP_SESSION_KEY_MAX,
   setupRespondBody,
 } from "@dewee/core/setup-action-routes";
+import { capCreateBody, capUpdateBody, isCapId, USAGE_CAP_BODY_MAX } from "@dewee/core/usage-cap-routes";
 import {
   APPROVAL_QUERY,
   approvalDecisionBody,
@@ -57,8 +58,8 @@ import { errorResponse } from "./http";
 export type RelayOperation = {
   /** Stable name for logs and tests; never includes request data. */
   name: string;
-  /** `DELETE` only for the person's own Google disconnect (`connectors/google`). */
-  method: "GET" | "POST" | "DELETE";
+  /** `DELETE` for the person's own Google disconnect and a spend cap; `PATCH` for a spend cap. */
+  method: "GET" | "POST" | "PATCH" | "DELETE";
   /** Upstream path under `/api/client/v1`, already encoded. */
   upstreamPath: string;
   /** Validated JSON body for POST operations. */
@@ -440,6 +441,29 @@ export async function resolveOperation(request: Request, path: string, search: U
     const q = usageQuery(search);
     if (q === null) return badRequest();
     return { name: "usage", method: "GET", upstreamPath: `${base}/usage${q}`, stream: false };
+  }
+  // Spend cap writes (`@dewee/core/usage-cap-routes`): one cap created, changed or deleted, its
+  // body built again from the known fields. The server re-checks the scope, the flag and the role.
+  if (tail === "usage/caps" && method === "POST") {
+    if ([...search.keys()].length) return badRequest();
+    const raw = await readBody(request, USAGE_CAP_BODY_MAX);
+    if (raw instanceof Response) return raw;
+    const body = capCreateBody(raw);
+    if (!body) return badRequest();
+    return { name: "usage.caps.create", method: "POST", upstreamPath: `${base}/usage/caps`, body: { ...body }, stream: false };
+  }
+  if (parts.length === 5 && parts[2] === "usage" && parts[3] === "caps") {
+    if (method !== "PATCH" && method !== "DELETE") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    const id = segment(parts[4], isCapId);
+    if (id === null) return badRequest();
+    const upstreamPath = `${base}/usage/caps/${id}`;
+    if (method === "DELETE") return { name: "usage.caps.delete", method, upstreamPath, stream: false };
+    const raw = await readBody(request, USAGE_CAP_BODY_MAX);
+    if (raw instanceof Response) return raw;
+    const body = capUpdateBody(raw);
+    if (!body) return badRequest();
+    return { name: "usage.caps.update", method, upstreamPath, body: { ...body }, stream: false };
   }
   if (tail === "usage/quota" || tail === "usage/caps") {
     if (method !== "GET") return wrongMethod();

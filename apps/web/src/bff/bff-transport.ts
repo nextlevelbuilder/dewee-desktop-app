@@ -22,6 +22,7 @@ import {
   ClientError,
   type ClientMethod,
   type ConnectionState,
+  capWriteOf,
   chatErrorShape,
   chatFileOpenBody,
   chatFileOpenOf,
@@ -376,6 +377,17 @@ export class BffTransport implements Transport {
           (labels) => this.client.json("GET", `${ws}/agents`, undefined, labels),
           signal,
         )) as T;
+      }
+      // A spend cap write: sent once, never again from here (the server has no key for it).
+      case "usage.caps.create":
+      case "usage.caps.update":
+      case "usage.caps.delete": {
+        const write = capWriteOf(method, raw);
+        const caps = `${await this.workspacePath()}/usage/caps`;
+        if (write.kind === "create") return (await this.client.json("POST", caps, write.policy)) as T;
+        const url = `${caps}/${write.policyId}`;
+        if (write.kind === "delete") return (await this.client.json("DELETE", url)) as T;
+        return (await this.client.json("PATCH", url, write.policy)) as T;
       }
       case "quota.usage":
         return mapUsageCaps(await this.client.json("GET", `${await this.workspacePath(fresh)}/usage/caps`, undefined, signal)) as T;

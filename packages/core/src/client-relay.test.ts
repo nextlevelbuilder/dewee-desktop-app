@@ -919,7 +919,13 @@ describe("usage reads", () => {
       originCaps: [{ origin: "cron", monthlyCap: 0 }],
     });
     expect(mapUsageCaps({ policies: [policy({ max_cost_micros: 0 })] }).caps).toEqual([
-      { window: "month", enabled: true, scope: [], costLimit: 0 },
+      { id: "p1", window: "month", enabled: true, scope: [], costLimit: 0 },
+    ]);
+  });
+
+  it("keeps who keeps a cap, so an agent's budget cap is not offered for change", () => {
+    expect(mapUsageCaps({ policies: [policy({ max_cost_micros: 1_000_000, source: "agent_budget_monthly_cents" })] }).caps).toEqual([
+      { id: "p1", window: "month", enabled: true, scope: [], costLimit: 1, source: "agent_budget_monthly_cents" },
     ]);
   });
 
@@ -1014,6 +1020,7 @@ describe("usage reads", () => {
     };
     expect(mapUsageCaps(caps).caps).toEqual([
       {
+        id: "ws",
         window: "month",
         enabled: true,
         scope: [],
@@ -1021,8 +1028,9 @@ describe("usage reads", () => {
         use: { usedCost: 12.34, heldCost: 0.5, usedTokens: 10, heldTokens: 0, windowEnd: "2027-01-01T00:00:00Z" },
       },
       // An agent or provider connection is named by kind, never by its id.
-      { window: "day", enabled: true, scope: [{ kind: "agent" }], origin: "cron", costLimit: 2.5 },
+      { id: expect.any(String), window: "day", enabled: true, scope: [{ kind: "agent" }], origin: "cron", costLimit: 2.5 },
       {
+        id: "model-tokens",
         window: "hour",
         enabled: true,
         scope: [
@@ -1032,14 +1040,14 @@ describe("usage reads", () => {
         tokenLimit: 1000,
         use: { usedTokens: 400, heldTokens: 25 },
       },
-      { window: "week", enabled: false, scope: [{ kind: "provider" }], origin: null, costLimit: 50 },
+      { id: expect.any(String), window: "week", enabled: false, scope: [{ kind: "provider" }], origin: null, costLimit: 50 },
     ]);
     expect(JSON.stringify(mapUsageCaps(caps).caps)).not.toMatch(/0b6f6a4e|9c0d/);
   });
 
   it("lists no caps when none are set, and lists them without use when the answer has no windows", () => {
     expect(mapUsageCaps({ policies: [], utilization: [] }).caps).toEqual([]);
-    expect(mapUsageCaps({ policies: [policy({})] }).caps).toEqual([{ window: "month", enabled: true, scope: [], costLimit: 50 }]);
+    expect(mapUsageCaps({ policies: [policy({})] }).caps).toEqual([{ id: "p1", window: "month", enabled: true, scope: [], costLimit: 50 }]);
   });
 
   it("leaves out a cap whose provider type or model names nothing readable, never listing it as workspace-wide", () => {

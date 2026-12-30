@@ -17,6 +17,7 @@ import {
   type AgentCreateBody,
   type AgentToolsBody,
   appViewOrigin,
+  type CapWrite,
   ClientError,
   type ClientMethod,
   type ConnectionState,
@@ -322,6 +323,8 @@ export interface ClientRelay {
   setupActionRespond(request: { workspaceId: string; actionId: string; response: SetupResponse }): Promise<unknown>;
   /** Adds one text document: a side effect under the person's key, sent once. */
   knowledgeCreate(request: { workspaceId: string; body: KnowledgeAddBody; idempotencyKey: string }): Promise<unknown>;
+  /** Creates, changes or deletes one spend cap: a side effect, sent once. */
+  usageCapWrite(request: { workspaceId: string } & CapWrite): Promise<unknown>;
   /**
    * Creates an agent (no `agentId`) or changes one's tool rules: a side effect under the person's
    * key, sent once, or a preview. The host rebuilds the body from its known fields.
@@ -829,6 +832,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     setupActions: (request, options) => read("client_setup_actions", { request }, options?.signal),
     setupActionRespond: (request) => relay("client_setup_action_respond", { request }),
     knowledgeCreate: (request) => relay("client_knowledge_create", { request }),
+    usageCapWrite: (request) => relay("client_usage_cap_write", { request }),
     agentChange: (request) => relay("client_agent_change", { request }),
     trace: (request, options) => read("client_trace", { request }, options?.signal),
     stream: streamed,

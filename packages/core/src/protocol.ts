@@ -114,6 +114,13 @@ export const CLIENT_METHODS = [
   "skills.list",
   "usage.summary",
   "quota.usage",
+  // PROPOSAL (client method names): the spend cap writes of the open workspace (`…/usage/caps`).
+  // `usage.caps.create` takes `{policy}`, `usage.caps.update` `{policyId, policy}` and
+  // `usage.caps.delete` `{policyId}` (see `capWriteOf`). Each is sent once: the server has no
+  // idempotency key for them.
+  "usage.caps.create",
+  "usage.caps.update",
+  "usage.caps.delete",
   "browser.device.list",
   // Revoking one of the person's devices (`POST .../devices/{id}/revoke`), the grants on those
   // devices (`GET .../devices/grants`) and revoking one grant (`POST .../devices/grants/{id}/revoke`):

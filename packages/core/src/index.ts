@@ -23,6 +23,7 @@ export * from "./setup-action-routes";
 export * from "./signed-out-transport";
 export * from "./sources";
 export * from "./transport";
+export * from "./usage-cap-routes";
 export * from "./work-relay";
 export * from "./work-routes";
 export * from "./workspace-list";

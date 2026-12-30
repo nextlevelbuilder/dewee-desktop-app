@@ -15,6 +15,7 @@ import {
   beforeDevboxAction,
   ClientError,
   type ClientMethod,
+  capWriteOf,
   chatErrorShape,
   chatFileOpenOf,
   chatTurnOf,
@@ -446,6 +447,13 @@ export function createDesktopChat(
             (labels) => relay.agents(workspaceId, { signal: labels }),
             signal,
           )) as T;
+        }
+        // A spend cap write: a side effect sent once.
+        case "usage.caps.create":
+        case "usage.caps.update":
+        case "usage.caps.delete": {
+          const write = capWriteOf(method, raw);
+          return (await relay.usageCapWrite({ workspaceId: await sideEffectWorkspace(), ...write })) as T;
         }
         case "quota.usage":
           return mapUsageCaps(await relay.usageCaps(await workspace(signal), { signal })) as T;

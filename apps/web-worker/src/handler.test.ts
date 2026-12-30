@@ -1362,7 +1362,7 @@ describe("relay allowlist", () => {
     ["GET", `/bff/api/workspaces/ws_1/usage?agent_id=${"a".repeat(65)}`, 400],
     ["GET", "/bff/api/workspaces/ws_1/usage/quota?fresh=1", 400],
     ["GET", "/bff/api/workspaces/ws_1/usage/caps?agent_id=a", 400],
-    ["GET", "/bff/api/workspaces/ws_1/usage/caps/p1", 404],
+    ["GET", "/bff/api/workspaces/ws_1/usage/caps/p1", 405],
     ["GET", "/bff/api/workspaces/ws_1/usage/series", 404],
     ["GET", "/bff/api/workspaces/ws_1/usage%2Fcaps", 404],
     ["GET", "/bff/api/workspaces/ws_1/usage/", 404],

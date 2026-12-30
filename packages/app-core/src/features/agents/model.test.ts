@@ -279,6 +279,7 @@ describe("relay usage answers", () => {
     );
     expect(quota.caps).toEqual([
       {
+        id: "p1",
         window: "day",
         enabled: true,
         scope: [{ kind: "agent" }],
