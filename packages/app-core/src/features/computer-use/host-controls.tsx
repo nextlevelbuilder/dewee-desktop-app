@@ -6,7 +6,14 @@ import { ToggleRow } from "../../screens/settings/appearance-section";
 import { STOP_SHORTCUT } from "../../shell/device-control";
 import { AGENT_SLOT, AgentLine } from "./agent-name";
 import { useLaneStopShortcut } from "./controls";
-import { type ComputerUseGrant, type ComputerUseHost, type ComputerUsePlatform, type ComputerUseView, useComputerUseView } from "./host";
+import {
+  type ComputerUseGrant,
+  type ComputerUseHost,
+  type ComputerUsePlatform,
+  type ComputerUseView,
+  type ComputerUseVirtualScreen,
+  useComputerUseView,
+} from "./host";
 import { KeepAwakeBarButton, KeepAwakeBarLine, KeepAwakeSetting } from "./keep-awake";
 import { computerUseMessages } from "./messages";
 import { PermissionSteps } from "./permission-steps";
@@ -69,6 +76,55 @@ function statusLine(view: ComputerUseView, t: T): string {
   return t("statusOff");
 }
 
+function virtualStatusLine(screen: ComputerUseVirtualScreen, t: T): string {
+  if (screen.status === "unavailable") {
+    return t(screen.unavailable === "virtual-display-missing" ? "unavailable.virtual-display-missing" : "virtualFailed");
+  }
+  if (screen.status === "off") return t("virtualWaiting");
+  if (screen.status === "starting") return t("statusStarting");
+  if (screen.notConnected) return t(`notConnected.${screen.notConnected}`);
+  if (screen.stopped) return t("barStopped");
+  return t("virtualRunning");
+}
+
+/**
+ * Settings: the virtual screen's own opt-in, off unless the person turns it on, and where it
+ * stands. It can only be on while Computer Use itself is.
+ */
+function VirtualScreenSetting({ host, view }: { host: ComputerUseHost; view: ComputerUseView }) {
+  const t = useT(computerUseMessages);
+  const [failed, setFailed] = useState(false);
+  const screen = view.virtualScreen;
+  if (!screen || !host.setVirtualScreen) return null;
+  const change = (on: boolean) => {
+    setFailed(false);
+    host.setVirtualScreen?.(on).catch(() => setFailed(true));
+  };
+  const on = screen.optIn && view.optIn;
+  return (
+    <>
+      <ToggleRow label={t("virtualOptIn")} hint={t("virtualHint")} checked={on} off={!view.optIn} onChange={change} />
+      {on && (
+        <div className="row wrap s13" style={{ gap: 8 }}>
+          <span className="grow" role="status">
+            {virtualStatusLine(screen, t)}
+          </span>
+          {screen.status === "unavailable" && (
+            <Button small onClick={() => host.retry()}>
+              {t("tryAgain")}
+            </Button>
+          )}
+        </div>
+      )}
+      {failed && (
+        <div className="small" role="alert">
+          {t("optInFailed")}
+        </div>
+      )}
+    </>
+  );
+}
+
 /**
  * Whether the person can change the opt-in: not where Computer Use can never run. A missing
  * broker is not one of them, since reinstalling the app brings it back.
@@ -118,6 +174,7 @@ function ComputerUseSectionBody({ host }: { host: ComputerUseHost }) {
         </div>
       )}
       <KeepAwakeSetting host={host} view={view} />
+      {!fixed && <VirtualScreenSetting host={host} view={view} />}
     </section>
   );
 }
@@ -128,7 +185,7 @@ function ComputerUseSectionBody({ host }: { host: ComputerUseHost }) {
  * its own access. Its name is untrusted: it stands in quotes and in its own direction
  * isolate, so neither its words nor its letters change what the line says.
  */
-function grantLine(grant: ComputerUseGrant, locale: Locale, t: T): ReactNode {
+function grantLine(grant: ComputerUseGrant, locale: Locale, t: T, wholeScope: Key = "barScopeComputer"): ReactNode {
   const control = grant.mode.access === "control";
   const key = grant.resource.startsWith("folder:")
     ? control
@@ -141,7 +198,7 @@ function grantLine(grant: ComputerUseGrant, locale: Locale, t: T): ReactNode {
         : "barGrantObserve";
   const line = t(key, {
     agent: AGENT_SLOT,
-    scope: t(grant.resource.startsWith("app:") ? "barScopeApp" : "barScopeComputer"),
+    scope: t(grant.resource.startsWith("app:") ? "barScopeApp" : wholeScope),
     time: formatDateTime(new Date(grant.expiresAtMs), locale),
   });
   const more = grant.liveAgents > 1 ? "barMoreAgents" : "barMoreGrants";
@@ -188,8 +245,10 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
     setWasStopped(view.stopped);
     setOpen(false);
   }
+  const screen = view.virtualScreen?.status === "running" ? view.virtualScreen : undefined;
+  const grantFailed = view.grantFailed ?? screen?.grantFailed;
   // Only a stopped device collapses: nothing can run, and Resume stays in the line.
-  const collapsible = view.stopped && !view.grantFailed;
+  const collapsible = view.stopped && !(screen && !screen.stopped) && !grantFailed;
   const compact = collapsible && !open;
   const global = GLOBAL_STOP_KEYS[view.platform];
   const state = view.stopped ? "stopped" : view.paused ? "paused" : "running";
@@ -222,6 +281,7 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
             {detail}
           </span>
           {view.indicator && !view.stopped && <span className="s13">{t(`indicator.${view.indicator}`)}</span>}
+          {screen && !compact && <VirtualScreenLine screen={screen} />}
           <KeepAwakeBarLine host={host} view={view} />
         </span>
         <span id={detailsId} className="small" hidden={compact}>
@@ -230,6 +290,12 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
         </span>
       </span>
       <span className="row">
+        {/* The two differ only when a restart came between a stop and its resume. */}
+        {screen && (screen.stopped || screen.paused) && !view.stopped && !view.paused && (
+          <Button small onClick={() => host.resume()}>
+            {t("resumeVirtual")}
+          </Button>
+        )}
         {/* One button whose label changes, so it keeps focus. */}
         <Button small onClick={() => (view.stopped || view.paused ? host.resume() : host.pause())}>
           {t(view.stopped || view.paused ? "resume" : "pause")}
@@ -259,10 +325,10 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
       </span>
       {/* Below Stop, so Stop keeps its place. */}
       <KeepAwakeBarButton host={host} view={view} />
-      {view.grantFailed && (
+      {grantFailed && (
         <span className="row s13" style={{ gap: 8, flex: "1 1 100%" }}>
           <span className="grow" role="alert">
-            {t(`grantFailed.${view.grantFailed}`)}
+            {t(`grantFailed.${grantFailed}`)}
           </span>
           <Button small onClick={() => host.dismissGrantFailed()}>
             {t("dismiss")}
@@ -270,6 +336,28 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
         </span>
       )}
     </section>
+  );
+}
+
+/**
+ * The virtual screen's part of the bar: who has access to it, or that it is stopped or paused.
+ * Nothing while it only waits to be asked.
+ */
+function VirtualScreenLine({ screen }: { screen: ComputerUseVirtualScreen }) {
+  const t = useT(computerUseMessages);
+  const locale = useLocale();
+  const line = screen.stopped
+    ? t("stateStopped")
+    : screen.paused
+      ? t("statePaused")
+      : screen.activeGrant
+        ? grantLine(screen.activeGrant, locale, t, "barScopeVirtual")
+        : null;
+  if (!line) return null;
+  return (
+    <span className="s13" style={{ overflowWrap: "anywhere" }}>
+      {t("barVirtual")} {line}
+    </span>
   );
 }
 

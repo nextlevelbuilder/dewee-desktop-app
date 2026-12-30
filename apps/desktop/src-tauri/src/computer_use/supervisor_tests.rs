@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use super::consent::Screen;
 use super::consent::{Dismiss, Done, FolderPicker, Locale, Picked, Prompt, Prompter};
 use super::enrolments::{self, Enrolments};
 use super::gateway::{Gateway, GatewayFailure, Pending};
@@ -28,6 +29,8 @@ use crate::auth::session::{ComputerTicket, Installation};
 
 #[path = "supervisor_host_tests.rs"]
 mod host;
+#[path = "supervisor_virtual_tests.rs"]
+mod virtual_screen;
 
 const WORKSPACE: &str = "ws_acme";
 const DEVICE: &str = "0b6f3c1e-8d2a-4c55-9b1e-2f4a6c8d0e12";
@@ -473,6 +476,8 @@ struct Setup {
     lock_read_limit: Duration,
     /// Enrolments left by an earlier run, as (account, workspace, device) to remove.
     left_to_remove: Vec<(&'static str, &'static str, &'static str)>,
+    /// The person's own screen, or the virtual one.
+    screen: Screen,
 }
 
 impl Default for Setup {
@@ -488,6 +493,7 @@ impl Default for Setup {
             keep_awake_minute: Duration::from_secs(60),
             lock_read_limit: Duration::from_secs(30),
             left_to_remove: Vec::new(),
+            screen: Screen::Desktop,
         }
     }
 }
@@ -543,6 +549,7 @@ fn harness(setup: Setup) -> Harness {
         Some(dir.join("computer-use")),
         setup.os,
     );
+    cfg.screen = setup.screen;
     cfg.ready_timeout = setup.ready_timeout;
     cfg.consent_timeout = setup.consent_timeout;
     cfg.approval_timeout = setup.consent_timeout;

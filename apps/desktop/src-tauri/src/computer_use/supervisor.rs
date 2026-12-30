@@ -15,6 +15,11 @@
 //! removes it in the app, and by the session when they sign out. A removal that fails is
 //! tried again while that account is signed in.
 //!
+//! The virtual screen (`Screen::Virtual`) runs as a supervisor of its own beside the
+//! desktop's: its own broker, enrolment and grants. It runs only while the desktop's does
+//! (`Command::Gate`), and when its access ends its broker is started afresh, which closes
+//! the virtual screen and every program on it.
+//!
 //! A broker that never says `ready` leaves Computer Use unavailable, with the reason, and is
 //! not started again until something changes (the opt-in, the workspace, the account) or
 //! the person asks to try again. A broker that ends after `ready` is started again with a
@@ -28,7 +33,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, oneshot};
 
-use super::consent::{self, Dismiss, FolderPicker, Locale, Prompter};
+use super::consent::{self, Dismiss, FolderPicker, Locale, Prompter, Screen};
 use super::enrolments::Enrolments;
 use super::gateway::{Gateway, GatewayFailure};
 use super::indicator::{self, Event, Indicator, Seen, Standing, Words};
@@ -54,6 +59,9 @@ pub const CONSENT_TIMEOUT: Duration = Duration::from_secs(120);
 pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long a stopped broker has to end on its own before it is ended.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
+/// The longest wait for an ended virtual broker's stdout to close before the next is started
+/// all the same.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(6);
 /// How often the server switch is read again while a workspace is open.
 pub const SWITCH_POLL: Duration = Duration::from_secs(30);
 /// How many switch reads in a row may fail before the switch counts as unconfirmed and the
@@ -108,6 +116,8 @@ pub struct Config {
     /// The broker's own data folder, for its grant journal.
     pub data_dir: Option<PathBuf>,
     pub os: Os,
+    /// The person's own screen, or the virtual one beside it.
+    pub screen: Screen,
     pub ready_timeout: Duration,
     pub consent_timeout: Duration,
     pub approval_timeout: Duration,
@@ -142,6 +152,7 @@ impl Config {
             build,
             data_dir,
             os,
+            screen: Screen::Desktop,
             ready_timeout: READY_TIMEOUT,
             consent_timeout: CONSENT_TIMEOUT,
             approval_timeout: APPROVAL_TIMEOUT,
@@ -216,6 +227,14 @@ pub enum Command {
     DeviceKept {
         device_id: String,
     },
+    /// Whether the virtual screen may run: only while the desktop's Computer Use does.
+    Gate(bool),
+    /// Another broker's prompt is on screen, or gone: while it is, the desktop's broker
+    /// presses nothing. `applied` is told once no input can run any more.
+    Hold {
+        on: bool,
+        applied: Option<oneshot::Sender<()>>,
+    },
 }
 
 /// The handle the app keeps.
@@ -247,6 +266,10 @@ enum Input {
         read: Read,
     },
     ReadyTimeout {
+        run: u64,
+    },
+    /// An ended virtual broker's stdout did not close in time.
+    Drained {
         run: u64,
     },
     Restart {
@@ -451,6 +474,15 @@ struct Awake {
     hold: Option<Hold>,
 }
 
+/// The person's last stop, pause or resume, to give a virtual broker that was not running
+/// when they asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lane {
+    Stop,
+    Pause,
+    Resume,
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -494,6 +526,17 @@ struct Actor {
     /// When a removal that failed may be tried again.
     removal_after: HashMap<(String, String), Instant>,
     removed_here: bool,
+    /// The virtual screen waits for this to be let run; the desktop's is always let.
+    gate: bool,
+    /// The run of an ended virtual broker whose process is still there: the next waits for
+    /// it, as it holds the grant journal.
+    draining: Option<u64>,
+    /// The virtual screen's access ended, so its broker is started afresh.
+    recycle: bool,
+    lane: Option<Lane>,
+    /// Another broker's prompt is on screen.
+    hold: bool,
+    hold_applied: Option<oneshot::Sender<()>>,
 }
 
 /// Starts the supervisor on the current Tokio runtime.
@@ -502,6 +545,7 @@ pub fn start(cfg: Config, deps: Deps) -> Handle {
     let opt_in = deps.opt_in.load();
     let view = ComputerUseView::off(cfg.os.platform(), opt_in);
     let shared = Arc::new(Mutex::new(view.clone()));
+    let gate = cfg.screen == Screen::Desktop;
     let mut actor = Actor {
         cfg,
         deps,
@@ -530,6 +574,12 @@ pub fn start(cfg: Config, deps: Deps) -> Handle {
         removals_in_flight: HashSet::new(),
         removal_after: HashMap::new(),
         removed_here: false,
+        gate,
+        draining: None,
+        recycle: false,
+        lane: None,
+        hold: false,
+        hold_applied: None,
     };
     // Off is off: an installation left from a run that ended before it was removed goes.
     if !opt_in {
@@ -579,6 +629,12 @@ impl Actor {
         while let Some(input) = rx.recv().await {
             self.handle(input);
             self.publish();
+            // After the publish, so what was said last (a stop) has been shown.
+            if std::mem::take(&mut self.recycle) {
+                self.end_broker();
+                self.reconcile();
+                self.publish();
+            }
         }
         self.end_broker();
     }
@@ -600,7 +656,8 @@ impl Actor {
     }
 
     fn wanted(&self) -> bool {
-        self.opt_in
+        self.gate
+            && self.opt_in
             && self.session.is_some()
             && self.workspace.is_some()
             && self.server_on == Some(true)
@@ -623,6 +680,11 @@ impl Actor {
                 if self.current(run).is_some_and(|b| b.ready_at.is_none()) {
                     eprintln!("Computer Use: the broker did not say it was ready in time");
                     self.fail_before_ready(Unavailable::NoAnswer);
+                }
+            }
+            Input::Drained { run } => {
+                if self.draining == Some(run) {
+                    self.draining = None;
                 }
             }
             Input::Restart { run } => {
@@ -814,22 +876,29 @@ impl Actor {
                     b.queued_consents.clear();
                     b.picking = None;
                     b.picked_path = None;
-                    if b.ready_at.is_some() {
-                        b.send(wire::stop());
-                    }
                 }
+                self.lane_line(Lane::Stop);
                 if let Some(i) = self.indicated.as_mut().filter(|i| i.phase == Phase::Live) {
                     i.phase = Phase::Stopping(Instant::now());
                 }
             }
-            Command::Pause => {
-                if let Some(b) = self.broker.as_ref().filter(|b| b.ready_at.is_some()) {
-                    b.send(wire::pause());
-                }
-            }
-            Command::Resume => {
-                if let Some(b) = self.broker.as_ref().filter(|b| b.ready_at.is_some()) {
-                    b.send(wire::resume());
+            Command::Pause => self.lane_line(Lane::Pause),
+            Command::Resume => self.lane_line(Lane::Resume),
+            Command::Gate(open) => self.gate = open,
+            Command::Hold { on, applied } => {
+                self.hold = on;
+                self.hold_applied = None;
+                match self.broker.as_ref().filter(|b| b.ready_at.is_some()) {
+                    Some(b) => {
+                        b.send(wire::hold(on));
+                        self.hold_applied = applied;
+                    }
+                    // No broker runs, so no input does.
+                    None => {
+                        if let Some(applied) = applied {
+                            let _ = applied.send(());
+                        }
+                    }
                 }
             }
             Command::Retry => {
@@ -860,6 +929,32 @@ impl Actor {
                     self.fetch_ticket(run);
                 }
             }
+        }
+    }
+
+    /// Sends the person's stop, pause or resume. A virtual broker that is not running yet
+    /// gets the last of them once it is.
+    fn lane_line(&mut self, lane: Lane) {
+        match self.broker.as_ref().filter(|b| b.ready_at.is_some()) {
+            Some(b) => b.send(match lane {
+                Lane::Stop => wire::stop(),
+                Lane::Pause => wire::pause(),
+                Lane::Resume => wire::resume(),
+            }),
+            None if self.cfg.screen == Screen::Virtual => {
+                // A pause does not lift a stop.
+                if !(lane == Lane::Pause && self.lane == Some(Lane::Stop)) {
+                    self.lane = Some(lane);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// No broker is left to press anything, so a waiting prompt may show.
+    fn release_hold_wait(&mut self) {
+        if let Some(applied) = self.hold_applied.take() {
+            let _ = applied.send(());
         }
     }
 
@@ -900,7 +995,11 @@ impl Actor {
             self.end_broker();
             return;
         }
-        if self.broker.is_none() && self.unavailable.is_none() && !self.restart_pending {
+        if self.broker.is_none()
+            && self.draining.is_none()
+            && self.unavailable.is_none()
+            && !self.restart_pending
+        {
             self.launch();
         }
     }
@@ -1030,6 +1129,11 @@ impl Actor {
             tokio::time::sleep(SHUTDOWN_GRACE).await;
             process.kill();
         });
+        if self.cfg.screen == Screen::Virtual {
+            self.draining = Some(run);
+            later(&self.tx, DRAIN_TIMEOUT, Input::Drained { run });
+        }
+        self.release_hold_wait();
         self.view.clear_broker();
     }
 
@@ -1038,6 +1142,7 @@ impl Actor {
         if let Some(mut broker) = self.broker.take() {
             broker.process.kill();
         }
+        self.release_hold_wait();
         self.access_ended();
         self.view.clear_broker();
         self.unavailable = Some(reason);
@@ -1049,6 +1154,7 @@ impl Actor {
         if let Some(mut broker) = self.broker.take() {
             broker.process.kill();
         }
+        self.release_hold_wait();
         self.access_ended();
         self.view.clear_broker();
         let backoff = self.cfg.backoff;
@@ -1077,6 +1183,9 @@ impl Actor {
         );
         if ending && matches!(read, Read::End) {
             self.access_ended();
+        }
+        if self.draining == Some(run) && !matches!(read, Read::Line(_)) {
+            self.draining = None;
         }
         let Some(broker) = self.current(run) else {
             return;
@@ -1108,11 +1217,18 @@ impl Actor {
                 broker_version,
                 reads_windows,
             } if ready_at.is_none() => {
+                let hold = self.hold;
                 if let Some(b) = self.current_mut(run) {
                     b.ready_at = Some(Instant::now());
                     b.broker_version = broker_version;
                     b.reads_windows = reads_windows;
                     b.send(wire::public_key());
+                    if hold {
+                        b.send(wire::hold(true));
+                    }
+                }
+                if let Some(lane) = self.lane.take() {
+                    self.lane_line(lane);
                 }
             }
             BrokerEvent::Error { code } if ready_at.is_none() => {
@@ -1120,6 +1236,7 @@ impl Actor {
                     "unsupported_platform" => Unavailable::UnsupportedPlatform,
                     "provider_unavailable" => Unavailable::NoDesktopAccess,
                     "capability_off" => Unavailable::CapabilityOff,
+                    "virtual_display_unavailable" => Unavailable::VirtualDisplayMissing,
                     _ => Unavailable::Failed,
                 };
                 eprintln!(
@@ -1168,7 +1285,16 @@ impl Actor {
                 };
                 self.view.certificate_refused =
                     state.relay_refusal.as_deref() == Some("certificate_pin");
+                let had_access = self.view.active_grant.is_some();
                 self.view.active_grant = state.active_grant.map(consent::shown_grant);
+                // The last grant ended: what the agent left open on the virtual screen ends
+                // with it.
+                if self.cfg.screen == Screen::Virtual
+                    && had_access
+                    && self.view.active_grant.is_none()
+                {
+                    self.recycle = true;
+                }
             }
             BrokerEvent::ConsentRequest(request) => self.ask(run, Ask::Consent(request)),
             BrokerEvent::ApprovalRequest(request) => {
@@ -1184,6 +1310,11 @@ impl Actor {
                 self.view.last_activity = Some(LastActivity { action, at_ms });
             }
             BrokerEvent::NeedTicket => self.fetch_ticket(run),
+            BrokerEvent::Held { on } => {
+                if on && self.hold {
+                    self.release_hold_wait();
+                }
+            }
             BrokerEvent::GrantFailed { code } => match GrantFailed::from_code(&code) {
                 Some(failed) => {
                     eprintln!("Computer Use: an approval did not take effect ({code})");
@@ -1669,8 +1800,11 @@ impl Actor {
     /// Shows the approval prompt for one command; unanswered in time, it closes and its
     /// request expires with no answer.
     fn show_approval(&mut self, run: u64, request: ApprovalRequest, until: Instant) {
-        let prompt =
-            consent::approval_prompt(&request, self.locale, consent::stop_keys(self.cfg.os));
+        let words = match self.cfg.screen {
+            Screen::Desktop => consent::approval_prompt,
+            Screen::Virtual => consent::virtual_approval_prompt,
+        };
+        let prompt = words(&request, self.locale, consent::stop_keys(self.cfg.os));
         let approval_id = request.approval_id.clone();
         let tx = self.tx.clone();
         let id = approval_id.clone();
@@ -1829,7 +1963,11 @@ impl Actor {
     }
 
     fn show_prompt(&mut self, run: u64, request: ConsentRequest) {
-        let prompt = consent::prompt(&request, self.locale, consent::stop_keys(self.cfg.os));
+        let words = match self.cfg.screen {
+            Screen::Desktop => consent::prompt,
+            Screen::Virtual => consent::virtual_prompt,
+        };
+        let prompt = words(&request, self.locale, consent::stop_keys(self.cfg.os));
         let request_id = request.request_id.clone();
         let tx = self.tx.clone();
         let id = request_id.clone();
@@ -1973,7 +2111,8 @@ impl Actor {
             Phase::Ending { .. } => Standing::Ending,
             Phase::Result(standing, _) => standing,
         };
-        let words = indicator::words(
+        let words = indicator::words_on(
+            self.cfg.screen,
             standing,
             view.active_grant.as_ref(),
             indicator::now_ms(),

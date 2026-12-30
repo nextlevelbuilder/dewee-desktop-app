@@ -188,6 +188,7 @@ impl Broker {
             let options = HostOptions {
                 platform: "linux",
                 staging_build: true,
+                folders: true,
                 clock,
                 secrets: Box::new(move |_| Box::new(Shared(Arc::clone(&store)))),
                 relay: Some(RelaySetup {
@@ -2730,5 +2731,44 @@ fn a_new_policy_epoch_holds_commands_until_its_policy_is_read() {
         assert_eq!(outcome["code"], "busy", "{outcome}");
         assert!(Instant::now() < until, "the policy was never applied");
     }
+    broker.finish();
+}
+
+#[test]
+fn input_is_held_while_the_host_shows_another_brokers_prompt() {
+    let (mut broker, _gateway, mut peer, _key) = attached(FakeProvider::default());
+    let grant_id = grant(
+        &mut broker,
+        &mut peer,
+        1,
+        "control",
+        json!(["keyboard.type", "displays.list"]),
+        GENERATION,
+    );
+    let send = |peer: &mut Peer, id: &str, action: &str, args: Value| {
+        run_command(
+            peer,
+            command(id, &grant_id, "control", action, args, EPOCH, GENERATION),
+        )
+    };
+
+    broker.host(json!({"type": "hold", "on": true}));
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "held" && l["on"] == true
+    });
+    refused(
+        &send(&mut peer, "cmd-1", "keyboard.type", json!({"text": "y"})),
+        "busy",
+    );
+    // What only looks goes on.
+    let outcome = send(&mut peer, "cmd-2", "displays.list", json!({}));
+    assert_eq!(outcome["status"], "succeeded", "{outcome}");
+
+    broker.host(json!({"type": "hold", "on": false}));
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "held" && l["on"] == false
+    });
+    let outcome = send(&mut peer, "cmd-3", "keyboard.type", json!({"text": "y"}));
+    assert_eq!(outcome["status"], "succeeded", "{outcome}");
     broker.finish();
 }

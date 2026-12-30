@@ -56,6 +56,7 @@ jobs:
               # Builds the device broker sidecar the macOS and Linux apps ship.
               - '.github/scripts/build-device-broker.sh'
               - '.github/scripts/glibc-compat.c'
+              - '.github/scripts/with-test-keyring.sh'
             # What the desktop escape test exercises: the app, the view proxy contract and
             # its TypeScript rules, the panel frame and bridge that mount it, the lockfile
             # (it pins the Tauri packages), and the tests and their workflows.
@@ -371,7 +372,7 @@ jobs:
         run: >-
           .github/scripts/apt-install.sh libpipewire-0.3-dev libdbus-1-dev clang pkg-config xvfb openbox
           picom dbus pipewire pipewire-bin wireplumber gstreamer1.0-pipewire
-          gstreamer1.0-tools gstreamer1.0-plugins-base jq
+          gstreamer1.0-tools gstreamer1.0-plugins-base jq gnome-keyring xterm xdotool
       - if: runner.os == 'Linux'
         run: cargo fmt --check
       # With and without the optional features, such as the broker's file journal.
@@ -394,6 +395,14 @@ jobs:
       - if: runner.os == 'Linux'
         timeout-minutes: 5
         run: dbus-run-session -- cargo test --locked -p dewee-provider-linux --lib wayland::dbus -- --ignored
+      # The virtual session beside a second X server standing for the person's screen, both
+      # brokers run as the binary runs them: neither reaches the other's screen, keyboard,
+      # pointer or clipboard, and ending the virtual one leaves nothing running.
+      - if: runner.os == 'Linux'
+        timeout-minutes: 10
+        run: >-
+          ../.github/scripts/with-test-keyring.sh cargo test --locked -p dewee-device-host
+          --features staging-build --test virtual_session -- --ignored --test-threads=1
       # The Wayland capture reader on a real PipeWire stream: a private daemon, with a
       # GStreamer test source as the shared screen.
       - if: runner.os == 'Linux'

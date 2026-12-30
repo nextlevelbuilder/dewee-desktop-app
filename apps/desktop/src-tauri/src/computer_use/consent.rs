@@ -23,6 +23,14 @@ impl Locale {
     }
 }
 
+/// Which screen a request is for: the person's own, or the virtual one beside it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Screen {
+    #[default]
+    Desktop,
+    Virtual,
+}
+
 /// The keys that stop Computer Use. The broker's global stop hotkey works from any app; the
 /// app's own shortcut works only while Dewee is in front. `global` is shown as the default:
 /// on Wayland the person can change it through the desktop's global shortcuts portal.
@@ -654,6 +662,117 @@ pub fn prompt(request: &ConsentRequest, locale: Locale, keys: StopKeys) -> Promp
             }
         }
     }
+}
+
+/// The prompt for a request on the virtual screen: what it reaches is said, and so is what
+/// it does not protect, as its programs run with the person's own account.
+pub fn virtual_prompt(request: &ConsentRequest, locale: Locale, keys: StopKeys) -> Prompt {
+    let agent = quoted_agent(&request.agent_name, locale);
+    let control = request.mode.access == "control";
+    let actions = wants(&request.actions, locale);
+    let reason = request
+        .reason
+        .as_deref()
+        .map(|r| plain(r, MAX_REASON_CHARS))
+        .filter(|r| !r.is_empty());
+    let whole = request.resource.starts_with("desktop:");
+    let resource = resource_text(&request.resource, None, locale);
+    let StopKeys { global, in_app } = keys;
+    let mut lines = Vec::new();
+    match locale {
+        Locale::En => {
+            let verb = if control { "use" } else { "see" };
+            lines.push(format!(
+                "{agent} asks to {verb} a virtual screen on this computer, separate from yours."
+            ));
+            lines.push(if whole {
+                "On: the whole virtual screen.".to_string()
+            } else {
+                format!("On: {resource}, on the virtual screen.")
+            });
+            if !actions.is_empty() {
+                lines.push(format!("It wants to:\n{}", bulleted(&actions)));
+            }
+            lines.push(
+                "Your screen, mouse, keyboard and clipboard are not part of it, so you can keep working, and it goes on while your screen is locked."
+                    .to_string(),
+            );
+            lines.push(
+                "Programs on the virtual screen run with your account: they can read your files, and one that tries could reach your screen. It is not a security sandbox."
+                    .to_string(),
+            );
+            lines.push("For up to 60 minutes.".to_string());
+            if let Some(reason) = reason {
+                lines.push(format!(
+                    "The agent says (its own words, not checked by Dewee): {reason}"
+                ));
+            }
+            lines.push(format!(
+                "Stop it at any time with Stop in Dewee ({in_app} while Dewee is in front) or the stop shortcut (default: {global}). When its access ends, the virtual screen and its programs are closed."
+            ));
+            lines.push("Without an answer within 2 minutes, this is refused.".to_string());
+            Prompt {
+                title: "Allow a virtual screen?".into(),
+                message: lines.join("\n\n"),
+                allow: "Allow".into(),
+                deny: "Don’t allow".into(),
+            }
+        }
+        Locale::Vi => {
+            let verb = if control { "sử dụng" } else { "xem" };
+            lines.push(format!(
+                "{agent} xin {verb} một màn hình ảo trên máy tính này, tách biệt với màn hình của bạn."
+            ));
+            lines.push(if whole {
+                "Phạm vi: toàn bộ màn hình ảo.".to_string()
+            } else {
+                format!("Phạm vi: {resource}, trên màn hình ảo.")
+            });
+            if !actions.is_empty() {
+                lines.push(format!("Trợ lý muốn:\n{}", bulleted(&actions)));
+            }
+            lines.push(
+                "Màn hình, chuột, bàn phím và clipboard của bạn không nằm trong đó, nên bạn vẫn làm việc bình thường, và nó vẫn chạy khi bạn khóa màn hình."
+                    .to_string(),
+            );
+            lines.push(
+                "Chương trình trên màn hình ảo chạy bằng tài khoản của bạn: chúng đọc được tệp của bạn, và chương trình cố tình có thể chạm tới màn hình của bạn. Đây không phải môi trường cách ly bảo mật."
+                    .to_string(),
+            );
+            lines.push("Tối đa 60 phút.".to_string());
+            if let Some(reason) = reason {
+                lines.push(format!(
+                    "Agent nói (do agent tự viết, Dewee không kiểm chứng): {reason}"
+                ));
+            }
+            lines.push(format!(
+                "Bạn có thể dừng bất cứ lúc nào bằng nút Dừng trong Dewee ({in_app} khi Dewee đang ở phía trước) hoặc phím dừng (mặc định: {global}). Khi quyền kết thúc, màn hình ảo và các chương trình trong đó được đóng lại."
+            ));
+            lines.push("Nếu bạn không trả lời trong 2 phút, yêu cầu sẽ bị từ chối.".to_string());
+            Prompt {
+                title: "Cho phép dùng màn hình ảo?".into(),
+                message: lines.join("\n\n"),
+                allow: "Cho phép".into(),
+                deny: "Không cho phép".into(),
+            }
+        }
+    }
+}
+
+/// The approval prompt of a command on the virtual screen: the same question, saying first
+/// which screen it is about.
+pub fn virtual_approval_prompt(
+    request: &ApprovalRequest,
+    locale: Locale,
+    keys: StopKeys,
+) -> Prompt {
+    let mut prompt = approval_prompt(request, locale, keys);
+    let which = match locale {
+        Locale::En => "This is on the virtual screen, not yours.",
+        Locale::Vi => "Việc này diễn ra trên màn hình ảo, không phải màn hình của bạn.",
+    };
+    prompt.message = format!("{which}\n\n{}", prompt.message);
+    prompt
 }
 
 /// How long an approval prompt waits, as the person reads it: the broker's `wait_ms`, at

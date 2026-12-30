@@ -224,6 +224,10 @@ pub enum HostMessage {
     Pause,
     /// The person resumed.
     Resume,
+    /// A prompt of the host's own, for another broker's request, is on screen (`true`) or
+    /// gone (`false`). While it is, no input is pressed or moved: the prompt is the
+    /// person's alone to answer.
+    Hold(bool),
     /// The pins of the server the last `connect` named changed.
     Pins(Vec<CertificatePin>),
     /// Ends the broker.
@@ -241,6 +245,14 @@ struct Tag {
 struct Empty {
     #[serde(rename = "type")]
     _kind: IgnoredAny,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HoldWire {
+    #[serde(rename = "type")]
+    _kind: IgnoredAny,
+    on: bool,
 }
 
 #[derive(Deserialize)]
@@ -369,6 +381,7 @@ pub fn parse_host_message(line: &[u8]) -> Result<HostMessage, IpcError> {
             }))
         }
         "public_key" => body::<Empty>(line).map(|_| HostMessage::PublicKey),
+        "hold" => body::<HoldWire>(line).map(|w| HostMessage::Hold(w.on)),
         "connect" => {
             let w: ConnectWire = body(line)?;
             let url_ok = w.ws_url.len() <= MAX_WS_URL_BYTES && RelayUrl::parse(&w.ws_url).is_some();
@@ -694,6 +707,9 @@ pub enum ErrorCode {
     StateUnavailable,
     /// The desktop provider could not start. The broker ends.
     ProviderUnavailable,
+    /// The virtual session's X server or bus is not installed or did not start. The broker
+    /// ends.
+    VirtualDisplayUnavailable,
     /// The OS secure store failed, or holds an install key the broker cannot read.
     SecureStore,
     /// A consent answer for no pending request.
@@ -716,6 +732,7 @@ impl ErrorCode {
             Self::CapabilityOff => "capability_off",
             Self::StateUnavailable => "state_unavailable",
             Self::ProviderUnavailable => "provider_unavailable",
+            Self::VirtualDisplayUnavailable => "virtual_display_unavailable",
             Self::SecureStore => "secure_store",
             Self::UnknownRequest => "unknown_request",
             Self::ConsentFailed => "consent_failed",
@@ -781,6 +798,11 @@ pub enum BrokerMessage {
     Activity(Activity),
     /// The relay key expired or the socket closed; the host fetches a new one.
     NeedTicket,
+    /// `hold` was applied: no input runs from here on (`true`), or it may again.
+    Held {
+        /// What `hold` said.
+        on: bool,
+    },
     /// An approval did not take effect. `request_id` names the consent request the
     /// person answered, when the failure belongs to one.
     GrantFailed {
@@ -920,6 +942,7 @@ impl BrokerMessage {
                 })),
             ),
             Self::NeedTicket => Self::typed("need_ticket", Map::new()),
+            Self::Held { on } => Self::typed("held", object(json!({ "on": on }))),
             Self::GrantFailed { request_id, code } => {
                 let mut body = object(json!({ "code": code.as_str() }));
                 if let Some(id) = request_id {
@@ -1090,6 +1113,10 @@ mod tests {
         );
         assert_eq!(parse(json!({"type": "pause"})).unwrap(), HostMessage::Pause);
         assert_eq!(
+            parse(json!({"type": "hold", "on": true})).unwrap(),
+            HostMessage::Hold(true)
+        );
+        assert_eq!(
             parse(json!({"type": "resume"})).unwrap(),
             HostMessage::Resume
         );
@@ -1142,6 +1169,8 @@ mod tests {
             json!({"type": 7}),
             json!({"type": "public_key", "extra": 1}),
             json!({"type": "resume", "now": true}),
+            json!({"type": "hold"}),
+            json!({"type": "hold", "on": "yes"}),
             json!({"type": "indicator", "grant_id": ""}),
             json!({"type": "indicator", "grant_id": "g-1"}),
             json!({"type": "indicator", "live_grants": 1, "live_agents": 1}),
@@ -1483,6 +1512,10 @@ mod tests {
         assert_eq!(
             line(BrokerMessage::NeedTicket),
             json!({"type": "need_ticket"})
+        );
+        assert_eq!(
+            line(BrokerMessage::Held { on: true }),
+            json!({"type": "held", "on": true})
         );
         assert_eq!(
             line(BrokerMessage::GrantFailed {
