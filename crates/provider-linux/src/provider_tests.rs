@@ -43,6 +43,10 @@ struct TestBackend {
     window_appears: Option<(usize, StackedWindow)>,
     /// After this many posted events, this lane stops, once.
     stop_after: Option<(usize, Arc<StopLane>)>,
+    /// From this many posted events on, the person has used the mouse just now.
+    person_after: Option<usize>,
+    /// From this many posted events on, the watch for the person's input has ended.
+    watch_ends_after: Option<usize>,
     /// Posts fail from this many posted events on.
     fail_from: Option<usize>,
     /// The post after this many posted events fails, once.
@@ -141,6 +145,8 @@ impl TestBackend {
             focus_moves: None,
             window_appears: None,
             stop_after: None,
+            person_after: None,
+            watch_ends_after: None,
             fail_from: None,
             fail_once_at: None,
             global_shortcuts: Vec::new(),
@@ -247,7 +253,16 @@ impl Backend for TestBackend {
         self.cursor
     }
     fn seconds_since_human_input(&self) -> Option<f64> {
-        Some(1.5)
+        let sent = self.posted.len();
+        if self.watch_ends_after.is_some_and(|n| sent >= n) {
+            None
+        } else if self.person_after.is_some_and(|n| sent >= n) {
+            // After the action began, however coarse the clock.
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            Some(0.0)
+        } else {
+            Some(1.5)
+        }
     }
     fn capture(&mut self, request: &CaptureRequest) -> Result<Vec<u8>, ProviderError> {
         self.captures.push(request.clone());
@@ -693,6 +708,19 @@ fn a_drag_checks_both_ends_and_releases_where_it_started_if_the_drop_is_covered(
 }
 
 #[test]
+fn a_stop_that_lands_before_the_first_event_sends_nothing() {
+    for action in [type_text("abc"), drag()] {
+        let lane = Arc::new(StopLane::new());
+        let mut p =
+            LinuxProvider::new(TestBackend::new(SessionKind::X11)).interrupt_on(Arc::clone(&lane));
+        lane.pause();
+        let r = p.perform(&action, &[IN_FIXTURE, ALSO_IN_FIXTURE], &on_app(FIXTURE));
+        assert_eq!(r, Err(ProviderError::TargetGone));
+        assert!(p.backend.posted.is_empty());
+    }
+}
+
+#[test]
 fn a_stop_ends_typing_between_two_characters_and_releases_the_button_of_a_drag() {
     let lane = Arc::new(StopLane::new());
     let mut p =
@@ -714,6 +742,61 @@ fn a_stop_ends_typing_between_two_characters_and_releases_the_button_of_a_drag()
             button: MouseButton::Left
         })
     );
+    assert!(held_nothing(&p));
+}
+
+#[test]
+fn the_person_taking_over_ends_typing_between_two_characters() {
+    let mut p = provider();
+    p.backend.person_after = Some(1);
+    let r = p.perform(&type_text("abc"), &[], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    assert_eq!(p.backend.posted, [ch('a')]);
+    assert!(held_nothing(&p));
+}
+
+#[test]
+fn input_the_person_made_first_sends_nothing() {
+    let actions = [
+        (type_text("hello"), vec![]),
+        (click(Button::Left, 1, vec![]), vec![IN_FIXTURE]),
+        (drag(), vec![IN_FIXTURE, ALSO_IN_FIXTURE]),
+    ];
+    for (action, points) in actions {
+        let mut p = provider();
+        p.backend.person_after = Some(0);
+        let r = p.perform(&action, &points, &on_app(FIXTURE));
+        assert_eq!(r, Err(ProviderError::TakenOver), "{action:?}");
+        assert!(p.backend.posted.is_empty(), "{action:?}");
+    }
+}
+
+#[test]
+fn the_person_taking_over_a_drag_releases_without_moving_back() {
+    let mut p = provider();
+    // The move, the press and two steps go out; then the person moves the mouse.
+    p.backend.person_after = Some(4);
+    let r = p.perform(&drag(), &[IN_FIXTURE, ALSO_IN_FIXTURE], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    let posted = &p.backend.posted;
+    assert_eq!(posted.len(), 5, "{posted:?}");
+    assert!(matches!(posted[3], InputEvent::PointerMove { at } if at != IN_FIXTURE));
+    assert_eq!(
+        posted[4],
+        InputEvent::ButtonUp {
+            button: MouseButton::Left
+        }
+    );
+    assert!(held_nothing(&p));
+}
+
+#[test]
+fn a_watch_that_ends_during_an_action_ends_it_like_the_person() {
+    let mut p = provider();
+    p.backend.watch_ends_after = Some(1);
+    let r = p.perform(&type_text("abc"), &[], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    assert_eq!(p.backend.posted, [ch('a')]);
     assert!(held_nothing(&p));
 }
 

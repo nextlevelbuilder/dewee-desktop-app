@@ -82,6 +82,39 @@ impl InputLog {
     }
 }
 
+/// Whether the person takes over while one action runs: what the watch says after the
+/// action began, against what had happened before it.
+#[derive(Debug, Clone, Copy)]
+pub struct ActionWatch {
+    since: Instant,
+    watched: bool,
+}
+
+impl ActionWatch {
+    /// Call before the action's first input event, with the seconds since the person's
+    /// last input as the watch says them now (`None` while it does not watch).
+    pub fn begin(idle_secs: Option<f64>) -> Self {
+        Self {
+            since: Instant::now(),
+            watched: idle_secs.is_some(),
+        }
+    }
+
+    /// True when the person used the mouse or keyboard since [`ActionWatch::begin`], or
+    /// may have unseen: the watch that ran then no longer says. Without a watch at the
+    /// start there is nothing to tell by, and `idle_secs` is not asked.
+    pub fn taken_over(&self, idle_secs: impl FnOnce() -> Option<f64>) -> bool {
+        if !self.watched {
+            return false;
+        }
+        // The time the action has run is read first, so input from before it never counts.
+        let ran = self.since.elapsed().as_secs_f64();
+        idle_secs()
+            .filter(|secs| secs.is_finite() && *secs >= 0.0)
+            .map_or(true, |idle| idle < ran)
+    }
+}
+
 /// A running watch for the person's input.
 pub trait InputWatch {
     /// True while it sees input.
@@ -270,6 +303,24 @@ mod tests {
         assert!(idle < PAUSE.as_secs_f64());
         assert_eq!(k.keeper.support(), TakeoverSupport::Reliable);
         assert_eq!(k.starts.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn only_input_after_an_action_began_takes_it_over() {
+        let action = ActionWatch::begin(Some(5.0));
+        std::thread::sleep(PAUSE);
+        assert!(!action.taken_over(|| Some(5.0)));
+        assert!(!action.taken_over(|| Some(PAUSE.as_secs_f64() * 4.0)));
+        assert!(action.taken_over(|| Some(0.0)));
+        // The watch ended, or says nothing usable: the person may be acting unseen.
+        assert!(action.taken_over(|| None));
+        assert!(action.taken_over(|| Some(f64::NAN)));
+    }
+
+    #[test]
+    fn an_action_without_a_watch_is_not_taken_over() {
+        let action = ActionWatch::begin(None);
+        assert!(!action.taken_over(|| panic!("not asked")));
     }
 
     #[test]

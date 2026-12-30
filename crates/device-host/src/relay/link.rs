@@ -4,7 +4,8 @@
 //! broker queues. When the socket ends it reports `offline` and opens a new one after a
 //! bounded backoff; when the Gateway refuses the relay key it asks for a new one and ends.
 
-use super::wire::{self, codes, names, InFrame, LaneReport};
+use super::pin::{self, CertificatePin};
+use super::wire::{self, codes, names, InFrame};
 use super::{
     Attached, CancelledCommands, DisplaySnapshot, Outbound, Queued, RelayEvent, RelayNote,
     RelayOptions, MAX_EARLY_EVENTS,
@@ -19,7 +20,6 @@ use dewee_device_protocol::{
 use dewee_relay_url::RelayUrl;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
-use rustls_platform_verifier::BuilderVerifierExt;
 use serde_json::value::RawValue;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -317,6 +317,10 @@ pub(super) struct Link {
     pub outbound: Receiver<Queued>,
     pub stop: Arc<AtomicBool>,
     pub cancelled: Arc<CancelledCommands>,
+    /// The server's pins; empty when it has none.
+    pub pins: Vec<CertificatePin>,
+    /// Set when the last handshake was refused for the pins.
+    pub pin_refused: Arc<AtomicBool>,
 }
 
 fn log(what: &str) {
@@ -375,7 +379,11 @@ impl Link {
                     return;
                 }
                 End::Retry { attached } => {
-                    if !self.post(0, RelayEvent::Offline) {
+                    let pin_refused = self.pin_refused.swap(false, Ordering::SeqCst);
+                    if pin_refused {
+                        log("the Gateway's certificate does not match its pins");
+                    }
+                    if !self.post(0, RelayEvent::Offline { pin_refused }) {
                         return;
                     }
                     if attached {
@@ -421,13 +429,13 @@ impl Link {
         }
     }
 
-    fn tls_config(slot: &mut Option<Arc<ClientConfig>>) -> Option<Arc<ClientConfig>> {
+    fn tls_config(&self, slot: &mut Option<Arc<ClientConfig>>) -> Option<Arc<ClientConfig>> {
         if slot.is_none() {
-            let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-            let config = ClientConfig::builder_with_provider(provider)
-                .with_safe_default_protocol_versions()
-                .and_then(|b| b.with_platform_verifier())
-                .map(|b| b.with_no_client_auth());
+            let config = pin::client_config(
+                self.options.base_verifier.clone(),
+                &self.pins,
+                Arc::clone(&self.pin_refused),
+            );
             match config {
                 Ok(c) => *slot = Some(Arc::new(c)),
                 Err(e) => {
@@ -439,8 +447,15 @@ impl Link {
         slot.clone()
     }
 
-    /// Opens the socket: TCP, TLS for `wss://`, and the WebSocket handshake.
+    /// Opens the socket: TCP, TLS for `wss://`, and the WebSocket handshake. Nothing of
+    /// the handshake's request, or of the relay key, is sent to a server whose chain the
+    /// verifier or the pins refuse.
     fn open(&self, tls: &mut Option<Arc<ClientConfig>>) -> Option<Socket> {
+        // A plain socket has no certificate to match a pin with.
+        if !self.url.tls() && !self.pins.is_empty() {
+            self.pin_refused.store(true, Ordering::SeqCst);
+            return None;
+        }
         let timeout = self.options.io_timeout;
         let addrs = (self.url.host(), self.url.port()).to_socket_addrs().ok()?;
         let tcp = addrs
@@ -450,7 +465,7 @@ impl Link {
         tcp.set_write_timeout(Some(timeout)).ok()?;
         let _ = tcp.set_nodelay(true);
         let stream = if self.url.tls() {
-            let config = Self::tls_config(tls)?;
+            let config = self.tls_config(tls)?;
             let name = ServerName::try_from(self.url.host().to_owned()).ok()?;
             let conn = ClientConnection::new(config, name).ok()?;
             Stream::Tls(Box::new(StreamOwned::new(conn, tcp)))
@@ -481,6 +496,10 @@ impl Link {
         frame: &str,
         early: &mut EarlyEvents,
     ) -> Result<Vec<u8>, End> {
+        // A stopped link, such as one whose pins changed, sends nothing more.
+        if self.stopped() {
+            return Err(End::Stopped);
+        }
         if !Self::send(socket, frame) {
             return Err(End::Retry { attached: false });
         }
@@ -704,11 +723,11 @@ impl Link {
             }
             // Taken by `serve`, which sends the latest list once the displays settle.
             Outbound::DisplaysChanged => None,
-            Outbound::ControlState(state) => {
+            Outbound::ControlState { state, reason } => {
                 let params = wire::raw(&wire::ControlState {
                     device_id: &self.device_id,
                     state,
-                    reason: (state == LaneReport::Paused).then_some(wire::REASON_TAKEN_OVER),
+                    reason,
                 })?;
                 Some((
                     wire::request(id, names::CONTROL_STATE, &params),
@@ -745,6 +764,10 @@ impl Link {
                 if queued.session != session {
                     continue;
                 }
+                // A stopped link sends nothing more; the loop closes its socket.
+                if self.stopped() {
+                    break;
+                }
                 if matches!(queued.body, Outbound::DisplaysChanged) {
                     updates.changed(Instant::now());
                     continue;
@@ -758,6 +781,9 @@ impl Link {
                     return lost;
                 }
                 pending.insert(*ids, awaited);
+            }
+            if self.stopped() {
+                continue;
             }
             let now = Instant::now();
             if let Some(list) = updates.take(now, || self.displays.latest()) {

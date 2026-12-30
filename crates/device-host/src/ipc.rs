@@ -7,6 +7,7 @@
 //! and ends. Error messages are fixed text and never echo what was read, so a relay key
 //! sent in a malformed line is not repeated back.
 
+use crate::relay::pin::{parse_pins, CertificatePin};
 use dewee_desktop_control::{ApprovalPreview, TakeoverSupport};
 use dewee_device_broker::MAX_FOLDER_PATH_BYTES;
 use dewee_device_protocol::{
@@ -145,6 +146,8 @@ pub struct Connect {
     pub relay_key: RelayKey,
     /// This installation's enrolled id.
     pub device_id: DeviceId,
+    /// The pins of `ws_url`'s server; empty when it has none.
+    pub pins: Vec<CertificatePin>,
 }
 
 /// The person's answer in the native consent prompt.
@@ -215,8 +218,14 @@ pub enum HostMessage {
     Indicator(Option<ShownAccess>),
     /// The person pressed stop; `scope` is `all`.
     Stop,
+    /// The person stopped one grant; `scope` is `grant`.
+    StopGrant(GrantId),
+    /// The person paused.
+    Pause,
     /// The person resumed.
     Resume,
+    /// The pins of the server the last `connect` named changed.
+    Pins(Vec<CertificatePin>),
     /// Ends the broker.
     Shutdown,
 }
@@ -254,6 +263,16 @@ struct ConnectWire {
     ws_url: String,
     relay_key: Zeroizing<String>,
     device_id: DeviceId,
+    #[serde(default)]
+    pins: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PinsWire {
+    #[serde(rename = "type")]
+    _kind: IgnoredAny,
+    pins: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -296,6 +315,7 @@ struct IndicatorWire {
 #[serde(rename_all = "snake_case")]
 enum StopScope {
     All,
+    Grant,
 }
 
 #[derive(Deserialize)]
@@ -303,8 +323,10 @@ enum StopScope {
 struct StopWire {
     #[serde(rename = "type")]
     _kind: IgnoredAny,
-    #[allow(dead_code)]
     scope: StopScope,
+    /// The grant to stop, with `scope` `grant` alone.
+    #[serde(default)]
+    grant_id: Option<GrantId>,
 }
 
 fn body<T: serde::de::DeserializeOwned>(line: &[u8]) -> Result<T, IpcError> {
@@ -359,6 +381,7 @@ pub fn parse_host_message(line: &[u8]) -> Result<HostMessage, IpcError> {
                 ws_url: w.ws_url,
                 relay_key: RelayKey(w.relay_key),
                 device_id: w.device_id,
+                pins: parse_pins(&w.pins).ok_or(IpcError::Malformed)?,
             }))
         }
         "consent" => {
@@ -398,7 +421,21 @@ pub fn parse_host_message(line: &[u8]) -> Result<HostMessage, IpcError> {
                 _ => Err(IpcError::Malformed),
             }
         }
-        "stop" => body::<StopWire>(line).map(|_| HostMessage::Stop),
+        "stop" => {
+            let w: StopWire = body(line)?;
+            match (w.scope, w.grant_id) {
+                (StopScope::All, None) => Ok(HostMessage::Stop),
+                (StopScope::Grant, Some(grant_id)) => Ok(HostMessage::StopGrant(grant_id)),
+                _ => Err(IpcError::Malformed),
+            }
+        }
+        "pause" => body::<Empty>(line).map(|_| HostMessage::Pause),
+        "pins" => {
+            let w: PinsWire = body(line)?;
+            parse_pins(&w.pins)
+                .map(HostMessage::Pins)
+                .ok_or(IpcError::Malformed)
+        }
         "resume" => body::<Empty>(line).map(|_| HostMessage::Resume),
         "shutdown" => body::<Empty>(line).map(|_| HostMessage::Shutdown),
         _ => Err(IpcError::UnknownType),
@@ -480,11 +517,94 @@ pub struct StateReport {
     pub relay: RelayState,
     /// The person stopped the device; only `resume` starts it again, under new consent.
     pub stopped: bool,
-    /// The device lane is paused because the person took over the mouse or keyboard;
-    /// `resume` continues.
+    /// The device lane is paused, by the person or because they took over the mouse or
+    /// keyboard; `resume` continues.
     pub paused: bool,
+    /// Who paused it, when that is known.
+    pub paused_by: Option<PausedBy>,
     /// The active grant, if any.
     pub active_grant: Option<ActiveGrant>,
+    /// Every live grant, strongest first, at most [`MAX_LISTED_GRANTS`].
+    pub grants: Vec<LiveGrant>,
+    /// Why the relay refused to connect, while it is not connected.
+    pub relay_refusal: Option<RelayRefusal>,
+}
+
+/// The most grants a `state` lists.
+pub const MAX_LISTED_GRANTS: usize = 32;
+
+/// The most bytes of listed grants one `state` carries, so it stays within the line limit
+/// whatever their names hold; the weakest beyond it are left out.
+const MAX_LISTED_BYTES: usize = MAX_LINE_BYTES / 2;
+
+/// Who paused the device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PausedBy {
+    /// The person's `pause`.
+    Person,
+    /// The person used the mouse or keyboard while the agent had it.
+    Takeover,
+}
+
+impl PausedBy {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Person => "person",
+            Self::Takeover => "takeover",
+        }
+    }
+}
+
+/// Why the relay refused to connect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelayRefusal {
+    /// The server's certificate did not match its pins.
+    CertificatePin,
+}
+
+impl RelayRefusal {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::CertificatePin => "certificate_pin",
+        }
+    }
+}
+
+/// One live grant, as the host lists it. Its members are as in [`ActiveGrant`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveGrant {
+    /// The grant.
+    pub grant_id: GrantId,
+    /// The agent it is for.
+    pub agent_id: AgentId,
+    /// The agent's name in the request the person approved: untrusted. `None` when it is
+    /// not known.
+    pub agent_name: Option<String>,
+    /// Its mode.
+    pub mode: Mode,
+    /// Its resource.
+    pub resource: ResourceRef,
+    /// Its actions.
+    pub actions: Vec<ActionName>,
+    /// When it expires, Unix milliseconds on the broker's clock.
+    pub expires_at_ms: u64,
+}
+
+impl LiveGrant {
+    fn to_value(&self) -> Value {
+        let mut grant = json!({
+            "grant_id": self.grant_id,
+            "agent_id": self.agent_id,
+            "mode": self.mode,
+            "resource": self.resource,
+            "actions": self.actions,
+            "expires_at_ms": self.expires_at_ms,
+        });
+        if let Some(name) = &self.agent_name {
+            grant["agent_name"] = json!(name);
+        }
+        grant
+    }
 }
 
 /// `consent_request`: what the native consent prompt shows. `reason` is the agent's own
@@ -728,6 +848,25 @@ impl BrokerMessage {
                     }
                     body.insert("active_grant".into(), grant);
                 }
+                if let Some(by) = s.paused_by {
+                    body.insert("paused_by".into(), by.as_str().into());
+                }
+                let mut bytes = 0;
+                let grants: Vec<Value> = s
+                    .grants
+                    .iter()
+                    .map(LiveGrant::to_value)
+                    .take_while(|grant| {
+                        bytes += grant.to_string().len();
+                        bytes <= MAX_LISTED_BYTES
+                    })
+                    .collect();
+                if !grants.is_empty() {
+                    body.insert("grants".into(), grants.into());
+                }
+                if let Some(refusal) = s.relay_refusal {
+                    body.insert("relay_refusal".into(), refusal.as_str().into());
+                }
                 Self::typed("state", body)
             }
             Self::ConsentRequest(c) => {
@@ -940,9 +1079,47 @@ mod tests {
             HostMessage::Stop
         );
         assert_eq!(
+            parse(json!({"type": "stop", "scope": "grant", "grant_id": "g-1"})).unwrap(),
+            HostMessage::StopGrant(GrantId::new("g-1").unwrap())
+        );
+        assert_eq!(parse(json!({"type": "pause"})).unwrap(), HostMessage::Pause);
+        assert_eq!(
             parse(json!({"type": "resume"})).unwrap(),
             HostMessage::Resume
         );
+        let pin = |byte: u8| {
+            format!(
+                "sha256/{}",
+                base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [byte; 32])
+            )
+        };
+        assert_eq!(
+            parse(json!({"type": "pins", "pins": [pin(1), pin(2)]})).unwrap(),
+            HostMessage::Pins(vec![CertificatePin([1; 32]), CertificatePin([2; 32])])
+        );
+        assert_eq!(
+            parse(json!({"type": "pins", "pins": []})).unwrap(),
+            HostMessage::Pins(Vec::new())
+        );
+        let HostMessage::Connect(pinned) = parse(with(connect(), "pins", json!([pin(3)]))).unwrap()
+        else {
+            panic!("connect")
+        };
+        assert_eq!(pinned.pins, [CertificatePin([3; 32])]);
+        for bad in [
+            with(connect(), "pins", json!([pin(1), pin(1)])),
+            with(connect(), "pins", json!(["sha256/short"])),
+            with(connect(), "pins", json!([pin(1), pin(2), pin(3), pin(4)])),
+            with(connect(), "pins", json!(pin(1))),
+            json!({"type": "pins"}),
+            json!({"type": "pins", "pins": ["md5/abc"]}),
+            json!({"type": "pause", "extra": 1}),
+            json!({"type": "stop", "scope": "grant"}),
+            json!({"type": "stop", "scope": "all", "grant_id": "g-1"}),
+            json!({"type": "stop", "scope": "agent"}),
+        ] {
+            assert_eq!(parse(bad.clone()), Err(IpcError::Malformed), "{bad}");
+        }
         assert_eq!(
             parse(json!({"type": "shutdown"})).unwrap(),
             HostMessage::Shutdown
@@ -1123,7 +1300,10 @@ mod tests {
                 relay: RelayState::Offline,
                 stopped: true,
                 paused: false,
+                paused_by: None,
                 active_grant: None,
+                grants: Vec::new(),
+                relay_refusal: None,
             })),
             json!({"type": "state", "relay": "offline", "stopped": true, "paused": false})
         );
@@ -1132,6 +1312,9 @@ mod tests {
                 relay: RelayState::Attached,
                 stopped: false,
                 paused: false,
+                paused_by: None,
+                grants: Vec::new(),
+                relay_refusal: None,
                 active_grant: Some(ActiveGrant {
                     grant_id: GrantId::new("g-1").unwrap(),
                     agent_id: AgentId::new("agent-1").unwrap(),
@@ -1156,10 +1339,62 @@ mod tests {
                 relay: RelayState::Connecting,
                 stopped: false,
                 paused: true,
+                paused_by: None,
                 active_grant: None,
+                grants: Vec::new(),
+                relay_refusal: None,
             }))["relay"],
             "connecting"
         );
+        let grant = |n: usize| LiveGrant {
+            grant_id: GrantId::new(format!("g-{n}")).unwrap(),
+            agent_id: AgentId::new("agent-1").unwrap(),
+            agent_name: None,
+            mode,
+            resource: ResourceRef::new("desktop:dev-1").unwrap(),
+            actions: vec![ActionName::new("screen.capture").unwrap()],
+            expires_at_ms: 9,
+        };
+        let state = |grants, paused_by: Option<PausedBy>, relay_refusal| {
+            line(BrokerMessage::State(StateReport {
+                relay: RelayState::Offline,
+                stopped: false,
+                paused: paused_by.is_some(),
+                paused_by,
+                active_grant: None,
+                grants,
+                relay_refusal,
+            }))
+        };
+        assert_eq!(
+            state(
+                vec![grant(1)],
+                Some(PausedBy::Takeover),
+                Some(RelayRefusal::CertificatePin)
+            ),
+            json!({"type": "state", "relay": "offline", "stopped": false, "paused": true,
+                "paused_by": "takeover", "relay_refusal": "certificate_pin",
+                "grants": [{"grant_id": "g-1", "agent_id": "agent-1",
+                    "mode": {"access": "control", "presence": "foreground"},
+                    "resource": "desktop:dev-1", "actions": ["screen.capture"],
+                    "expires_at_ms": 9}]})
+        );
+        assert_eq!(
+            state(Vec::new(), Some(PausedBy::Person), None)["paused_by"],
+            "person"
+        );
+        // Names too long for one line leave the weakest grants out, never the line.
+        let long: Vec<LiveGrant> = (0..MAX_LISTED_GRANTS)
+            .map(|n| LiveGrant {
+                agent_name: Some("x".repeat(4_000)),
+                ..grant(n)
+            })
+            .collect();
+        let listed = state(long, None, None);
+        let grants = listed["grants"].as_array().unwrap();
+        assert!(!grants.is_empty() && grants.len() < MAX_LISTED_GRANTS);
+        assert_eq!(grants[0]["grant_id"], "g-0");
+        assert!(listed.to_string().len() <= MAX_LINE_BYTES);
         let request = ConsentRequest {
             request_id: RequestId::new("req-1").unwrap(),
             agent_name: "Research assistant".into(),
