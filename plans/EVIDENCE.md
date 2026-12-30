@@ -43,3 +43,7 @@ See [multimodal design](../docs/MULTIMODAL-LIVE-WORKSPACE.md). No change to prev
 | V0/V2/V4/V6/V7 contracts/outcomes | #342 + owning Gateway issues | NOT TESTED |
 
 [Design and gates](../docs/ADAPTIVE-INTELLIGENCE.md). No existing acceptance status changed.
+
+## Computer Use CI evidence (not a gate pass)
+
+[`tests/e2e/computer-use-gateway`](../tests/e2e/computer-use-gateway/README.md) runs a real Gateway and the real Device Broker on Ubuntu 24.04 under Xvfb (X11), with the control plane, desktop host and model stood in for. On 2026-12-30, in a Linux container (not hardware), 19 of 19 checks passed with the broker at `c5868c17` and a Gateway built from its `dev` branch plus a then-unmerged fix that hands captures to the model; without that fix the vision check fails. It does not cover the desktop app, Wayland, macOS, Windows or human takeover, so CU-P2 (#18) stays NOT TESTED.
