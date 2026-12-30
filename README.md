@@ -27,6 +27,8 @@ When your workspace supports rooms, open **Chat** and select **New room**.
 Choose people and agents by name, then send a message. Mention one or more
 agents with `@` to ask for help. Ordinary messages stay between people.
 Choose **Members** to change the roster or the history a new member can see.
+If you rejoin a room, select it again or choose **Check again** on the open
+screen. The room shows the history allowed for returning members.
 For a private conversation with one other person, start a direct message.
 
 Both clients show the same conversations and read positions after reconnecting.

@@ -71,10 +71,11 @@ export default function NativeRoom() {
 
 function OpenRoom({ id, direct, compact }: { id: string; direct: boolean; compact: boolean }) {
   const directory = useRoomDirectory();
-  const { feed, error, paging, offline, request } = useRoomFeed(id);
+  const { feed, error, paging, offline, canReopen, request } = useRoomFeed(id);
   const titleOf = useRoomTitle();
   const t = useT(collab);
-  const { state } = useLocation();
+  const { state, key } = useLocation();
+  const lastVisit = useRef(key);
   const [params, setParams] = useSearchParams();
   const thread = params.get("thread") ?? undefined;
   const [notice, setNotice] = useState<"partial" | "failed" | null>(state?.partial === true ? "partial" : null);
@@ -83,6 +84,17 @@ function OpenRoom({ id, direct, compact }: { id: string; direct: boolean; compac
   const [quoted, setQuoted] = useState("");
   const onQuoted = useCallback(() => setQuoted(""), []);
   const [locked, setLocked] = useState(false);
+  // Choosing the current room changes the navigation key without remounting this screen.
+  // Keep healthy readers and their drafts intact across panel and thread navigation.
+  useEffect(() => {
+    const revisited = lastVisit.current !== key;
+    lastVisit.current = key;
+    if (!canReopen) return;
+    setReply("");
+    setQuoted("");
+    setLocked(false);
+    if (revisited) request("reset");
+  }, [canReopen, key, request]);
   /** The side panel's view: the room's people, else the open thread. */
   const mode = !direct && params.get("panel") === "members" ? "members" : thread ? "thread" : undefined;
   /** The control that opened the panel, to give focus back to it. */
@@ -126,11 +138,13 @@ function OpenRoom({ id, direct, compact }: { id: string; direct: boolean; compac
       { replace: true },
     );
   useInspectorShortcut(() => {
+    if (!feed) return;
     if (mode) closePanel();
     else if (lastThread.current) openThread(lastThread.current, focusedControl() ?? document.body);
     else if (!direct) openMembers();
   });
-  const online = useConnectionState() === "connected" && !offline;
+  const connected = useConnectionState() === "connected";
+  const online = connected && !offline;
   const overlaid = useMediaQuery(OVERLAY_QUERY);
   const expanded = useInspectorExpanded((s) => s.expanded);
   const back = (
@@ -141,22 +155,29 @@ function OpenRoom({ id, direct, compact }: { id: string; direct: boolean; compac
   const invalid = feed && (feed.room.kind === "dm") !== direct;
   if (!feed || !directory.data || invalid) {
     const failed = directory.isError || !!error || invalid;
+    const offerReopen = canReopen && !directory.isError;
     return (
       <main className="cv-main pad col">
         <div className="row">{back}</div>
         {failed ? (
           <StateNotice
-            title={t("openError")}
+            title={t(offerReopen ? "reopenError" : "openError")}
             action={
-              <ListFailure
-                error={directory.error ?? error}
-                generic={t("listError")}
-                onRetry={() => {
-                  if (directory.isError) void directory.refetch();
-                  if (error) request("reset");
-                }}
-                busy={directory.isFetching}
-              />
+              offerReopen ? (
+                <Button small onClick={() => request("reset")} disabled={!connected}>
+                  {t("again")}
+                </Button>
+              ) : (
+                <ListFailure
+                  error={directory.error ?? error}
+                  generic={t("listError")}
+                  onRetry={() => {
+                    if (directory.isError) void directory.refetch();
+                    if (error) request("reset");
+                  }}
+                  busy={directory.isFetching}
+                />
+              )
             }
           />
         ) : !online ? (
