@@ -95,3 +95,11 @@ Refs #12, #519. Container and CI evidence only (Linux x86_64, 2026-12-30): **no 
 - Covered by fakes: the `pause` line and who paused, `pins` on `connect` and on a change, and the certificate refusal in the bar and Settings. The host and the broker were not run together.
 - Not covered: a real pinned server, a real takeover, and any macOS or Linux desktop.
 
+
+## Computer Use: Windows broker, host and beta packaging (CI/VM only)
+
+Refs #12. Container and hosted-runner evidence only: **no physical Windows computer**, and no gate or slice status above changes.
+
+- In a Linux x86_64 container, 2026-12-30: provider and broker tests, the desktop host's Computer Use and sign-in tests (one test of the local-connection check fails in the container and touches no changed code), the Computer Use UI tests and typecheck, and `cargo clippy` for Linux and, cross-compiled, for `x86_64-pc-windows-gnu`. Nothing for Windows was run there.
+- On a hosted `windows-latest` virtual machine, by the pull request's checks: the broker answers `ready`, keeps its install key across a restart and stops on its hotkey (`computer-use-windows.yml`), the provider's self-test runs, and the access indicator and the consent dialog are drawn, pressed and closed by their tests (`ci.yml`). Read the run of the merged commit for the result.
+- **NOT TESTED**: the packaged beta installer, the desktop app driving the broker against a Gateway on Windows, the lock screen, UAC and elevated windows, multiple or scaled displays, a screen saver or inactivity lock during keep-awake, and a person's mouse or keyboard taking over.
