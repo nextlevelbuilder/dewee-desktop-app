@@ -174,6 +174,9 @@ impl Backend for TestBackend {
     fn windows(&self) -> Vec<WindowInfo> {
         self.windows.clone()
     }
+    fn drawn_apps(&self) -> Option<Vec<AppId>> {
+        Some(self.windows.iter().map(|w| w.app.clone()).collect())
+    }
     fn apps(&self) -> Vec<AppInfo> {
         Vec::new()
     }

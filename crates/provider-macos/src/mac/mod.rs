@@ -299,6 +299,23 @@ impl Backend for System {
             .collect()
     }
 
+    fn drawn_apps(&self) -> Option<Vec<AppId>> {
+        // The menu bar and its status items are not an application's content, and below
+        // layer 0 lies the desktop itself.
+        const MENU_BAR: [i64; 2] = [24, 25];
+        let list = windows::on_screen()?;
+        let apps: HashMap<i32, AppId> = running_apps()
+            .iter()
+            .filter_map(|a| Some((a.processIdentifier(), running_app_id(a)?)))
+            .collect();
+        Some(
+            list.iter()
+                .filter(|w| w.layer >= 0 && !MENU_BAR.contains(&w.layer))
+                .filter_map(|w| apps.get(&w.pid).cloned())
+                .collect(),
+        )
+    }
+
     fn keyboard_focus(&self) -> Option<KeyboardFocus> {
         current_focus(None)
     }

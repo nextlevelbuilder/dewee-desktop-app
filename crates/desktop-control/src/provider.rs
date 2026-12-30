@@ -542,6 +542,11 @@ pub trait DesktopProvider {
     /// effect: listing them must never raise a permission prompt. Where the OS lets the
     /// person choose what to share (the Wayland portal), only the shared screens count.
     fn displays(&self) -> Vec<DisplayInfo>;
+
+    /// The apps that draw anything on screen now, with the panels, popups and tool windows
+    /// `windows.list` leaves out, so a capture can be kept from an application a workspace
+    /// rule restricts. No effect. `None` when it cannot be told.
+    fn drawn_apps(&self) -> Option<Vec<AppId>>;
 }
 
 #[cfg(test)]

@@ -327,6 +327,10 @@ impl Backend for X11System {
         self.conn.windows()
     }
 
+    fn drawn_apps(&self) -> Option<Vec<AppId>> {
+        self.conn.drawn_apps()
+    }
+
     fn window_at(&self, at: OsPoint) -> Hit {
         self.conn.window_at(at)
     }

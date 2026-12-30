@@ -203,6 +203,17 @@ describe("changing the policy", () => {
     );
   });
 
+  it("offers no condition that could never match inside an app", async () => {
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: "Add an exception" }));
+    const dialog = screen.getByRole("dialog");
+    const offered = () => Array.from(dialog.querySelectorAll("option"), (o) => o.value).filter((v) => /^(risk|capability):/.test(v));
+    expect(offered()).toContain("risk:high");
+    pick("What", "risk:high");
+    pick("App", "other");
+    expect(offered()).toEqual(["capability:screen", "capability:input", "risk:low", "risk:medium"]);
+  });
+
   it("checks what is saved before an unconfirmed save can be sent again", async () => {
     let saved = policy();
     const { request } = mount({

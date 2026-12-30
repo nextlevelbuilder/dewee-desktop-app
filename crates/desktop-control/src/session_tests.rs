@@ -1,10 +1,10 @@
 //! Tests of the control session over the fake provider.
 
 use crate::{
-    ActionOutput, CaptureId, Clock, ControlSession, DesktopAction, DesktopProvider, DisplayId,
-    DisplayInfo, Enablement, FakeProvider, FocusConstraint, Held, ImageFormat, OsPoint, Permission,
-    ProviderError, Received, Request, RunError, TakeoverSupport, WindowId, CAPTURE_TTL_MS,
-    FAKE_TYPE_CHUNK,
+    ActionOutput, AppId, CaptureId, Clock, ControlSession, DesktopAction, DesktopProvider,
+    DisplayId, DisplayInfo, Enablement, FakeProvider, FocusConstraint, Held, ImageFormat, OsPoint,
+    Permission, ProviderError, Received, Request, RunError, TakeoverSupport, WindowId,
+    CAPTURE_TTL_MS, FAKE_TYPE_CHUNK,
 };
 use dewee_device_broker::{
     Approval, ApproverKind, AuthorityContext, ConsentScope, ConsentWindow, GovernanceMode, Grant,
@@ -1407,6 +1407,9 @@ fn dropping_the_session_releases_held_input() {
         fn displays(&self) -> Vec<DisplayInfo> {
             Vec::new()
         }
+        fn drawn_apps(&self) -> Option<Vec<AppId>> {
+            None
+        }
     }
     drop(ControlSession::new(
         Probe(released.clone(), FakeProvider::default()),
@@ -2710,6 +2713,36 @@ fn a_denied_application_is_kept_out_of_whole_desktop_access() {
     // With no window listed at all, the list may be unreadable.
     s.provider_mut_for_tests().windows.clear();
     assert_eq!(env.run_with(&mut s, &screen, NOW, &policy, None), denied());
+}
+
+#[test]
+fn a_panel_or_popup_of_a_denied_application_stops_a_screen_capture() {
+    let env = Env::new();
+    let mut s = session();
+    let screen = command(
+        "g-observe",
+        observe(),
+        "screen.capture",
+        json!({"target": "screen"}),
+    );
+    let policy = app_policy(
+        "com.example.vault",
+        None,
+        "screen.capture",
+        Restriction::Deny,
+    );
+    assert!(matches!(
+        env.run_with(&mut s, &screen, NOW, &policy, None),
+        Ok(ActionOutput::Capture { .. })
+    ));
+    // It is in no window list, and on screen all the same.
+    s.provider_mut_for_tests().panels = vec![AppId::new("com.Example.Vault").unwrap()];
+    assert_eq!(env.run_with(&mut s, &screen, NOW, &policy, None), denied());
+    // One window on its own shows no panel.
+    assert!(matches!(
+        env.run_with(&mut s, &window_capture("fixture-1"), NOW, &policy, None),
+        Ok(ActionOutput::Capture { .. })
+    ));
 }
 
 #[test]

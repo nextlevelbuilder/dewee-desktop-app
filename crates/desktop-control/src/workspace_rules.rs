@@ -184,11 +184,15 @@ pub(crate) fn keep_out<P: DesktopProvider>(
             target: CaptureTarget::Window(id),
             ..
         } => hidden(id),
-        // A whole screen or display, or a region of one, shows every window on it. With no
-        // window listed at all, a list that could not be read cannot be told from an empty
-        // desktop.
+        // A whole screen or display, or a region of one, shows everything drawn on it, panels
+        // and popups included. With no window listed at all, a list that could not be read
+        // cannot be told from an empty desktop.
         DesktopAction::Capture { .. } => {
-            windows.is_empty() || windows.iter().any(|w| !w.minimized && excluded(w))
+            windows.is_empty()
+                || windows.iter().any(|w| !w.minimized && excluded(w))
+                || provider
+                    .drawn_apps()
+                    .map_or(true, |apps| apps.iter().any(|a| except.excludes(a)))
         }
         DesktopAction::FocusWindow { window } => hidden(window),
         DesktopAction::TypeText { .. } | DesktopAction::KeyPress { .. } => {

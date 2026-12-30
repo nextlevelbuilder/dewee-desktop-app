@@ -456,8 +456,10 @@ function RuleDialog({
   const [appId, setAppId] = useState("");
   const [problem, setProblem] = useState<"ruleNeedsSomething" | "ruleBadApp">();
   const hintId = useId();
-  // An app has no clipboard or shared folder of its own, so those never match a rule that names one.
+  // An app has no clipboard or shared folder of its own, so those never match a rule that names one,
+  // and every high-risk action is one of them.
   const kinds = COMPUTER_CAPABILITIES.filter((c) => !app || c === "screen" || c === "input");
+  const risks = COMPUTER_RISKS.filter((r) => !app || r !== "high");
 
   function add() {
     const typed = appId.trim();
@@ -527,7 +529,7 @@ function RuleDialog({
             value={app}
             onChange={(e) => {
               setApp(e.target.value);
-              if (e.target.value && /^capability:(clipboard|files)/.test(what)) setWhat("");
+              if (e.target.value && /^(capability:(clipboard|files)|risk:high$)/.test(what)) setWhat("");
             }}
           >
             <option value="">{t("anyApp")}</option>
@@ -570,7 +572,7 @@ function RuleDialog({
               ))}
             </optgroup>
             <optgroup label={t("groupRisks")}>
-              {COMPUTER_RISKS.map((r) => (
+              {risks.map((r) => (
                 <option key={r} value={`risk:${r}`}>
                   {t(`risk_${r}`)}
                 </option>

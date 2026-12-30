@@ -493,6 +493,30 @@ impl Conn {
         out
     }
 
+    /// The apps with anything viewable on the screen, override-redirect popups and panels
+    /// included, which `_NET_CLIENT_LIST_STACKING` leaves out.
+    pub fn drawn_apps(&self) -> Option<Vec<AppId>> {
+        let screen = &self.conn.setup().roots[self.screen];
+        let (width, height) = (
+            i64::from(screen.width_in_pixels),
+            i64::from(screen.height_in_pixels),
+        );
+        let on_screen = |b: Bounds| {
+            b.x < width
+                && b.y < height
+                && b.x + i64::from(b.width) > 0
+                && b.y + i64::from(b.height) > 0
+        };
+        Some(
+            self.top_windows()?
+                .iter()
+                .filter(|t| !t.input_only && on_screen(t.bounds))
+                .filter_map(|t| self.owner(self.client_of(t.id)))
+                .map(|o| o.app)
+                .collect(),
+        )
+    }
+
     /// True when a managed window on screen has a class or instance in `names`.
     pub fn prompt_on_screen(&self, names: &[String]) -> bool {
         self.clients()

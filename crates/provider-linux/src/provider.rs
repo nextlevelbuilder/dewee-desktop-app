@@ -878,6 +878,10 @@ impl<B: Backend> DesktopProvider for LinuxProvider<B> {
         self.backend.displays()
     }
 
+    fn drawn_apps(&self) -> Option<Vec<AppId>> {
+        self.backend.drawn_apps()
+    }
+
     fn display_generation(&self) -> u64 {
         let mut h = DefaultHasher::new();
         for d in self.backend.displays() {

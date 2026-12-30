@@ -14,8 +14,8 @@ use crate::common::{
 };
 use crate::linux::{describe, grant, hostname, policy, Runner, ON};
 use dewee_desktop_control::{
-    ActionOutput, AppInfo, Clock, ControlSession, DisplayInfo, OsPoint, ProviderError, RunError,
-    TakeoverSupport, WindowInfo,
+    ActionOutput, AppId, AppInfo, Clock, ControlSession, DisplayInfo, OsPoint, ProviderError,
+    RunError, TakeoverSupport, WindowInfo,
 };
 use dewee_device_broker::{GrantStore, LaneState, StopLane};
 use dewee_device_protocol::{FailureCode, ResourceRef};
@@ -423,6 +423,9 @@ impl Backend for Tap {
     }
     fn windows(&self) -> Vec<WindowInfo> {
         self.inner.windows()
+    }
+    fn drawn_apps(&self) -> Option<Vec<AppId>> {
+        self.inner.drawn_apps()
     }
     fn window_at(&self, at: OsPoint) -> Hit {
         self.inner.window_at(at)
