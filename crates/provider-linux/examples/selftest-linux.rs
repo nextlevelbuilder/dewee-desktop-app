@@ -13,6 +13,12 @@
 //! It presses the stop hotkey itself through XTest, so it needs no one at the keyboard.
 //! Without `DEWEE_SELFTEST=1`, on another OS or in a Wayland session, it records why it
 //! skipped and exits 0. It exits 1 when a step fails.
+//!
+//! With `DEWEE_SELFTEST_PARITY=1` as well, on X11, it runs the parity steps instead
+//! (`parity/linux.rs`): every desktop action against windows it opens itself (one of them
+//! GTK 3, through `python3-gi`), and the stop latency while typing and dragging, idle and
+//! under CPU load. It replaces the clipboard. `DEWEE_SELFTEST_REPORT` names a file for the
+//! markdown report, `DEWEE_SELFTEST_TRIALS` the stop trials per scenario (40).
 
 #[cfg(not(target_os = "linux"))]
 fn main() {
@@ -26,6 +32,13 @@ fn main() {
 fn main() -> std::process::ExitCode {
     linux::main()
 }
+
+#[cfg(target_os = "linux")]
+#[path = "parity/common.rs"]
+mod common;
+#[cfg(target_os = "linux")]
+#[path = "parity/linux.rs"]
+mod parity;
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -65,7 +78,7 @@ mod linux {
     /// What the self-test types into the fixture window: what every US-like layout has.
     const TYPED: &str = "Dewee selftest: typed through the control session.\n";
     const EPOCH: u64 = 3;
-    const ON: Enablement = Enablement {
+    pub(crate) const ON: Enablement = Enablement {
         staging_build: true,
         server_switch_on: true,
         device_consent: true,
@@ -119,7 +132,7 @@ mod linux {
         got: Arc<Mutex<Vec<Got>>>,
     }
 
-    fn hostname() -> String {
+    pub(crate) fn hostname() -> String {
         std::fs::read_to_string("/proc/sys/kernel/hostname")
             .map(|h| h.trim().to_owned())
             .unwrap_or_default()
@@ -505,7 +518,7 @@ mod linux {
         }
     }
 
-    fn policy() -> Policy {
+    pub(crate) fn policy() -> Policy {
         Policy {
             epoch: EPOCH,
             layers: vec![PolicyLayer {
@@ -517,7 +530,7 @@ mod linux {
 
     /// Mints a consent through the store's consent window and accepts the grant with it,
     /// as the host does after the person approves in the native UI.
-    fn grant(
+    pub(crate) fn grant(
         store: &mut GrantStore,
         consents: &ConsentWindow,
         id: &str,
@@ -559,20 +572,20 @@ mod linux {
             .map_err(|e| format!("grant refused: {e:?}"))
     }
 
-    struct Runner {
-        session: ControlSession<LinuxProvider<X11System>>,
-        store: GrantStore,
-        policy: Policy,
-        clock: Clock,
-        resource: ResourceRef,
-        target: String,
+    pub(crate) struct Runner<B: Backend = X11System> {
+        pub(crate) session: ControlSession<LinuxProvider<B>>,
+        pub(crate) store: GrantStore,
+        pub(crate) policy: Policy,
+        pub(crate) clock: Clock,
+        pub(crate) resource: ResourceRef,
+        pub(crate) target: String,
         /// The grant commands run under.
-        grant: &'static str,
-        sent: u32,
+        pub(crate) grant: &'static str,
+        pub(crate) sent: u32,
     }
 
-    impl Runner {
-        fn run(&mut self, action: &str, args: Value) -> Result<ActionOutput, RunError> {
+    impl<B: Backend> Runner<B> {
+        pub(crate) fn run(&mut self, action: &str, args: Value) -> Result<ActionOutput, RunError> {
             self.sent += 1;
             let now = self.clock.now_ms();
             let Value::Object(args) = args else {
@@ -615,7 +628,7 @@ mod linux {
         }
     }
 
-    fn describe(e: RunError) -> String {
+    pub(crate) fn describe(e: RunError) -> String {
         match e {
             RunError::Refused(code) => format!("refused: {}", code.as_str()),
             other => format!("{other:?}"),
@@ -1454,6 +1467,9 @@ mod linux {
     }
 
     pub fn main() -> ExitCode {
+        if std::env::var_os(crate::common::BURN_ROLE).is_some() {
+            crate::common::burn();
+        }
         if let Ok(role) = std::env::var(CHILD_ROLE) {
             return child(&role);
         }
@@ -1464,7 +1480,9 @@ mod linux {
             );
             return ExitCode::SUCCESS;
         }
+        let parity = std::env::var("DEWEE_SELFTEST_PARITY").as_deref() == Ok("1");
         match SessionKind::from_env() {
+            Some(SessionKind::X11) if parity => return crate::parity::run(),
             Some(SessionKind::X11) => {}
             Some(SessionKind::Wayland) => return report(&wayland_steps()),
             None => {

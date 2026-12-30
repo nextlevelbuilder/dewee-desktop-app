@@ -12,6 +12,21 @@
 //!
 //! Without `DEWEE_SELFTEST=1`, or on another OS, it records why it skipped and exits 0.
 //! It exits 1 when a step fails and 2 when a permission is missing.
+//!
+//! `DEWEE_SELFTEST_PARITY=1` as well runs the full parity steps of `parity/macos.rs`
+//! instead: every action of the desktop table and the stop hotkey's latency, idle and under
+//! load, on windows of child processes it starts. It presses the stop hotkey itself and
+//! replaces the clipboard's contents, so run it only on a Mac set aside for testing.
+//! A missing permission skips the steps that need it. `DEWEE_SELFTEST_REPORT` names a file
+//! for the markdown report, `DEWEE_SELFTEST_TRIALS` sets the stop trials per scenario
+//! (default 40), and `DEWEE_SELFTEST_OPEN_APP` names a bundle id for `apps.open`.
+
+#[cfg(target_os = "macos")]
+#[path = "../../provider-linux/examples/parity/common.rs"]
+mod common;
+#[cfg(target_os = "macos")]
+#[path = "parity/macos.rs"]
+mod parity;
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
@@ -55,7 +70,8 @@ mod macos {
     /// What the self-test types into the fixture window.
     const TYPED: &str = "Dewee selftest: typed through the control session.\n\u{2713} done";
     const EPOCH: u64 = 3;
-    const ON: Enablement = Enablement {
+    const GRANT: &str = "selftest-grant";
+    pub(crate) const ON: Enablement = Enablement {
         staging_build: true,
         server_switch_on: true,
         device_consent: true,
@@ -104,7 +120,7 @@ mod macos {
         }
     }
 
-    fn policy() -> Policy {
+    pub(crate) fn policy() -> Policy {
         Policy {
             epoch: EPOCH,
             layers: vec![PolicyLayer {
@@ -116,9 +132,15 @@ mod macos {
 
     /// Mints a consent through the store's consent window and accepts the grant with it,
     /// as the host does after the person approves in the native UI.
-    fn grant(store: &mut GrantStore, resource: &ResourceRef, now: u64) -> Result<(), String> {
+    pub(crate) fn grant(
+        store: &mut GrantStore,
+        id: &str,
+        actions: &[&str],
+        resource: &ResourceRef,
+        now: u64,
+    ) -> Result<(), String> {
         let grant = Grant {
-            grant_id: GrantId::new("selftest-grant").expect("grant id"),
+            grant_id: GrantId::new(id).expect("grant id"),
             tenant_id: TenantId::new("selftest").expect("tenant id"),
             principal_id: PrincipalId::new("selftest-user").expect("principal id"),
             device_id: DeviceId::new("this-mac").expect("device id"),
@@ -126,7 +148,7 @@ mod macos {
             session_id: SessionId::new("selftest-session").expect("session id"),
             mode: control(),
             resource: resource.clone(),
-            actions: ACTIONS
+            actions: actions
                 .iter()
                 .map(|a| ActionName::new(*a).expect("action name"))
                 .collect(),
@@ -152,18 +174,20 @@ mod macos {
             .map_err(|e| format!("grant refused: {e:?}"))
     }
 
-    struct Runner {
-        session: ControlSession<MacProvider<System>>,
-        store: GrantStore,
-        policy: Policy,
-        clock: Clock,
-        resource: ResourceRef,
-        target: String,
-        sent: u32,
+    pub(crate) struct Runner<B: Backend = System> {
+        pub(crate) session: ControlSession<MacProvider<B>>,
+        pub(crate) store: GrantStore,
+        pub(crate) policy: Policy,
+        pub(crate) clock: Clock,
+        pub(crate) resource: ResourceRef,
+        pub(crate) target: String,
+        /// The grant commands run under.
+        pub(crate) grant: &'static str,
+        pub(crate) sent: u32,
     }
 
-    impl Runner {
-        fn run(&mut self, action: &str, args: Value) -> Result<ActionOutput, RunError> {
+    impl<B: Backend> Runner<B> {
+        pub(crate) fn run(&mut self, action: &str, args: Value) -> Result<ActionOutput, RunError> {
             self.sent += 1;
             let now = self.clock.now_ms();
             let Value::Object(args) = args else {
@@ -177,7 +201,7 @@ mod macos {
                 principal_id: PrincipalId::new("selftest-user").expect("principal id"),
                 device_id: DeviceId::new("this-mac").expect("device id"),
                 target_id: TargetId::new(self.target.as_str()).expect("target id"),
-                grant_id: GrantId::new("selftest-grant").expect("grant id"),
+                grant_id: GrantId::new(self.grant).expect("grant id"),
                 agent_id: AgentId::new("selftest-agent").expect("agent id"),
                 session_id: SessionId::new("selftest-session").expect("session id"),
                 mode: control(),
@@ -255,7 +279,7 @@ mod macos {
         text
     }
 
-    fn describe(e: RunError) -> String {
+    pub(crate) fn describe(e: RunError) -> String {
         match e {
             RunError::Refused(code) => format!("refused: {}", code.as_str()),
             other => format!("{other:?}"),
@@ -271,7 +295,7 @@ mod macos {
         let mut out = Vec::new();
         let clock = Clock::system();
         let resource = ResourceRef::new(format!("app:{}", ids.app)).expect("app resource");
-        if let Err(e) = grant(&mut store, &resource, clock.now_ms()) {
+        if let Err(e) = grant(&mut store, GRANT, ACTIONS, &resource, clock.now_ms()) {
             out.push(("grant", Outcome::Fail(e)));
             return out;
         }
@@ -298,6 +322,7 @@ mod macos {
             clock,
             resource,
             target: format!("window:{}", ids.window),
+            grant: GRANT,
             sent: 0,
         };
         // The start of the input watch counts as the person's input, and the first input
@@ -411,6 +436,12 @@ mod macos {
     }
 
     pub fn main() -> ExitCode {
+        if std::env::var_os(crate::common::BURN_ROLE).is_some() {
+            crate::common::burn();
+        }
+        if let Ok(kind) = std::env::var(crate::parity::FIXTURE_ROLE) {
+            return crate::parity::fixture(&kind);
+        }
         if std::env::var("DEWEE_SELFTEST").as_deref() != Ok("1") {
             println!(
                 "selftest: skipped: set DEWEE_SELFTEST=1 to drive this Mac's desktop (only a \
@@ -422,6 +453,9 @@ mod macos {
             eprintln!("selftest: must start on the main thread");
             return ExitCode::FAILURE;
         };
+        if std::env::var("DEWEE_SELFTEST_PARITY").as_deref() == Ok("1") {
+            return crate::parity::run(main);
+        }
         let fixture = FixtureWindow::open(main, "Dewee selftest fixture");
         // Let the window server show the window before it is listed.
         let shown = Instant::now();
