@@ -2,6 +2,7 @@ import { Avatar, Button, Icon, Skeleton, StateNotice } from "@dewee/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router";
 import { FindButton, FindProvider } from "../../features/conversation/find-in-conversation";
+import { Inspector, useInspectorExpanded, useInspectorShortcut } from "../../features/conversation/inspector";
 import { roomMessages } from "../../features/conversation/messages";
 import { ListFailure, RoomSidebar } from "../../features/conversation/room-sidebar";
 import { useConversationScope } from "../../features/conversation/scope";
@@ -17,10 +18,11 @@ import { ThreadDrawer } from "../../features/rooms/thread-drawer";
 import { Timeline } from "../../features/rooms/timeline";
 import { useRoomFeed } from "../../features/rooms/use-room-feed";
 import { useAvailability, useConnectionState, useRuntime, useT } from "../../runtime";
+import { focusedControl } from "../../shared/focused-control";
 import "../../features/rooms/rooms.css";
 
-/** At these widths a thread lies over the room. */
-const OVERLAY_QUERY = "(max-width: 1023px)";
+/** At these widths the side panel lies over the room. */
+const OVERLAY_QUERY = "(max-width: 1024px)";
 
 function Conversations() {
   const t = useT(roomMessages);
@@ -60,7 +62,7 @@ export default function NativeRoom() {
       </Link>
     );
   return (
-    <div className={params.has("thread") ? "cv-room has-panel" : "cv-room"}>
+    <div className={params.has("thread") || (!!roomId && params.get("panel") === "members") ? "cv-room has-panel" : "cv-room"}>
       {!compact && chat && <Conversations />}
       <OpenRoom key={JSON.stringify([scope, id])} id={id} direct={!!peerId} compact={compact} />
     </div>
@@ -75,26 +77,29 @@ function OpenRoom({ id, direct, compact }: { id: string; direct: boolean; compac
   const { state } = useLocation();
   const [params, setParams] = useSearchParams();
   const thread = params.get("thread") ?? undefined;
-  const [dialog, showDialog] = useState(false);
   const [notice, setNotice] = useState<"partial" | "failed" | null>(state?.partial === true ? "partial" : null);
   const [reply, setReply] = useState("");
   const cancel = useCallback(() => setReply(""), []);
   const [quoted, setQuoted] = useState("");
   const onQuoted = useCallback(() => setQuoted(""), []);
   const [locked, setLocked] = useState(false);
-  /** The control that opened the thread, to give focus back to it. */
+  /** The side panel's view: the room's people, else the open thread. */
+  const mode = !direct && params.get("panel") === "members" ? "members" : thread ? "thread" : undefined;
+  /** The control that opened the panel, to give focus back to it. */
   const opener = useRef<HTMLElement | null>(null);
-  const shown = useRef(thread);
+  const shown = useRef({ mode, thread });
+  const lastThread = useRef(thread);
+  if (thread) lastThread.current = thread;
   const main = useRef<HTMLElement>(null);
   useEffect(() => {
     const was = shown.current;
-    shown.current = thread;
-    if (thread || !was) return;
+    shown.current = { mode, thread };
+    if (mode || !was.mode) return;
     // A thread opened by its address has no opener: go to the message it started from.
-    const row = [...(main.current?.querySelectorAll<HTMLElement>("[data-row]") ?? [])].find((li) => li.dataset.row === was);
+    const row = [...(main.current?.querySelectorAll<HTMLElement>("[data-row]") ?? [])].find((li) => li.dataset.row === was.thread);
     (opener.current?.isConnected ? opener.current : row)?.focus({ preventScroll: true });
     opener.current = null;
-  }, [thread]);
+  }, [mode, thread]);
   const openThread = useCallback(
     (id: string, from: HTMLElement) => {
       opener.current = from;
@@ -102,9 +107,35 @@ function OpenRoom({ id, direct, compact }: { id: string; direct: boolean; compac
     },
     [setParams],
   );
-  const closeThread = useCallback(() => setParams({}), [setParams]);
+  const openMembers = () => {
+    opener.current = focusedControl();
+    setParams((p) => {
+      p.set("panel", "members");
+      return p;
+    });
+  };
+  const closePanel = useCallback(() => {
+    useInspectorExpanded.setState({ expanded: false });
+    setParams({});
+  }, [setParams]);
+  // Views of one panel: switching them adds no step to the history.
+  const showView = (view: "thread" | "members") =>
+    setParams(
+      (p) => {
+        if (view === "members") p.set("panel", "members");
+        else p.delete("panel");
+        return p;
+      },
+      { replace: true },
+    );
+  useInspectorShortcut(() => {
+    if (mode) closePanel();
+    else if (lastThread.current) openThread(lastThread.current, focusedControl() ?? document.body);
+    else if (!direct) openMembers();
+  });
   const online = useConnectionState() === "connected" && !offline;
   const overlaid = useMediaQuery(OVERLAY_QUERY);
+  const expanded = useInspectorExpanded((s) => s.expanded);
   const back = (
     <Link className="btn-g" to="/chat" aria-label={t("back")}>
       <Icon name="back" size={18} />
@@ -145,8 +176,8 @@ function OpenRoom({ id, direct, compact }: { id: string; direct: boolean; compac
   const parent = found?.canReply ? found : undefined;
   // A kept reply may answer a message that is not loaded yet; one that cannot be answered is dropped.
   const replyId = found && !found.canReply ? undefined : reply || undefined;
-  // Under a drawer that covers it, the room is neither usable nor being read.
-  const covered = overlaid && !!thread;
+  // Under a panel that covers it, the room is neither usable nor being read.
+  const covered = (overlaid || expanded) && !!mode;
   return (
     <>
       <FindProvider available={feed.messages.length > 0}>
@@ -171,7 +202,7 @@ function OpenRoom({ id, direct, compact }: { id: string; direct: boolean; compac
               <FindButton compact={compact} />
               <SelectButton compact={compact} />
               {!direct && (
-                <Button small onClick={() => showDialog(true)}>
+                <Button small aria-expanded={mode === "members"} onClick={mode === "members" ? closePanel : openMembers}>
                   {t("members")}
                 </Button>
               )}
@@ -199,7 +230,7 @@ function OpenRoom({ id, direct, compact }: { id: string; direct: boolean; compac
               openThread={openThread}
               locked={locked}
               target={params.get("message") ?? undefined}
-              visible={!dialog && online && !covered}
+              visible={online && !covered}
               reply={send ? (m) => setReply(m.id) : undefined}
               quote={
                 send
@@ -231,38 +262,56 @@ function OpenRoom({ id, direct, compact }: { id: string; direct: boolean; compac
             ) : (
               <div className="cv-composer small muted">{t("readOnly")}</div>
             )}
-            {dialog && !direct && (
-              <Members
-                details={feed}
-                directory={directory.data}
-                compact={compact}
-                close={() => showDialog(false)}
-                reload={() => request("sync")}
-                refresh={(failed) => {
-                  showDialog(false);
-                  setNotice(failed ? "failed" : null);
-                  request("reset");
-                }}
-              />
-            )}
           </main>
         </SelectProvider>
       </FindProvider>
-      {thread && (
-        <ThreadDrawer
-          key={thread}
-          root={thread}
-          feed={feed}
-          directory={directory.data}
-          name={name}
-          paging={paging}
-          request={request}
-          failed={error != null}
-          online={online}
-          send={send}
-          visible={!dialog && online}
-          close={closeThread}
-        />
+      {mode && (
+        <Inspector
+          title={mode === "members" ? t("members") : t("thread")}
+          closeLabel={mode === "members" ? t("close") : t("closeThread")}
+          onClose={closePanel}
+          tabs={
+            thread && !direct
+              ? {
+                  value: mode,
+                  onChange: showView,
+                  items: [
+                    { id: "thread", label: t("thread") },
+                    { id: "members", label: t("members") },
+                  ],
+                }
+              : undefined
+          }
+        >
+          {mode === "members" ? (
+            <Members
+              details={feed}
+              directory={directory.data}
+              close={closePanel}
+              reload={() => request("sync")}
+              refresh={(failed) => {
+                closePanel();
+                setNotice(failed ? "failed" : null);
+                request("reset");
+              }}
+            />
+          ) : (
+            <ThreadDrawer
+              key={thread}
+              root={thread!}
+              feed={feed}
+              directory={directory.data}
+              name={name}
+              paging={paging}
+              request={request}
+              failed={error != null}
+              online={online}
+              send={send}
+              visible={online}
+              close={closePanel}
+            />
+          )}
+        </Inspector>
       )}
     </>
   );

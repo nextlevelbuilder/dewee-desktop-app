@@ -1,6 +1,6 @@
 import { type GateReason, relayCodeOf } from "@dewee/core";
-import { ariaKeyShortcut, Dialog, formatShortcut, Icon, Skeleton, StateNotice } from "@dewee/ui";
-import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, useId, useLayoutEffect, useMemo, useRef } from "react";
+import { Dialog, formatShortcut, Icon, Skeleton, StateNotice } from "@dewee/ui";
+import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef } from "react";
 import { Link } from "react-router";
 import { useAvailability, useGateReason, useRuntime, useT } from "../../runtime";
 import { RunTimeline } from "../../screens/mcp-task/run-timeline";
@@ -14,8 +14,8 @@ import { workMessages } from "../work/messages";
 import { SignInAgain, TechDetails } from "../work/parts";
 import { useWorkSignedOut } from "../work/signed-out";
 import { buildRunView } from "../work/timeline";
+import { holdsText, Inspector, useInspectorExpanded } from "./inspector";
 import { runStepsMessages } from "./messages";
-import { StepsResizeHandle, useDockedWidth } from "./steps-panel-resize";
 
 /**
  * Whether an agent reply's steps can be offered: the work group is live, or this sign-in only
@@ -132,11 +132,6 @@ function RunStepsBody({ runId }: { runId: string }) {
   );
 }
 
-/** A text field that already holds something; Escape there must not throw the panel away. */
-function holdsText(target: EventTarget | null): boolean {
-  return (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) && target.value !== "";
-}
-
 /** Where focus goes once the control that opened the steps is gone. */
 const composer = () => document.querySelector<HTMLElement>(".cv-room .cv-main textarea");
 
@@ -159,15 +154,11 @@ export function RunStepsPanel({
   variant?: "panel" | "sheet";
 }) {
   const t = useT(runStepsMessages);
-  const titleId = useId();
-  const panelId = useId();
   const closeLabel = t("close", { key: formatShortcut("Esc") });
   const ref = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const openerRef = useRef(opener);
   openerRef.current = opener;
-  const { width, max } = useDockedWidth(ref, variant === "panel");
-
   // The side panel takes focus when it opens and, if it still held focus when it closes, gives
   // it back to the control that opened it, or to the composer once that control is gone (the
   // reply re-rendered as its history copy, say). The sheet takes and holds focus on its own.
@@ -225,28 +216,21 @@ export function RunStepsPanel({
   const onKeyDown = (e: ReactKeyboardEvent) => {
     if (e.key !== "Escape" || e.defaultPrevented || isComposingKey(e.nativeEvent) || holdsText(e.target)) return;
     e.preventDefault();
+    useInspectorExpanded.setState({ expanded: false });
     onClose();
   };
   return (
-    <aside ref={ref} id={panelId} className="apppanel cv-steps" style={{ width }} aria-labelledby={titleId} onKeyDown={onKeyDown}>
-      <StepsResizeHandle panelId={panelId} width={width} max={max} />
-      <div className="apphead">
-        <h2 id={titleId} className="s13 grow" style={{ margin: 0 }}>
-          {t("title")}
-        </h2>
-        <button
-          ref={closeRef}
-          type="button"
-          className="btn-g"
-          aria-label={closeLabel}
-          aria-keyshortcuts={ariaKeyShortcut("Esc")}
-          title={closeLabel}
-          onClick={onClose}
-        >
-          <Icon name="close" size={16} />
-        </button>
-      </div>
+    <Inspector
+      className="apppanel cv-steps"
+      title={t("title")}
+      closeLabel={closeLabel}
+      resizeLabel={t("resize")}
+      panelRef={ref}
+      closeRef={closeRef}
+      onClose={onClose}
+      onKeyDown={onKeyDown}
+    >
       {content}
-    </aside>
+    </Inspector>
   );
 }

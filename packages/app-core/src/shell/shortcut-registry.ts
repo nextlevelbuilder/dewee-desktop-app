@@ -1,4 +1,4 @@
-import { matchesShortcut, parseShortcut, type ShortcutPlatform, shortcutsCollide } from "@dewee/ui";
+import { detectShortcutPlatform, matchesShortcut, parseShortcut, type ShortcutPlatform, shortcutsCollide } from "@dewee/ui";
 import type { Platform } from "../runtime";
 import { STOP_SHORTCUT } from "./device-control";
 import type { shellMessages } from "./messages";
@@ -24,6 +24,8 @@ export interface ShortcutBinding {
   owner: string;
   /** Hosts the shortcut runs on; both when absent. `bindingMatches` refuses it elsewhere. */
   hosts?: readonly ShortcutHost[];
+  /** Keyboard layouts it runs on (macOS or elsewhere); both when absent. */
+  platforms?: readonly ShortcutPlatform[];
   /** Not while the user types in a text field (single-key shortcuts such as "?"). */
   skipWhileTyping?: boolean;
   /**
@@ -252,7 +254,7 @@ const within = <T>(list: readonly T[] | undefined, all: readonly T[]) => all.fil
  * a binding with `exactShift` with the same key that names Shift.
  */
 export function findShortcutConflicts(
-  bindings: Readonly<Record<string, Pick<ShortcutBinding, "keys" | "owner" | "hosts" | "skipWhileTyping" | "exactShift">>>,
+  bindings: Readonly<Record<string, Pick<ShortcutBinding, "keys" | "owner" | "hosts" | "platforms" | "skipWhileTyping" | "exactShift">>>,
   reserved: readonly ReservedShortcut[] = RESERVED_SHORTCUTS,
 ): ShortcutConflict[] {
   const shifted = (keys: string) => parseShortcut(keys).modifiers.has("shift");
@@ -263,7 +265,7 @@ export function findShortcutConflicts(
     typing: b.skipWhileTyping === true,
     unshifted: b.exactShift === true,
     hosts: within(b.hosts, HOSTS),
-    platforms: PLATFORMS,
+    platforms: within(b.platforms, PLATFORMS),
   }));
   const fixed = reserved.map((r) => ({
     name: `reserved ${r.keys} (${r.owner})`,
@@ -282,7 +284,7 @@ export function findShortcutConflicts(
       // A key taken only inside text fields is free for a binding that stands aside there.
       if (y.reserved && y.typing && x.typing) continue;
       const host = x.hosts.find((h) => y.hosts.includes(h));
-      const platform = y.platforms.find((p) => shortcutsCollide(x.keys, y.keys, p));
+      const platform = y.platforms.find((p) => x.platforms.includes(p) && shortcutsCollide(x.keys, y.keys, p));
       if (host && platform) conflicts.push({ a: x.name, b: y.name, platform, host });
     }
   });
@@ -331,6 +333,23 @@ export const GLOBAL_SHORTCUTS = defineShortcuts({
     owner: "features/conversation/sidebar-filter.tsx",
     yieldToHandled: true,
   },
+  // The side panel. Safari on macOS keeps this key for its tab overview, so a browser there
+  // has only the panel's buttons.
+  inspector: {
+    keys: "Mod+Shift+\\",
+    label: "scPanel",
+    owner: "features/conversation/inspector.tsx",
+    hosts: ["desktop"],
+    yieldToHandled: true,
+  },
+  inspectorWeb: {
+    keys: "Mod+Shift+\\",
+    label: "scPanel",
+    owner: "features/conversation/inspector.tsx",
+    hosts: ["web"],
+    platforms: ["other"],
+    yieldToHandled: true,
+  },
   // The emergency stop. Its listeners stay in device-control.tsx and the computer-use
   // lane, whose capture and defaultPrevented ordering is deliberate; registering it here
   // keeps every other shortcut off its keys.
@@ -359,6 +378,7 @@ defineShortcuts({ ...GLOBAL_SHORTCUTS, ...COMPOSER_SHORTCUTS });
 /** True when a key event should run this binding on this host, applying its host, Shift, typing and handled-key guards. */
 export function bindingMatches(event: KeyboardEvent, binding: ShortcutBinding, host: ShortcutHost): boolean {
   if (binding.hosts && !binding.hosts.includes(host)) return false;
+  if (binding.platforms && !binding.platforms.includes(detectShortcutPlatform())) return false;
   if (binding.exactShift && event.shiftKey) return false;
   if (binding.yieldToHandled && event.defaultPrevented) return false;
   if (binding.skipWhileTyping && isTypingTarget(event.target)) return false;

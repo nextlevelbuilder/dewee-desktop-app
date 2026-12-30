@@ -2,6 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import { STOP_SHORTCUT } from "./device-control";
+import { onMac } from "./shortcut-platform.test-utils";
 import {
   bindingMatches,
   COMPOSER_SHORTCUTS,
@@ -179,9 +180,10 @@ describe("the global shortcut registry", () => {
   it("reports the planned keys that collide, so each needs a host, a typing guard or another key", () => {
     // Safari's tab overview is Shift-Command-\. The planned inspector key names Shift, and
     // the planned sidebar key ignores an unnamed Shift, so both take it on the macOS web.
+    const { inspector: _desktop, inspectorWeb: _web, ...before } = GLOBAL_SHORTCUTS;
     for (const keys of ["Mod+Shift+\\", "Mod+\\"]) {
       expect(() => defineShortcuts({ other: bind(keys) }), keys).toThrow(/Safari tab overview\) on mac \(web\)/);
-      expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: { ...bind(keys), hosts: ["desktop"] } }), keys).not.toThrow();
+      expect(() => defineShortcuts({ ...before, other: { ...bind(keys), hosts: ["desktop"] } }), keys).not.toThrow();
     }
     // Option+Shift+letter types a character in a macOS text field; Chrome also owns Alt+Shift+I.
     for (const keys of ["Alt+Shift+M", "Alt+Shift+S", "Alt+Shift+I"]) {
@@ -198,6 +200,18 @@ describe("the global shortcut registry", () => {
     expect(conflicts).toHaveLength(1);
     expect(conflicts[0]?.a).toMatch(/^palette/);
     expect(conflicts[0]?.b).toMatch(/^filter/);
+  });
+
+  it("opens the side panel on Mod+Shift+Backslash, except in a browser on macOS, and never on the stop key", () => {
+    const { inspector, inspectorWeb } = GLOBAL_SHORTCUTS;
+    const press = (init = {}) => new KeyboardEvent("keydown", { key: "|", code: "Backslash", ctrlKey: true, shiftKey: true, ...init });
+    const on = (host: "web" | "desktop", e = press()) => [inspector, inspectorWeb].some((b) => bindingMatches(e, b, host));
+    // The test platform is not macOS.
+    expect([on("web"), on("desktop")]).toEqual([true, true]);
+    expect(on("web", press({ key: ">", code: "Period" }))).toBe(false);
+    onMac();
+    const mac = press({ ctrlKey: false, metaKey: true });
+    expect([on("web", mac), on("desktop", mac)]).toEqual([false, true]);
   });
 
   it("filters conversations on Mod+Shift+2, a key nothing else fires on", () => {

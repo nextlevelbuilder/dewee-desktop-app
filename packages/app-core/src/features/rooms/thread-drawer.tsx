@@ -1,8 +1,8 @@
-import { Button, Icon } from "@dewee/ui";
+import { Button } from "@dewee/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAvailability, useT } from "../../runtime";
-import { isComposingKey } from "../../shared/composing-key";
 import { peekDraft } from "../conversation/drafts";
+import { usePanelEscape } from "../conversation/inspector";
 import { COMPACT_QUERY, useMediaQuery } from "../conversation/ui-helpers";
 import { RoomComposer, useRoomDraftKey } from "./composer";
 import { decodeDraft } from "./draft";
@@ -15,7 +15,7 @@ import type { Directory, RoomMessage } from "./wire";
 /** How many older pages are read looking for a thread's first message before asking. */
 const MAX_PAGES = 20;
 
-/** One thread beside the room, with a composer of its own that answers into it. */
+/** One thread in the side panel, with a composer of its own that answers into it. */
 export function ThreadDrawer({
   root,
   feed,
@@ -96,29 +96,18 @@ export function ThreadDrawer({
     request(older ? "older" : "sync");
   };
 
-  const panel = useRef<HTMLElement>(null);
+  const content = useRef<HTMLDivElement>(null);
   const narrow = useRef(compact);
   useEffect(() => {
+    // A tab that was pressed keeps the focus it has.
+    if (document.activeElement?.getAttribute("role") === "tab") return;
     // Into the thread; on a phone not into the text box, whose keyboard would cover it.
-    const box = narrow.current ? null : panel.current?.querySelector("textarea");
-    (box ?? panel.current?.querySelector<HTMLElement>("header button"))?.focus();
+    const box = narrow.current ? null : content.current?.querySelector("textarea");
+    (box ?? content.current?.closest("aside")?.querySelector<HTMLElement>("[data-inspector-close]"))?.focus();
   }, []);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || isComposingKey(e) || document.querySelector('[aria-modal="true"]')) return;
-      close();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [close]);
+  usePanelEscape(close);
   return (
-    <aside ref={panel} className="cv-panel nr-thread" aria-label={t("thread")}>
-      <header className="row cv-head">
-        <h2 className="grow nr-truncate">{t("thread")}</h2>
-        <Button small variant="ghost" aria-label={t("closeThread")} onClick={close}>
-          <Icon name="close" size={14} />
-        </Button>
-      </header>
+    <div ref={content} className="cv-inspector-body">
       {!first && (
         <div className="cv-list-notice row wrap small" role="status">
           {t(seeking ? "seeking" : failed ? "seekFailed" : "seekMissing")}
@@ -190,6 +179,6 @@ export function ThreadDrawer({
       ) : first ? (
         <div className="cv-composer small muted">{t("cannotReply")}</div>
       ) : null}
-    </aside>
+    </div>
   );
 }
