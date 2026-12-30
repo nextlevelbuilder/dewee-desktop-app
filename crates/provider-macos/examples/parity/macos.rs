@@ -1115,11 +1115,27 @@ fn type_into(
     let started = Instant::now();
     s.act(&aimed(aim, &id), "keyboard.type", json!({ "text": typed }))?;
     let took = started.elapsed().as_millis();
-    std::thread::sleep(Duration::from_millis(500 + busy_ms));
-    same_text(typed, &text.text()?)?;
+    std::thread::sleep(Duration::from_millis(busy_ms));
+    // Read until the text is right or has stopped changing, so that slow delivery is told
+    // apart from lost characters.
+    let from = Instant::now();
+    let mut got = String::new();
+    let mut changed = from;
+    loop {
+        let now = text.text()?;
+        if now != got {
+            (got, changed) = (now, Instant::now());
+        }
+        if got == typed || changed.elapsed().as_secs() >= 2 || from.elapsed().as_secs() >= 15 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    same_text(typed, &got)?;
     Ok(format!(
-        "{} characters exactly, in {took} ms",
-        typed.chars().count()
+        "{} characters exactly, typed in {took} ms, all there {} ms later",
+        typed.chars().count(),
+        from.elapsed().as_millis()
     ))
 }
 
