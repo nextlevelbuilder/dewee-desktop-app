@@ -201,6 +201,11 @@ jobs:
           cat > "$RUNNER_TEMP/start-check.sh" <<'EOF'
           set -euo pipefail
           openbox >/dev/null 2>&1 &
+          # A window mapped while the window manager is still starting can stay invisible.
+          for _ in $(seq 100); do
+            xdotool get_desktop >/dev/null 2>&1 && break
+            sleep 0.1
+          done
           "$RUNNER_TEMP/appimage/squashfs-root/AppRun" > "$OUT/app.log" 2>&1 &
           app=$!
           trap 'kill "$app" 2>/dev/null || true' EXIT
