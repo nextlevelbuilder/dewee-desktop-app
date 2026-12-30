@@ -26,6 +26,8 @@ pub const PROVIDER_NAME: &str = "linux-native";
 const DRAG_STEP_MS: u64 = 8;
 /// Pause between the clicks of a double click, well inside any double-click time.
 const CLICK_GAP_MS: u64 = 30;
+/// Pause between two asks whether the next character can be typed.
+const TYPE_WAIT_MS: u64 = 10;
 /// Longest single sleep of `observe.wait`, so a stop ends it early.
 const WAIT_SLICE_MS: u64 = 50;
 
@@ -301,6 +303,11 @@ impl<B: Backend> LinuxProvider<B> {
         if !release && self.person_acted(progress) {
             return Err(self.abort(progress, ProviderError::TakenOver));
         }
+        // Waited for before the checks below, so that they see the screen as it is when
+        // the button goes down.
+        if matches!(event, InputEvent::ButtonDown { .. }) {
+            self.ready_to_press(progress)?;
+        }
         let verdict =
             if release { Ok(()) } else { self.may_continue() }.and_then(|()| match check {
                 None => Ok(()),
@@ -372,6 +379,45 @@ impl<B: Backend> LinuxProvider<B> {
         Ok(())
     }
 
+    /// Waits until a button may go down, ending early on a stop or a takeover.
+    fn ready_to_press(&mut self, progress: &Progress) -> Result<(), ProviderError> {
+        while !self.backend.ready_to_press() {
+            if self.interrupted() {
+                return Err(self.abort(progress, ProviderError::TargetGone));
+            }
+            if self.person_acted(progress) {
+                return Err(self.abort(progress, ProviderError::TakenOver));
+            }
+            self.backend.sleep_ms(TYPE_WAIT_MS);
+        }
+        // The wait may have outlasted the action, and the person may have taken over while
+        // the last ask was answered.
+        if self.interrupted() {
+            return Err(self.abort(progress, ProviderError::TargetGone));
+        }
+        if self.person_acted(progress) {
+            return Err(self.abort(progress, ProviderError::TakenOver));
+        }
+        Ok(())
+    }
+
+    /// Waits until the backend can type `c`, ending early on a stop or a takeover.
+    fn ready_to_type(&mut self, c: char, progress: &Progress) -> Result<(), ProviderError> {
+        loop {
+            if self.interrupted() {
+                return Err(self.abort(progress, ProviderError::TargetGone));
+            }
+            if self.person_acted(progress) {
+                return Err(self.abort(progress, ProviderError::TakenOver));
+            }
+            match self.backend.ready_to_type(c) {
+                Ok(true) => return Ok(()),
+                Ok(false) => self.backend.sleep_ms(TYPE_WAIT_MS),
+                Err(reason) => return Err(self.abort(progress, reason)),
+            }
+        }
+    }
+
     fn type_text(&mut self, text: &str, focus: &FocusConstraint) -> Result<(), ProviderError> {
         let mut progress = self.start(focus)?;
         // Every character is checked before any is typed: none is ever skipped.
@@ -388,6 +434,8 @@ impl<B: Backend> LinuxProvider<B> {
         {
             return Err(self.abort(&progress, ProviderError::UnsupportedAction));
         }
+        // Left over from an action that ended early.
+        self.backend.typing_unconfirmed();
         for c in text.chars() {
             let key = match c {
                 '\n' | '\r' => Some(keys::RETURN),
@@ -401,10 +449,15 @@ impl<B: Backend> LinuxProvider<B> {
                     self.send(InputEvent::KeyUp { key }, None, focus, &mut progress)?;
                 }
                 None => {
+                    self.ready_to_type(c, &progress)?;
                     let event = InputEvent::Char { c };
                     self.send(event, Some(Check::Keys), focus, &mut progress)?;
                 }
             }
+        }
+        // Everything was sent, but not all of it surely arrived.
+        if self.backend.typing_unconfirmed() {
+            return Err(progress.fail(ProviderError::FailedAfterStart));
         }
         Ok(())
     }

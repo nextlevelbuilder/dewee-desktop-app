@@ -55,6 +55,7 @@ jobs:
               - 'crates/**'
               # Builds the device broker sidecar the macOS and Linux apps ship.
               - '.github/scripts/build-device-broker.sh'
+              - '.github/scripts/glibc-compat.c'
             # What the desktop escape test exercises: the app, the view proxy contract and
             # its TypeScript rules, the panel frame and bridge that mount it, the lockfile
             # (it pins the Tauri packages), and the tests and their workflows.
@@ -386,6 +387,11 @@ jobs:
       - if: runner.os == 'Linux'
         working-directory: .
         run: dbus-run-session -- .github/scripts/pipewire-capture-test.sh
+      # The X11 backend's spare key codes, left mapped by a broker that was killed and taken
+      # over by the next one, on an X server of the test's own.
+      - if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: xvfb-run -a cargo test --locked -p dewee-provider-linux --lib x11::input -- --ignored
       # The Linux provider on a real X server (Xvfb, no window manager): XTest input into its
       # own window, refusals, the clipboard, and the stop hotkey pressed through XTest.
       - if: runner.os == 'Linux'

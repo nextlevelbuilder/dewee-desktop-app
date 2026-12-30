@@ -2,8 +2,9 @@ name: Computer Use VM
 
 # Computer Use self-tests on hosted virtual machines: every provider action and the stop
 # hotkey's latency on Linux (X11 under Xvfb) and on macOS, and a start check of the
-# published beta AppImage with its bundled broker. This is VM evidence; it never stands for
-# a physical machine.
+# published beta AppImage on Ubuntu 22.04 and 24.04, with the Linux broker answering there
+# (the one a pull request builds; the bundled one when run by hand). This is VM evidence; it
+# never stands for a physical machine.
 on:
   pull_request:
     branches: [dev, main]
@@ -16,6 +17,8 @@ on:
       - "crates/provider-shared/**"
       - "crates/provider-linux/**"
       - "crates/provider-macos/**"
+      - ".github/scripts/build-device-broker.sh"
+      - ".github/scripts/glibc-compat.c"
       - ".github/workflows/computer-use-vm.yml"
   workflow_dispatch:
     inputs:
@@ -142,7 +145,35 @@ jobs:
           path: ${{ runner.temp }}/computer-use-macos.md
           if-no-files-found: ignore
 
+  # The broker as this change builds it, the way the release does: on Ubuntu 24.04.
+  broker:
+    name: Build the Linux broker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Device broker build dependencies
+        timeout-minutes: 20
+        run: .github/scripts/apt-install.sh libpipewire-0.3-dev libdbus-1-dev clang pkg-config
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: crates
+          key: computer-use-vm-broker
+      - run: .github/scripts/build-device-broker.sh beta
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: computer-use-broker-linux
+          path: apps/desktop/src-tauri/binaries/
+          if-no-files-found: error
+          retention-days: 7
+
   appimage:
+    needs: broker
     name: Beta AppImage starts (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -236,7 +267,14 @@ jobs:
           EOF
           xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- bash "$RUNNER_TEMP/start-check.sh"
           cat "$OUT/window.txt" >> "$GITHUB_STEP_SUMMARY"
-      - name: The bundled broker answers for this system
+      # On a pull request, the broker this change builds; run by hand, the one the release
+      # carries.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        with:
+          name: computer-use-broker-linux
+          path: ${{ runner.temp }}/broker
+      - name: The broker answers for this system
         if: ${{ !cancelled() }}
         timeout-minutes: 3
         env:
@@ -247,6 +285,12 @@ jobs:
           set -euo pipefail
           mkdir -p "$OUT"
           broker="$RUNNER_TEMP/appimage/squashfs-root/usr/bin/dewee-device-broker-beta"
+          which="the release's"
+          if [ -d "$RUNNER_TEMP/broker" ]; then
+            broker="$RUNNER_TEMP/broker/dewee-device-broker-beta-x86_64-unknown-linux-gnu"
+            chmod +x "$broker"
+            which="this change's"
+          fi
           data=$(mktemp -d)
           hello=$(jq -cn --arg data "$data" \
             '{type:"hello",build:"vm-check",platform:"linux",data_dir:$data,server_switch_on:true,device_opt_in:true}')
@@ -257,7 +301,7 @@ jobs:
           cat "$OUT/broker.out" "$OUT/broker.err"
           # The session bus may log to standard output too; the broker answers in JSON lines.
           first=$(grep -m 1 '^{' "$OUT/broker.out" || true)
-          echo "Broker (exit $status): ${first:-$(head -n 1 "$OUT/broker.err")}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Broker, $which (exit $status): ${first:-$(head -n 1 "$OUT/broker.err")}" >> "$GITHUB_STEP_SUMMARY"
           if [ "$EXPECTED" = ready ]; then
             answer='.type == "ready"'
           else
