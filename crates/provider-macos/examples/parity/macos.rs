@@ -663,8 +663,16 @@ impl Session {
             .interrupt_on(Arc::clone(&lane));
         let clock = Clock::system();
         let resource = ResourceRef::new(RESOURCE).map_err(|e| format!("{e:?}"))?;
+        let consents = store.consent_window().ok_or("no consent window")?;
         for (id, actions) in [(DESK_GRANT, DESK_ACTIONS), (CLIP_GRANT, CLIP_ACTIONS)] {
-            grant(&mut store, id, actions, &resource, clock.now_ms())?;
+            grant(
+                &mut store,
+                &consents,
+                id,
+                actions,
+                &resource,
+                clock.now_ms(),
+            )?;
         }
         let run = Runner {
             session: ControlSession::new(provider, ON),

@@ -48,8 +48,8 @@ mod macos {
         WindowId,
     };
     use dewee_device_broker::{
-        AuthorityContext, ConsentScope, GovernanceMode, Grant, GrantStore, LaneState, Policy,
-        PolicyLayer, Resolved, Risk, StopLane, TargetState,
+        AuthorityContext, ConsentScope, ConsentWindow, GovernanceMode, Grant, GrantStore,
+        LaneState, Policy, PolicyLayer, Resolved, Risk, StopLane, TargetState,
     };
     use dewee_device_protocol::{
         Access, ActionName, AgentId, CommandEnvelope, CommandId, DeviceId, FailureCode, GrantId,
@@ -134,6 +134,7 @@ mod macos {
     /// as the host does after the person approves in the native UI.
     pub(crate) fn grant(
         store: &mut GrantStore,
+        consents: &ConsentWindow,
         id: &str,
         actions: &[&str],
         resource: &ResourceRef,
@@ -157,7 +158,6 @@ mod macos {
             policy_epoch: EPOCH,
             lease_generation: 0,
         };
-        let window = store.consent_window().ok_or("no consent window")?;
         let scope = ConsentScope {
             agent: grant.agent_id.clone(),
             session: grant.session_id.clone(),
@@ -167,7 +167,7 @@ mod macos {
             max_ttl_ms: grant.expires_at_ms - grant.issued_at_ms,
         };
         let consent = store
-            .mint_consent(&window, scope, now)
+            .mint_consent(consents, scope, now)
             .map_err(|e| format!("consent refused: {e:?}"))?;
         store
             .insert(grant, consent.as_str(), &context(now, "screen"))
@@ -295,7 +295,21 @@ mod macos {
         let mut out = Vec::new();
         let clock = Clock::system();
         let resource = ResourceRef::new(format!("app:{}", ids.app)).expect("app resource");
-        if let Err(e) = grant(&mut store, GRANT, ACTIONS, &resource, clock.now_ms()) {
+        // The store hands out its consent window once.
+        let granted = store
+            .consent_window()
+            .ok_or_else(|| "no consent window".to_owned())
+            .and_then(|consents| {
+                grant(
+                    &mut store,
+                    &consents,
+                    GRANT,
+                    ACTIONS,
+                    &resource,
+                    clock.now_ms(),
+                )
+            });
+        if let Err(e) = granted {
             out.push(("grant", Outcome::Fail(e)));
             return out;
         }

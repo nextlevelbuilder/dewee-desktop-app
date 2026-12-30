@@ -164,7 +164,9 @@ jobs:
           LIBRARIES: ${{ matrix.libraries }}
         run: |
           read -r -a libraries <<< "$LIBRARIES"
-          .github/scripts/apt-install.sh xvfb openbox dbus xdotool imagemagick jq "${libraries[@]}"
+          # libegl1 and libgl1 come with every desktop install, not with a server image.
+          .github/scripts/apt-install.sh xvfb openbox dbus xdotool imagemagick jq libegl1 libgl1 \
+            "${libraries[@]}"
       - name: Download the published beta AppImage
         env:
           GH_TOKEN: ${{ github.token }}
@@ -231,11 +233,17 @@ jobs:
           cat "$OUT/broker.out" "$OUT/broker.err"
           # The session bus may log to standard output too; the broker answers in JSON lines.
           first=$(grep -m 1 '^{' "$OUT/broker.out" || true)
-          echo "Broker (exit $status): $first" >> "$GITHUB_STEP_SUMMARY"
+          echo "Broker (exit $status): ${first:-$(head -n 1 "$OUT/broker.err")}" >> "$GITHUB_STEP_SUMMARY"
           if [ "$EXPECTED" = ready ]; then
-            echo "$first" | jq -e '.type == "ready"' > /dev/null
+            answer='.type == "ready"'
           else
-            echo "$first" | jq -e '.type == "error" and .code == "provider_unavailable"' > /dev/null
+            answer='.type == "error" and .code == "provider_unavailable"'
+          fi
+          if ! jq -e "$answer" <<< "${first:-null}" > /dev/null; then
+            echo "::error::The broker did not answer $EXPECTED: ${first:-$(head -n 1 "$OUT/broker.err")}"
+            exit 1
+          fi
+          if [ "$EXPECTED" = provider_unavailable ]; then
             grep -h 'PipeWire' "$OUT/broker.out" "$OUT/broker.err"
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -32,8 +32,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
-    AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, Window, WindowClass,
-    KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
+    AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, GrabMode, GrabStatus, PropMode,
+    Window, WindowClass, BUTTON_RELEASE_EVENT, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::protocol::Event;
@@ -1227,10 +1227,17 @@ fn stop_trial(
     let (pressed, before) = match (pressed, &result) {
         (Ok(at), _) => at,
         (Err(e), r) => {
+            let focused: Vec<String> = s
+                .windows()?
+                .into_iter()
+                .filter(|w| w.focused)
+                .map(|w| w.title)
+                .collect();
             return Err(format!(
-                "{e}; the action gave {:?}",
-                r.as_ref().map_err(|e| describe(*e))
-            ))
+                "{e}; the action gave {:?}; focused window then {focused:?}, {}",
+                r.as_ref().map_err(|e| describe(*e)),
+                presser.seen()?
+            ));
         }
     };
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -1251,9 +1258,21 @@ fn stop_trial(
     let events = pad.settled();
     let held = presser.held()?;
     if !held.0.is_empty() || held.1 != 0 {
+        std::thread::sleep(Duration::from_secs(1));
+        let later = presser.seen()?;
+        let posted = s.log.lock().map_or(0, |log| log.sent.len());
+        // Let go of the button, so it does not decide the trials that follow.
+        if held.1 != 0 {
+            presser.fake(BUTTON_RELEASE_EVENT, 1)?;
+            presser.sync()?;
+        }
         return Err(format!(
-            "still held after the stop: key codes {:?}, button mask {:#x}",
-            held.0, held.1
+            "still held after the stop: key codes {:?}, button mask {:#x}; 1 s later {later}; \
+             {posted} events posted; the action gave {:?}; the window saw {}",
+            held.0,
+            held.1,
+            result.as_ref().map(|_| "success").map_err(|e| describe(*e)),
+            summary(&events)
         ));
     }
     if scenario == Scenario::Dragging {
@@ -1317,6 +1336,45 @@ fn stop_with_shift_down(presser: &Presser) -> Result<String, String> {
         .ok_or_else(|| "Ctrl+Alt+Super+Period did nothing while Shift was down".to_owned())
 }
 
+/// The hotkey pressed while another client holds the keyboard, as an open menu does, and as
+/// the provider itself does for an instant before each character it types.
+fn stop_with_keyboard_grabbed(presser: &Presser) -> Result<String, String> {
+    let s = Session::open()?;
+    let status = presser
+        .conn
+        .grab_keyboard(
+            false,
+            presser.root,
+            CURRENT_TIME,
+            GrabMode::ASYNC,
+            GrabMode::ASYNC,
+        )
+        .map_err(|e| e.to_string())?
+        .reply()
+        .map_err(|e| e.to_string())?
+        .status;
+    if status != GrabStatus::SUCCESS {
+        return Err(format!("the keyboard could not be grabbed: {status:?}"));
+    }
+    let pressed = presser.press();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while s.lane.state() == LaneState::Running && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let stopped = s.lane.state() != LaneState::Running;
+    presser
+        .conn
+        .ungrab_keyboard(CURRENT_TIME)
+        .map_err(|e| e.to_string())?;
+    presser.sync()?;
+    pressed?;
+    stopped
+        .then(|| "the lane stopped".to_owned())
+        .ok_or_else(|| {
+            "Ctrl+Alt+Super+Period did nothing while another client held the keyboard".to_owned()
+        })
+}
+
 fn stop_steps(report: &mut Report, pad: &Pad) {
     let presser = match Presser::open() {
         Ok(p) => Arc::new(p),
@@ -1325,6 +1383,10 @@ fn stop_steps(report: &mut Report, pad: &Pad) {
     report.check(
         "stop hotkey while Shift is down",
         stop_with_shift_down(&presser),
+    );
+    report.check(
+        "stop hotkey while the keyboard is grabbed",
+        stop_with_keyboard_grabbed(&presser),
     );
     let before = keymap(&presser.conn);
     let mut rng = Rng::new();
