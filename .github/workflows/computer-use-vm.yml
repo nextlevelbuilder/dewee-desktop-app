@@ -198,15 +198,28 @@ jobs:
           "$RUNNER_TEMP/appimage/squashfs-root/AppRun" > "$OUT/app.log" 2>&1 &
           app=$!
           trap 'kill "$app" 2>/dev/null || true' EXIT
+          # What the app was doing when it did not come up: its output, every window's name,
+          # its processes and the screen.
+          fail() {
+            echo "::error::$1"
+            tail -50 "$OUT/app.log"
+            echo "Window names:"
+            for w in $(xdotool search --name '.' 2>/dev/null | head -40); do
+              xdotool getwindowname "$w" 2>/dev/null || true
+            done
+            ps -e -o pid,ppid,stat,etimes,pcpu,wchan:32,comm --forest
+            import -window root "$OUT/screen.png" || true
+            exit 1
+          }
           window=""
           for _ in $(seq 90); do
-            kill -0 "$app" 2>/dev/null || { echo "::error::The app exited before showing a window"; tail -50 "$OUT/app.log"; exit 1; }
+            kill -0 "$app" 2>/dev/null || fail "The app exited before showing a window"
             window=$(xdotool search --onlyvisible --name 'Dewee' | head -n 1) && [ -n "$window" ] && break
             sleep 1
           done
-          [ -n "$window" ] || { echo "::error::No Dewee window within 90 s"; tail -50 "$OUT/app.log"; exit 1; }
+          [ -n "$window" ] || fail "No Dewee window within 90 s"
           sleep 30
-          kill -0 "$app" 2>/dev/null || { echo "::error::The app exited within 30 s of showing its window"; tail -50 "$OUT/app.log"; exit 1; }
+          kill -0 "$app" 2>/dev/null || fail "The app exited within 30 s of showing its window"
           echo "Window: $(xdotool getwindowname "$window"), still running after 30 s" | tee "$OUT/window.txt"
           import -window root "$OUT/screen.png"
           EOF
