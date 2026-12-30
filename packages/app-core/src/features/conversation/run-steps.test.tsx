@@ -428,7 +428,7 @@ describe("an agent reply's steps", () => {
   const edge = () => screen.getByRole("separator", { name: "Resize steps panel" });
   const widthNow = () => {
     const shown = Number(edge().getAttribute("aria-valuenow"));
-    expect((stepsPanel() as HTMLElement).style.width).toBe(`${shown}px`);
+    expect((stepsPanel() as HTMLElement).style.getPropertyValue("--inspector-w")).toBe(`${shown}px`);
     return shown;
   };
 
@@ -458,6 +458,18 @@ describe("an agent reply's steps", () => {
     fireEvent.click(screen.getByRole("button", { name: "View steps" }));
     await flush(50);
     expect(widthNow()).toBe(360);
+  });
+
+  it("opens the newest reply's steps from the keyboard, and closes them with the same key", async () => {
+    setup({ "run.timeline.get": () => TIMELINE });
+    await flush(50);
+    await ask();
+    const panelKey = () => fireEvent.keyDown(window, { key: "|", code: "Backslash", ctrlKey: true, shiftKey: true });
+    act(() => void panelKey());
+    await flush(50);
+    expect(await within(stepsPanel() as HTMLElement).findByText("Search suppliers")).toBeTruthy();
+    act(() => void panelKey());
+    expect(stepsPanel()).toBeNull();
   });
 
   it("resizes by dragging its edge, and only while the pointer that took it is down", async () => {
@@ -506,7 +518,7 @@ describe("an agent reply's steps", () => {
       // No room to choose: the panel keeps its minimum and offers no edge to move.
       resizeTo(650);
       expect(screen.queryByRole("separator", { name: "Resize steps panel" })).toBeNull();
-      expect(stepsPanel()?.style.width).toBe("340px");
+      expect(stepsPanel()?.style.getPropertyValue("--inspector-w")).toBe("340px");
       resizeTo(1200);
       expect(widthNow()).toBe(480);
       // The drag ended with the edge, so another pointer can take it.

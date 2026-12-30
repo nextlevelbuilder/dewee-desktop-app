@@ -91,7 +91,7 @@
 }
 @media (max-width: 767px) {
   .nr-form,
-  .nr-members {
+  .cv-inspector .nr-members {
     padding: 12px;
   }
   .nr-compose {
@@ -101,14 +101,14 @@
     min-height: 32px;
   }
 }
-.nr-thread {
-  border-left: 1px solid var(--rule);
-  background: var(--surface);
+.cv-inspector .nr-members {
+  flex: 1;
+  min-height: 0;
+  padding: 16px;
 }
-.nr-thread h2 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
+/* In a narrow panel the row's controls drop to the next line before a name is squeezed. */
+.cv-inspector .nr-members .row > b {
+  min-width: min(9em, 100%);
 }
 .nr-parent {
   display: block;

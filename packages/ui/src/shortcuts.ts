@@ -199,6 +199,7 @@ const PUNCTUATION_CODE: Record<string, string> = {
   "=": "Equal",
   "[": "BracketLeft",
   "]": "BracketRight",
+  "\\": "Backslash",
 };
 
 /**

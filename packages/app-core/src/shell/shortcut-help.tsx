@@ -42,6 +42,10 @@ export function shortcutGroups({ host, platform, search }: ShortcutContext): Sho
         ...[GLOBAL_SHORTCUTS.palette, GLOBAL_SHORTCUTS.help, GLOBAL_SHORTCUTS.stop].map((b) => ({ keys: [b.keys], label: b.label })),
         ...(host === "desktop" ? [{ keys: [GLOBAL_SHORTCUTS.find.keys], label: GLOBAL_SHORTCUTS.find.label }] : []),
         { keys: [GLOBAL_SHORTCUTS.filter.keys], label: GLOBAL_SHORTCUTS.filter.label },
+        // Safari on macOS keeps this key, so a browser there is not told about it.
+        ...(host === "desktop" || platform === "other"
+          ? [{ keys: [GLOBAL_SHORTCUTS.inspector.keys], label: GLOBAL_SHORTCUTS.inspector.label }]
+          : []),
         { keys: ["Esc"], label: "scClose" },
       ],
     },
@@ -61,6 +65,17 @@ export function shortcutGroups({ host, platform, search }: ShortcutContext): Sho
       ],
     },
   ];
+  const g = GLOBAL_SHORTCUTS;
+  const desktop = host === "desktop";
+  groups.splice(1, 0, {
+    title: "scGroupMove",
+    rows: [
+      ...[g.sidebar, g.previous, g.next, g.previousUnread, g.nextUnread].map((b) => ({ keys: [b.keys], label: b.label })),
+      // The browser keeps these keys for its own tabs, history and toolbars.
+      ...(desktop ? [g.inbox, g.historyBack, g.historyForward, g.region].map((b) => ({ keys: [b.keys], label: b.label })) : []),
+      ...(desktop ? [{ keys: ["Mod+1", "Mod+9"], label: "scWorkspace" as const }] : []),
+    ],
+  });
   if (search) groups.push({ title: "scGroupSearch", rows: [{ keys: ["Mod+Enter"], label: "scSidePanel" }] });
   // The desktop app installs its own app menu only on macOS (Settings… and Quit).
   if (host === "desktop" && platform === "mac") {

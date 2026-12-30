@@ -1,9 +1,10 @@
-import type { MediaRef } from "@dewee/core";
+import { isRunId, type MediaRef } from "@dewee/core";
 import { StateNotice } from "@dewee/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useParams, useSearchParams } from "react-router";
 import { useRuntime, useT } from "../../runtime";
+import { focusedControl } from "../../shared/focused-control";
 import { useRetryInPlace } from "../../shared/retry-action";
 import { useDock } from "../../shell/mini-app-dock";
 import { useSession } from "../../shell/session";
@@ -11,6 +12,7 @@ import { safeAppId } from "../apps/panel/panel-link";
 import { isRunActive } from "./chat-reducer";
 import { ConversationView, PinStrip } from "./conversation-view";
 import { useDemoPins, useDemoRooms } from "./demo-store";
+import { useInspectorShortcut } from "./inspector";
 import { LeaveGuard } from "./leave-guard";
 import { convMessages, roomMessages } from "./messages";
 import { MiniAppPanel, markPanelOpener } from "./mini-app-panel";
@@ -180,6 +182,13 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
       }),
     [setSearch],
   );
+  // The panel key closes what is open beside the conversation, or shows the newest reply's steps.
+  useInspectorShortcut(() => {
+    if (appId) return closeApp();
+    if (stepsRunId) return closeSteps();
+    const last = chat.messages.findLast((m) => m.author.kind === "agent" && isRunId(m.runId));
+    if (stepsOffered && last?.runId) openSteps(last.runId, focusedControl() ?? undefined);
+  });
   useEffect(() => {
     useDock.getState().setActive(appId);
     return () => useDock.getState().setActive(null);

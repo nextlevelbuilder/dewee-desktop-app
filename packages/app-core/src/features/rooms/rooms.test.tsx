@@ -720,6 +720,81 @@ it("gives focus back to the control that opened the thread", async () => {
   await waitFor(() => expect(document.activeElement).toBe(open));
 });
 
+describe.each(["web", "desktop"] as const)("the side panel on %s", (platform) => {
+  const thread = () => room_with(message, human("m2", "Yes", { reply_to_message_id: "m1", thread_root_id: "m1" }));
+  const panelKey = () => fireEvent.keyDown(window, { key: "|", code: "Backslash", ctrlKey: true, shiftKey: true });
+  const panel = () => screen.queryByRole("complementary", { name: /^(Replies|Members)$/ });
+
+  it("offers the thread and the members as views of one panel", async () => {
+    const router = renderRoom("/rooms/room-1?thread=m1", thread(), platform);
+    await screen.findByRole("tab", { name: "Replies", selected: true });
+    fireEvent.click(screen.getByRole("tab", { name: "Members" }));
+    expect(router.state.location.search).toBe("?thread=m1&panel=members");
+    expect(await within(panel()!).findByText("Writer")).toBeTruthy();
+    expect(document.querySelectorAll("aside.cv-inspector")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("tab", { name: "Replies" }));
+    expect(router.state.location.search).toBe("?thread=m1");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(panel()).toBeNull();
+    expect(router.state.location.search).toBe("");
+  });
+
+  it("opens and closes from the keyboard, returning focus to where it was", async () => {
+    renderRoom("/rooms/room-1", {}, platform);
+    await screen.findByText("Ship today?");
+    body().focus();
+    panelKey();
+    expect(panel()).toBeTruthy();
+    // One view to show: a title, no tabs.
+    expect(screen.queryByRole("tab")).toBeNull();
+    expect(button("Members").getAttribute("aria-expanded")).toBe("true");
+    panelKey();
+    expect(panel()).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(body()));
+  });
+
+  it("takes focus into the members, on to a removal's confirmation and back", async () => {
+    renderRoom("/rooms/room-1", {}, platform);
+    await screen.findByText("Ship today?");
+    fireEvent.click(button("Members"));
+    const close = within(panel()!).getByRole("button", { name: "Close" });
+    await waitFor(() => expect(document.activeElement).toBe(close));
+    fireEvent.click(within(panel()!).getAllByRole("button", { name: /^Remove / })[0]!);
+    expect(document.activeElement).toBe(within(panel()!).getByRole("button", { name: "Cancel" }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(document.activeElement).toBe(within(panel()!).getByRole("button", { name: "Close" }));
+  });
+
+  it("moves focus off the conversation list when it is hidden, and back in when shown", async () => {
+    renderRoom("/rooms/room-1", {}, platform);
+    await screen.findByText("Ship today?");
+    const list = document.querySelector<HTMLElement>("aside.cv-side")!;
+    list.querySelector<HTMLElement>("a[href]")!.focus();
+    fireEvent.keyDown(window, { key: "\\", code: "Backslash", ctrlKey: true });
+    expect(document.activeElement).toBe(button("Show conversation list"));
+    fireEvent.click(button("Show conversation list"));
+    expect(list.contains(document.activeElement)).toBe(true);
+  });
+
+  it("expands over the conversation, which takes no focus meanwhile, and comes back docked", async () => {
+    renderRoom("/rooms/room-1", {}, platform);
+    await screen.findByText("Ship today?");
+    fireEvent.click(button("Members"));
+    const main = document.querySelector("main.cv-main")!;
+    expect(main.hasAttribute("inert")).toBe(false);
+    fireEvent.click(button("Expand panel over the conversation"));
+    expect(main.hasAttribute("inert")).toBe(true);
+    expect(screen.queryByRole("separator")).toBeNull();
+    fireEvent.click(button("Put the panel back beside the conversation"));
+    expect(main.hasAttribute("inert")).toBe(false);
+    fireEvent.click(button("Expand panel over the conversation"));
+    fireEvent.click(within(panel()!).getByRole("button", { name: "Close" }));
+    expect(main.hasAttribute("inert")).toBe(false);
+    fireEvent.click(button("Members"));
+    expect(button("Expand panel over the conversation")).toBeTruthy();
+  });
+});
+
 it("covers the room at overlay widths and leaves the keyboard closed on a phone", async () => {
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {} }));
   try {
