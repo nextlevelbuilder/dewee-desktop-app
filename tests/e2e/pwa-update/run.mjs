@@ -169,6 +169,8 @@ for (const [signal, code] of [
   process.on(signal, () => {
     if (stopping) return;
     stopping = true;
+    // The run fails once the browser closes; its own ending must not replace this code.
+    process.exitCode = code;
     console.error(`\n${signal}: stopping the local Worker and removing this run's folders`);
     void (async () => {
       await openContext?.close().catch(() => undefined);
@@ -675,6 +677,7 @@ async function runIn(name) {
 let code = 0;
 try {
   for (const name of chosen) {
+    if (stopping) break;
     try {
       await runIn(name);
     } catch (error) {
@@ -694,5 +697,6 @@ try {
   console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
   await stopWorker().catch((error) => console.error(`could not stop the local Worker: ${error}`));
   removeFolders();
-  process.exit(code || (failed.length ? 1 : 0));
+  // An interrupted run exits in its signal handler, with 130 or 143.
+  if (!stopping) process.exit(code || (failed.length ? 1 : 0));
 }
