@@ -114,10 +114,7 @@ function OpenRoom({ id, direct, compact }: { id: string; direct: boolean; compac
       return p;
     });
   };
-  const closePanel = useCallback(() => {
-    useInspectorExpanded.setState({ expanded: false });
-    setParams({});
-  }, [setParams]);
+  const closePanel = useCallback(() => setParams({}), [setParams]);
   // Views of one panel: switching them adds no step to the history.
   const showView = (view: "thread" | "members") =>
     setParams(

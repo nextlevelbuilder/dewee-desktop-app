@@ -1,10 +1,12 @@
 import { ariaKeyShortcut, formatShortcut } from "@dewee/ui";
 import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useRuntime, useT } from "../../runtime";
 import { fold } from "../../screens/search/match";
 import { isComposingKey } from "../../shared/composing-key";
 import { focusedControl } from "../../shared/focused-control";
 import { bindingMatches, GLOBAL_SHORTCUTS } from "../../shell/shortcut-registry";
+import { useSidebarHidden } from "./list-keys";
 import { roomMessages } from "./messages";
 import { useConversationScope } from "./scope";
 
@@ -52,6 +54,8 @@ export function useSidebarFilter(available: boolean): {
       if (document.querySelector('[aria-modal="true"]')) return;
       const field = input.current;
       const before = focusedControl();
+      // A list the person put away comes back to be filtered.
+      if (useSidebarHidden.getState().hidden) flushSync(() => useSidebarHidden.setState({ hidden: false }));
       field?.focus();
       // A list hidden beside an open panel cannot take focus: the key does nothing there.
       if (!field || document.activeElement !== field) return;

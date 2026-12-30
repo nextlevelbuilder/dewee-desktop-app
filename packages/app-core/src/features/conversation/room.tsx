@@ -12,7 +12,7 @@ import { safeAppId } from "../apps/panel/panel-link";
 import { isRunActive } from "./chat-reducer";
 import { ConversationView, PinStrip } from "./conversation-view";
 import { useDemoPins, useDemoRooms } from "./demo-store";
-import { useInspectorExpanded, useInspectorShortcut } from "./inspector";
+import { useInspectorShortcut } from "./inspector";
 import { LeaveGuard } from "./leave-guard";
 import { convMessages, roomMessages } from "./messages";
 import { MiniAppPanel, markPanelOpener } from "./mini-app-panel";
@@ -185,10 +185,7 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
   // The panel key closes what is open beside the conversation, or shows the newest reply's steps.
   useInspectorShortcut(() => {
     if (appId) return closeApp();
-    if (stepsRunId) {
-      useInspectorExpanded.setState({ expanded: false });
-      return closeSteps();
-    }
+    if (stepsRunId) return closeSteps();
     const last = chat.messages.findLast((m) => m.author.kind === "agent" && isRunId(m.runId));
     if (stepsOffered && last?.runId) openSteps(last.runId, focusedControl() ?? undefined);
   });

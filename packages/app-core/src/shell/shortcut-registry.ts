@@ -350,11 +350,104 @@ export const GLOBAL_SHORTCUTS = defineShortcuts({
     platforms: ["other"],
     yieldToHandled: true,
   },
+  // Exact Shift, or it would also take the Safari tab overview and the side panel's key.
+  sidebar: { keys: "Mod+\\", exactShift: true, label: "scSidebar", owner: "features/conversation/list-keys.ts", yieldToHandled: true },
+  // Moving through the conversation list. On macOS, Option+arrows move the caret, so there
+  // these stand aside while the person types.
+  previous: {
+    keys: "Alt+Up",
+    exactShift: true,
+    label: "scPrevious",
+    owner: "features/conversation/list-keys.ts",
+    yieldToHandled: true,
+    platforms: ["other"],
+  },
+  previousMac: {
+    keys: "Alt+Up",
+    exactShift: true,
+    label: "scPrevious",
+    owner: "features/conversation/list-keys.ts",
+    yieldToHandled: true,
+    platforms: ["mac"],
+    skipWhileTyping: true,
+  },
+  next: {
+    keys: "Alt+Down",
+    exactShift: true,
+    label: "scNext",
+    owner: "features/conversation/list-keys.ts",
+    yieldToHandled: true,
+    platforms: ["other"],
+  },
+  nextMac: {
+    keys: "Alt+Down",
+    exactShift: true,
+    label: "scNext",
+    owner: "features/conversation/list-keys.ts",
+    yieldToHandled: true,
+    platforms: ["mac"],
+    skipWhileTyping: true,
+  },
+  previousUnread: {
+    keys: "Alt+Shift+Up",
+    label: "scPreviousUnread",
+    owner: "features/conversation/list-keys.ts",
+    yieldToHandled: true,
+    platforms: ["other"],
+  },
+  previousUnreadMac: {
+    keys: "Alt+Shift+Up",
+    label: "scPreviousUnread",
+    owner: "features/conversation/list-keys.ts",
+    yieldToHandled: true,
+    platforms: ["mac"],
+    skipWhileTyping: true,
+  },
+  nextUnread: {
+    keys: "Alt+Shift+Down",
+    label: "scNextUnread",
+    owner: "features/conversation/list-keys.ts",
+    yieldToHandled: true,
+    platforms: ["other"],
+  },
+  nextUnreadMac: {
+    keys: "Alt+Shift+Down",
+    label: "scNextUnread",
+    owner: "features/conversation/list-keys.ts",
+    yieldToHandled: true,
+    platforms: ["mac"],
+    skipWhileTyping: true,
+  },
+  // Browser-chrome keys, so the desktop app only.
+  inbox: {
+    keys: "Alt+Shift+I",
+    label: "scInbox",
+    owner: "shell/navigation-shortcuts.ts",
+    hosts: ["desktop"],
+    skipWhileTyping: true,
+    yieldToHandled: true,
+  },
+  historyBack: { keys: "Mod+[", label: "scBack", owner: "shell/navigation-shortcuts.ts", hosts: ["desktop"], yieldToHandled: true },
+  historyForward: { keys: "Mod+]", label: "scForward", owner: "shell/navigation-shortcuts.ts", hosts: ["desktop"], yieldToHandled: true },
+  region: { keys: "F6", label: "scRegion", owner: "shell/navigation-shortcuts.ts", hosts: ["desktop"], yieldToHandled: true },
   // The emergency stop. Its listeners stay in device-control.tsx and the computer-use
   // lane, whose capture and defaultPrevented ordering is deliberate; registering it here
   // keeps every other shortcut off its keys.
   stop: { keys: STOP_SHORTCUT, label: "scStop", owner: "shell/device-control.tsx" },
 });
+
+/**
+ * Mod+1 to Mod+9 pick a workspace in the desktop app (a browser keeps them for its tabs). Exact
+ * Shift, so the composer's list and quote keys stay its own.
+ */
+export const WORKSPACE_SHORTCUTS: readonly ShortcutBinding[] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((n) => ({
+  keys: `Mod+${n}`,
+  label: "scWorkspace",
+  owner: "shell/navigation-shortcuts.ts",
+  hosts: ["desktop"],
+  exactShift: true,
+  yieldToHandled: true,
+}));
 
 /**
  * The message composer's format keys. They act only while its text field has focus (the
@@ -373,7 +466,11 @@ export const COMPOSER_SHORTCUTS = {
   bullets: { keys: "Mod+Shift+8", label: "scBullets", owner: "features/conversation/composer.tsx" },
   quote: { keys: "Mod+Shift+9", label: "scQuote", owner: "features/conversation/composer.tsx" },
 } as const satisfies Record<string, ShortcutBinding>;
-defineShortcuts({ ...GLOBAL_SHORTCUTS, ...COMPOSER_SHORTCUTS });
+defineShortcuts({
+  ...GLOBAL_SHORTCUTS,
+  ...COMPOSER_SHORTCUTS,
+  ...Object.fromEntries(WORKSPACE_SHORTCUTS.map((b) => [`workspace ${b.keys}`, b])),
+});
 
 /** True when a key event should run this binding on this host, applying its host, Shift, typing and handled-key guards. */
 export function bindingMatches(event: KeyboardEvent, binding: ShortcutBinding, host: ShortcutHost): boolean {

@@ -37,6 +37,19 @@ label.cv-off {
   gap: 16px;
   overflow: auto;
 }
+.cv-side[hidden] {
+  display: none;
+}
+.cv-side-show {
+  flex: none;
+  align-self: flex-start;
+  margin: 10px 4px;
+}
+@media (max-width: 767px) {
+  .cv-side-show {
+    display: none;
+  }
+}
 .cv-filter {
   flex: none;
   gap: 4px;

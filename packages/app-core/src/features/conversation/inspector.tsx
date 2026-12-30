@@ -108,12 +108,10 @@ export function Inspector<M extends string>({
   const expanded = useInspectorExpanded((s) => s.expanded);
   const { width, max } = useDockedWidth(ref, !expanded);
   useHideBeside(ref, expanded);
+  // A panel that went away, closed or left behind, opens docked the next time.
+  useEffect(() => () => useInspectorExpanded.setState({ expanded: false }), []);
   const tabbed = tabs && tabs.items.length > 1;
   const expandLabel = t(expanded ? "dock" : "expand");
-  const close = () => {
-    useInspectorExpanded.setState({ expanded: false });
-    onClose();
-  };
   return (
     <aside
       ref={ref}
@@ -157,7 +155,7 @@ export function Inspector<M extends string>({
           aria-label={closeLabel}
           aria-keyshortcuts={ariaKeyShortcut("Esc")}
           title={`${closeLabel} (${formatShortcut("Esc")})`}
-          onClick={close}
+          onClick={onClose}
         >
           <Icon name="close" size={16} />
         </button>

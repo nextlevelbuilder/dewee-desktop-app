@@ -14,7 +14,7 @@ import { workMessages } from "../work/messages";
 import { SignInAgain, TechDetails } from "../work/parts";
 import { useWorkSignedOut } from "../work/signed-out";
 import { buildRunView } from "../work/timeline";
-import { holdsText, Inspector, useInspectorExpanded } from "./inspector";
+import { holdsText, Inspector } from "./inspector";
 import { runStepsMessages } from "./messages";
 
 /**
@@ -216,7 +216,6 @@ export function RunStepsPanel({
   const onKeyDown = (e: ReactKeyboardEvent) => {
     if (e.key !== "Escape" || e.defaultPrevented || isComposingKey(e.nativeEvent) || holdsText(e.target)) return;
     e.preventDefault();
-    useInspectorExpanded.setState({ expanded: false });
     onClose();
   };
   return (

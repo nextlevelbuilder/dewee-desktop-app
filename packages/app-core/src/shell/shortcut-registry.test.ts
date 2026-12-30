@@ -15,6 +15,13 @@ import {
 } from "./shortcut-registry";
 
 const bind = (keys: string): ShortcutBinding => ({ keys, label: "scPalette", owner: "test" });
+/**
+ * The registry without the keys for the side panel and for moving around, to ask what a
+ * planned binding would collide with when a key those now hold was still free.
+ */
+const { inspector, inspectorWeb, sidebar, previous, previousMac, next, nextMac, previousUnread, previousUnreadMac, ...others } =
+  GLOBAL_SHORTCUTS;
+const { nextUnread, nextUnreadMac, inbox, historyBack, historyForward, region, ...BEFORE } = others;
 
 describe("the global shortcut registry", () => {
   it("has no conflicts among its shortcuts or with reserved keys, on macOS or elsewhere", () => {
@@ -72,8 +79,8 @@ describe("the global shortcut registry", () => {
   it("lets a desktop-only binding take the keys a browser owns only for its tabs and history", () => {
     for (const keys of ["Mod+[", "Mod+]", "Mod+1", "Mod+9"]) {
       const desktop: ShortcutBinding = { ...bind(keys), hosts: ["desktop"] };
-      expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: desktop }), keys).not.toThrow();
-      expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: { ...desktop, hosts: ["web"] } }), keys).toThrow(/\(web\)/);
+      expect(() => defineShortcuts({ ...BEFORE, other: desktop }), keys).not.toThrow();
+      expect(() => defineShortcuts({ ...BEFORE, other: { ...desktop, hosts: ["web"] } }), keys).toThrow(/\(web\)/);
     }
     // Reload, next match and back stay taken on the desktop, whose WebView acts on them too.
     for (const keys of ["Mod+R", "Mod+G", "Alt+Left"]) {
@@ -154,8 +161,8 @@ describe("the global shortcut registry", () => {
   it("frees browser-chrome keys such as Alt+Shift+I and F6 for desktop-only bindings, not for the web", () => {
     for (const keys of ["F6", "Mod+Shift+B", "Mod+Shift+O", "Mod+E"]) {
       const desktop: ShortcutBinding = { ...bind(keys), hosts: ["desktop"] };
-      expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: desktop }), keys).not.toThrow();
-      expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: { ...desktop, hosts: ["web"] } }), keys).toThrow(/\(web\)/);
+      expect(() => defineShortcuts({ ...BEFORE, other: desktop }), keys).not.toThrow();
+      expect(() => defineShortcuts({ ...BEFORE, other: { ...desktop, hosts: ["web"] } }), keys).toThrow(/\(web\)/);
     }
     // Developer tools and next match stay taken in the desktop WebView.
     for (const keys of ["F12", "Mod+Shift+I", "Mod+G", "F5"]) {
@@ -170,7 +177,7 @@ describe("the global shortcut registry", () => {
     }
     for (const keys of ["Alt+Up", "Alt+Down", "Alt+Shift+Up", "Alt+Shift+Down"]) {
       const standsAside: ShortcutBinding = { ...bind(keys), skipWhileTyping: true };
-      expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: standsAside }), keys).not.toThrow();
+      expect(() => defineShortcuts({ ...BEFORE, other: standsAside }), keys).not.toThrow();
     }
     // Standing aside while typing does not free a key the browser owns everywhere.
     expect(() => defineShortcuts({ other: { ...bind("Mod+Left"), skipWhileTyping: true } })).toThrow(/Chrome|browser: back/);
@@ -180,16 +187,15 @@ describe("the global shortcut registry", () => {
   it("reports the planned keys that collide, so each needs a host, a typing guard or another key", () => {
     // Safari's tab overview is Shift-Command-\. The planned inspector key names Shift, and
     // the planned sidebar key ignores an unnamed Shift, so both take it on the macOS web.
-    const { inspector: _desktop, inspectorWeb: _web, ...before } = GLOBAL_SHORTCUTS;
     for (const keys of ["Mod+Shift+\\", "Mod+\\"]) {
       expect(() => defineShortcuts({ other: bind(keys) }), keys).toThrow(/Safari tab overview\) on mac \(web\)/);
-      expect(() => defineShortcuts({ ...before, other: { ...bind(keys), hosts: ["desktop"] } }), keys).not.toThrow();
+      expect(() => defineShortcuts({ ...BEFORE, other: { ...bind(keys), hosts: ["desktop"] } }), keys).not.toThrow();
     }
     // Option+Shift+letter types a character in a macOS text field; Chrome also owns Alt+Shift+I.
     for (const keys of ["Alt+Shift+M", "Alt+Shift+S", "Alt+Shift+I"]) {
       expect(() => defineShortcuts({ other: { ...bind(keys), hosts: ["desktop"] } }), keys).toThrow(/special character\) on mac/);
       const guarded: ShortcutBinding = { ...bind(keys), hosts: ["desktop"], skipWhileTyping: true };
-      expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: guarded }), keys).not.toThrow();
+      expect(() => defineShortcuts({ ...BEFORE, other: guarded }), keys).not.toThrow();
     }
     expect(() => defineShortcuts({ other: { ...bind("Alt+Shift+I"), skipWhileTyping: true } })).toThrow(/feedback form\) on other \(web\)/);
     expect(() => defineShortcuts({ other: { ...bind("Alt+Shift+M"), skipWhileTyping: true } })).not.toThrow();
