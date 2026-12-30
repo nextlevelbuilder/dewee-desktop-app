@@ -1,10 +1,13 @@
 //! Processes: their names, start times and integrity levels, and starting an app without
 //! ever asking for elevation.
 
+use crate::program::may_start;
 use dewee_desktop_control::{AppId, ProviderError};
 use dewee_provider_shared::is_unbundled;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use windows::core::{Owned, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{ERROR_SUCCESS, FILETIME, HANDLE};
 use windows::Win32::Security::{
@@ -213,7 +216,18 @@ fn program(name: &str) -> Option<PathBuf> {
         .find(|path| path.is_absolute() && path.is_file())
 }
 
-/// Starts the app. `CreateProcessW` refuses a program that needs elevation instead of
+/// The start of the file, where an executable says what kind of program it is.
+fn header(path: &Path) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(4096)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(bytes)
+}
+
+/// Starts the app, when [`may_start`] says it is one. `CreateProcessW` refuses a program that needs elevation instead of
 /// showing a UAC prompt, and passes on none of this process's handles, so the host's pipes
 /// stay the broker's alone.
 pub(super) fn open_app(app: &AppId) -> Result<(), ProviderError> {
@@ -221,6 +235,9 @@ pub(super) fn open_app(app: &AppId) -> Result<(), ProviderError> {
         return Err(ProviderError::TargetGone);
     }
     let path = program(app.as_str()).ok_or(ProviderError::TargetGone)?;
+    if !header(&path).is_some_and(|h| may_start(app.as_str(), &h)) {
+        return Err(ProviderError::TargetGone);
+    }
     let folder = path.parent().ok_or(ProviderError::TargetGone)?;
     let path = path.to_str().ok_or(ProviderError::TargetGone)?;
     let program = wide(path);

@@ -31,6 +31,7 @@
 mod backend;
 mod image;
 mod keys;
+mod program;
 mod provider;
 mod state;
 mod synth;
@@ -43,6 +44,7 @@ pub use backend::{
 };
 pub use dewee_provider_shared::{CaptureSource, OsRect, OwnProcesses};
 pub use image::Rgb;
+pub use program::may_start;
 pub use provider::{WinProvider, PROVIDER_NAME};
 pub use state::{desktop_state, hook_behind, parse_window_id, window_id};
 pub use synth::{absolute, synthesize, Synthetic};
