@@ -17,6 +17,7 @@ import { createRoot } from "react-dom/client";
 import { followAppMenu } from "./app-menu";
 import { createAppViewWindowHost } from "./app-view-window";
 import { createComputerUseHost, followWorkspace } from "./computer-use";
+import { createDesktopDeepLinks } from "./deep-link";
 import { createDesktopFileOpener } from "./desktop-file-opener";
 import { createDesktopSession, type DesktopSession, loadAppViewOrigin } from "./desktop-session";
 import { loadManagedServer } from "./managed-server";
@@ -100,6 +101,8 @@ async function boot(): Promise<void> {
     ...parts,
     preferences,
     openExternal: (url) => void openUrl(url),
+    // The conversation a `dewee://` link names; demo and signed-out builds follow none.
+    ...(session && !demo ? { deepLinks: createDesktopDeepLinks(hostBridge) } : {}),
     // Agent file links open through the native session only; demo and signed-out builds keep them text.
     ...(session && !demo ? { openAgentFile: createDesktopFileOpener(session.transport) } : {}),
     onCloseRequested,

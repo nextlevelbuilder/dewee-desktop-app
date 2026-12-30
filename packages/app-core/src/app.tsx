@@ -2,6 +2,7 @@ import { DemoBadge, StateNotice } from "@dewee/ui";
 import { type ReactElement, type ReactNode, Suspense, useMemo } from "react";
 import { createBrowserRouter, createHashRouter, Link, Navigate, Outlet, type RouteObject, RouterProvider } from "react-router";
 import { WindowCloseGuard } from "./features/conversation/window-close-guard";
+import { DeepLinkFollower } from "./features/deeplinks/follow";
 import { SessionObserver, SessionScoped } from "./features/start/session-observer";
 import { ROUTES, type ScreenRoute } from "./routes";
 import { type Runtime, RuntimeProvider, useAvailability, useConnectionState, useGateReason, useRuntime, useT } from "./runtime";
@@ -79,6 +80,8 @@ function SessionRoot() {
   return (
     <SessionObserver>
       <Outlet />
+      {/* Inside the router and outside the session scope: a link may switch workspace. */}
+      <DeepLinkFollower />
     </SessionObserver>
   );
 }
