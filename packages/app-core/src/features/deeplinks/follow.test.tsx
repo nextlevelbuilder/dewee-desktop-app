@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { useSession } from "../../shell/session";
 import { createTestRuntime, renderScreen, stubMatchMedia, TEST_ACCOUNT } from "../start/test-runtime.test-utils";
-import { type DeepLink, DeepLinkFollower } from "./follow";
+import { DEEP_LINK_TTL_MS, type DeepLink, DeepLinkFollower } from "./follow";
 
 const WORKSPACE = TEST_ACCOUNT.workspace!;
 const OTHER = { id: "ws-other", name: "Other Workspace" };
@@ -65,7 +65,29 @@ describe("following a link", () => {
     expect(switcher).toHaveBeenCalledWith(OTHER.id);
   });
 
+  it("says nothing about another workspace until the workspaces are read", async () => {
+    const { host } = setup({ ...LINK, workspaceId: OTHER.id });
+    await waitFor(() => expect(host.take).toHaveBeenCalled());
+    await act(async () => {});
+    expect(screen.queryByRole("dialog")).toBeNull();
+    act(() => useSession.getState().setWorkspaces([WORKSPACE, OTHER], async () => OTHER));
+    await screen.findByRole("button", { name: "Switch workspace" });
+  });
+
+  it("withdraws the question once the link is too old", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    useSession.getState().setSession(TEST_ACCOUNT.user, WORKSPACE);
+    useSession.getState().setWorkspaces([WORKSPACE, OTHER], async () => OTHER);
+    setup({ ...LINK, workspaceId: OTHER.id });
+    await screen.findByRole("button", { name: "Switch workspace" });
+    await act(() => vi.advanceTimersByTimeAsync(DEEP_LINK_TTL_MS));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    vi.useRealTimers();
+  });
+
   it("says a link into a workspace the person lacks is unavailable", async () => {
+    useSession.getState().setSession(TEST_ACCOUNT.user, WORKSPACE);
+    useSession.getState().setWorkspaces([WORKSPACE], async () => WORKSPACE);
     const { router } = setup({ ...LINK, workspaceId: "ws-unknown" });
     fireEvent.click(await screen.findByRole("button", { name: "Close" }));
     expect(screen.queryByRole("dialog")).toBeNull();

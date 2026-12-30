@@ -42,6 +42,7 @@ export function DeepLinkFollower() {
   const user = useSession((s) => s.user);
   const workspace = useSession((s) => s.workspace);
   const workspaces = useSession((s) => s.workspaces);
+  const listed = useSession((s) => s.workspacesListed);
   const switching = useSession((s) => s.switchingTo !== null);
   const clearScopedData = useClearWorkspaceData();
   const ready = user !== null && workspace !== null && !switching && pathname !== "/login";
@@ -66,15 +67,24 @@ export function DeepLinkFollower() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: the person is what forgets it
   useEffect(() => () => setPending(null), [user?.id]);
 
+  // Past its time the question closes too, so no choice is offered that would open nothing.
+  useEffect(() => {
+    if (!pending) return;
+    const timer = setTimeout(() => setPending(null), Math.max(0, pending.until - Date.now()));
+    return () => clearTimeout(timer);
+  }, [pending]);
+
   const here = pending !== null && workspace?.id === pending.link.workspaceId;
   useEffect(() => {
     if (!pending || !ready || !here) return;
     setPending(null);
+    // A timer that ran late (a sleeping computer) does not open it either.
     if (Date.now() <= pending.until) void navigate(deepLinkPath(pending.link));
   }, [pending, ready, here, navigate]);
 
   const target = pending && !here ? workspaces.find((w) => w.id === pending.link.workspaceId) : undefined;
-  const open = ready && pending !== null && !here;
+  // Until the workspaces are read, another workspace cannot be told from one the person lacks.
+  const open = ready && pending !== null && !here && (listed || target !== undefined);
   const dismiss = () => setPending(null);
   if (!target)
     return (

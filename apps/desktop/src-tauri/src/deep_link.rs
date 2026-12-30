@@ -43,8 +43,11 @@ fn id(segment: &str) -> Option<String> {
     (fits && plain).then(|| segment.to_string())
 }
 
-/// The link, when it is exactly one of the shapes above. Read as text, not as a URL: a URL
-/// parser would tidy `..` and escapes into something that then looks allowed.
+/// The link, when it is exactly one of the shapes above, matched as text.
+///
+/// The system's links arrive through the deep-link plugin already read by a URL parser, which
+/// resolves `.` and `..` segments (also written as `%2e`) first. So what is matched here is the
+/// resolved link; it can name only what a link written plainly could.
 pub fn parse(raw: &str) -> Option<DeepLink> {
     if raw.len() > MAX_LINK {
         return None;
@@ -160,6 +163,17 @@ mod tests {
         ] {
             assert_eq!(parse(hostile), None, "{hostile}");
         }
+    }
+
+    #[test]
+    fn a_link_resolved_by_the_url_parser_is_still_held_to_the_shape() {
+        let read = |raw: &str| url::Url::parse(raw).map(|url| url.to_string()).unwrap();
+        assert_eq!(
+            parse(&read("dewee://open/w/ws-1/r/x/%2e%2e/room_2")),
+            link("rooms", None)
+        );
+        assert_eq!(parse(&read("dewee://open/w/ws-1/r/room_2/..")), None);
+        assert_eq!(parse(&read("dewee://open/w/ws-1/r/a%2Fb")), None);
     }
 
     #[test]

@@ -33,7 +33,7 @@ The desktop host refuses every top-level navigation in every window except the a
 
 Any program, page or mail can open a `dewee://` link, so it may only name a conversation to look at.
 
-- The host reads it as text and takes exactly `dewee://open/w/{workspace}/{r|rooms|dm}/{room}[/m/{message}]`, ids of ASCII letters, digits, `-` and `_` (`apps/desktop/src-tauri/src/deep_link.rs`). Anything else, including a query, fragment, escape or `..`, is dropped and not logged.
+- The host matches it as text, after the URL parser that delivers it has resolved `.` and `..` segments, and takes exactly `dewee://open/w/{workspace}/{r|rooms|dm}/{room}[/m/{message}]`, ids of ASCII letters, digits, `-` and `_` (`apps/desktop/src-tauri/src/deep_link.rs`). Anything else, including a query, fragment or escape, is dropped and not logged.
 - The accepted link is held in memory, newest only, for at most 5 minutes until the signed-in app takes it once. It is never written to disk.
 - Following it navigates to the conversation; nothing is sent, approved or changed. Another workspace is switched to only when the person says so. The server decides whether the conversation may be read.
 - Stable and beta builds both register `dewee`, so where both are installed the system picks one.
