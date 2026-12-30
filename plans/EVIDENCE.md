@@ -79,13 +79,13 @@ p95 on shared VMs varies between runs: macOS loaded ASCII typing measured 359.6 
 
 In one run (52715742994) neither AppImage job showed a window within 90 s; the next run did, with no change to the app. Cause not established. Linux Wayland, a physical keyboard, the person's-takeover path and multiple or HiDPI displays were not tested.
 
-## Computer Use: Linux fixes for the VM findings (container, not a gate result)
+## Computer Use: Linux fixes for the VM findings (VM and container, not a gate result)
 
-2026-12-30, a Linux container, not a physical machine; no gate or issue status changes. Issue #546, items B to G.
+2026-12-30, hosted VMs and a Linux container, never a physical machine; no gate or issue status changes. Issue #546, items B to G, PR #552.
 
-- X11 parity self-test under Xvfb with openbox and picom: 43 steps, 0 failed, stop trials with no missed press with no missed press; stop p95 at most 26 ms idle and 68 ms with 8 CPU burners (hotkey to stopped and released). New steps: more characters than spare key codes into a busy app, and a window that answers no ping (`outcome_unknown`).
-- Button held after a stop during a drag: openbox grabs its bindings again on every key map change and gets to its grab on a button late. Measured: after 500 key map changes a released button reached the window 6.1 s late, and in 3 ms when the press first waited for the window manager's answer to `_NET_REQUEST_FRAME_EXTENTS`. Changing the key map less was not enough: the failing step appeared once more on a hosted run (run 52762446721, held for 7 s) before the wait was added.
-- Ubuntu 22.04: in an `ubuntu:22.04` container, a broker built without the glibc shim did not load (`GLIBC_2.38' not found`); built with it, it loaded and answered `provider_unavailable` (PipeWire 0.3.48).
+- X11 parity self-test under Xvfb with openbox and picom, `Computer Use VM` run 52772847028 on 92627442: 43 steps, 0 failed, 40 stop trials per row with no missed press; hotkey to stopped p95 at most 51 ms idle and 79 ms with 8 CPU burners. New steps: more characters than spare key codes into a busy app, a window that answers no ping (`outcome_unknown`), and a click while the window manager is busy.
+- Button held after a stop during a drag: openbox grabs its bindings again on every key map change and gets to its grab on a button late. Measured in a container: after 500 key map changes a released button reached the window 6.1 s late, and in 3 ms when the press first waited for the window manager's answer to `_NET_REQUEST_FRAME_EXTENTS`. Changing the key map less was not enough: the failing step appeared once more (run 52762446721, held for 7 s) before the wait was added. The failure was intermittent, so one green run is not proof that it is gone.
+- Ubuntu 22.04: in an `ubuntu:22.04` container, a broker built without the glibc shim did not load (`GLIBC_2.38' not found`); built with it, it loaded and answered `provider_unavailable` (PipeWire 0.3.48). The same run's AppImage job on Ubuntu 22.04 got that answer from the broker the pull request builds.
 - Wayland without the GlobalShortcuts portal: tested against a stand-in portal on a private bus. Not run on GNOME.
 
 ## Computer Use CI evidence (not a gate pass)
