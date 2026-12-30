@@ -1,0 +1,109 @@
+name: Computer Use gateway e2e
+
+# Runs the whole delegated path on Ubuntu (tests/e2e/computer-use-gateway/run.mjs): the published
+# Dewee Gateway image on PostgreSQL, the Device Broker built from this commit on an Xvfb X11
+# session with a real secret service, and a scripted model. It enrols the device, grants consent
+# over the broker's IPC, takes a screenshot, clicks, types, stops, and turns the server switch
+# off. The control plane, the desktop app and the model are stood in for, so this is CI evidence,
+# not evidence from a person's machine. The image is the Gateway's moving beta tag, so a change on
+# either side can turn this red; the run prints the digest it tested.
+# It runs when the broker, its crates or the harness change. It is not a required check.
+# workflow_dispatch works once this file is on the default branch.
+on:
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - "tests/e2e/computer-use-gateway/**"
+      - "crates/**"
+      - ".github/workflows/computer-use-e2e.yml"
+      - ".github/scripts/apt-install.sh"
+  push:
+    branches: [dev]
+    paths:
+      - "tests/e2e/computer-use-gateway/**"
+      - "crates/**"
+      - ".github/workflows/computer-use-e2e.yml"
+      - ".github/scripts/apt-install.sh"
+  workflow_dispatch:
+    inputs:
+      gateway_image:
+        description: Gateway image to test
+        default: ghcr.io/nextlevelbuilder/dewee:beta
+
+permissions:
+  contents: read
+
+concurrency:
+  group: computer-use-e2e-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  x11:
+    name: Gateway to broker (Ubuntu 24.04, X11)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: dewee
+          # A throwaway database that lives as long as this job, reachable only from its runner.
+          POSTGRES_PASSWORD: e2e-only
+          POSTGRES_DB: dewee
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dewee"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DEWEE_E2E_GATEWAY_IMAGE: ${{ inputs.gateway_image || 'ghcr.io/nextlevelbuilder/dewee:beta' }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install the X11 session, secret service and build packages
+        timeout-minutes: 20
+        run: >-
+          .github/scripts/apt-install.sh libpipewire-0.3-dev libdbus-1-dev clang pkg-config
+          xvfb openbox xterm xdotool dbus gnome-keyring
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          # The harness has no dependencies, so there is no pnpm store to set up or cache.
+          package-manager-cache: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: crates
+          key: computer-use-e2e
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
+      - name: Build the Device Broker
+        working-directory: crates
+        run: cargo build -p dewee-device-host --features staging-build
+      - name: Pull the Gateway image
+        run: |
+          docker pull "$DEWEE_E2E_GATEWAY_IMAGE"
+          docker image inspect --format 'Gateway image: {{join .RepoDigests ", "}}' "$DEWEE_E2E_GATEWAY_IMAGE"
+      - name: Run the delegated path end to end
+        id: e2e
+        timeout-minutes: 15
+        env:
+          DEWEE_E2E_POSTGRES_DSN: postgres://dewee:e2e-only@127.0.0.1:5432/dewee?sslmode=disable
+          DEWEE_E2E_BROKER_BIN: ${{ github.workspace }}/crates/target/debug/dewee-device-broker
+        run: tests/e2e/computer-use-gateway/session.sh --out "$RUNNER_TEMP/computer-use-e2e"
+      # The Gateway's own log is left out: it is built from another repository, and artifacts
+      # here are public. To read it, run the harness locally with the same image.
+      # Only once the run has searched the files for its keys and tokens, pass or fail.
+      - name: Keep the evidence
+        if: always() && steps.e2e.outputs.evidence_checked == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: computer-use-e2e
+          path: |
+            ${{ runner.temp }}/computer-use-e2e
+            !${{ runner.temp }}/computer-use-e2e/gateway.log
+          if-no-files-found: ignore

@@ -1,0 +1,645 @@
+// Computer Use end to end: a real Gateway, a real Device Broker on a real X11 session with a real
+// secret service, and a scripted model. The harness stands in for two parts only: the control
+// plane (signed provisioning calls) and the desktop host (the broker's stdin and stdout). The
+// person's consent and Stop are the messages the desktop host sends for them.
+//
+// Usage: ./session.sh --out <dir>   (session.sh gives it a D-Bus session and a secret service)
+import { randomBytes } from "node:crypto";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { startBroker } from "./lib/broker.mjs";
+import { SCREEN, startDesktop } from "./lib/desktop.mjs";
+import { colours, removeSecrets } from "./lib/evidence.mjs";
+import { startGateway } from "./lib/gateway.mjs";
+import { startStubModel } from "./lib/stub-llm.mjs";
+import { sleep, stopAll, waitFor } from "./lib/util.mjs";
+
+const { values } = parseArgs({ options: { out: { type: "string" } } });
+const out = resolve(values.out ?? "computer-use-e2e-out");
+const brokerBinary = process.env.DEWEE_E2E_BROKER_BIN;
+if (!brokerBinary) throw new Error("set DEWEE_E2E_BROKER_BIN to a broker built with --features staging-build");
+mkdirSync(out, { recursive: true });
+const work = mkdtempSync(join(tmpdir(), "cu-e2e-"));
+
+const results = [];
+const failed = new Set();
+// Everything that must not be in the evidence: relay keys as they are minted, and the Gateway's
+// secrets once it runs.
+const secrets = [];
+/** Runs one check. A check whose `needs` failed is skipped and reported as such. */
+async function check(name, body, { needs = [] } = {}) {
+  const missing = needs.filter((n) => failed.has(n));
+  if (missing.length) {
+    failed.add(name);
+    results.push({ name, status: "skipped", detail: `needs: ${missing.join(", ")}` });
+    console.log(`SKIP ${name} (needs ${missing.join(", ")})`);
+    return;
+  }
+  const started = Date.now();
+  try {
+    const detail = await body();
+    results.push({ name, status: "passed", ms: Date.now() - started, detail });
+    console.log(`PASS ${name}${detail ? `: ${detail}` : ""}`);
+  } catch (error) {
+    failed.add(name);
+    results.push({ name, status: "failed", ms: Date.now() - started, detail: error.message });
+    console.log(`FAIL ${name}: ${error.message}`);
+  }
+}
+
+/** A shortcoming the run observed that is not a failure of the path under test. */
+function gap(name, detail) {
+  results.push({ name, status: "gap", detail });
+  console.log(`GAP  ${name}: ${detail}`);
+}
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+const cleanEnv = {
+  PATH: process.env.PATH,
+  LANG: "C.UTF-8",
+  HOME: process.env.HOME,
+  XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+  DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
+};
+
+const model = await startStubModel();
+let gateway;
+let broker;
+
+/** The computer tool's answer as the model read it. */
+function toolAnswer(text) {
+  const path = /^MEDIA:(\S+)/m.exec(text)?.[1];
+  const start = text.indexOf("{");
+  let body = null;
+  for (let end = text.lastIndexOf("}"); start >= 0 && end > start; end = text.lastIndexOf("}", end - 1)) {
+    try {
+      body = JSON.parse(text.slice(start, end + 1));
+      break;
+    } catch {}
+  }
+  return { path, body, text };
+}
+
+const describe = (answer) => answer.text.replace(/\s+/g, " ").slice(0, 400);
+
+const computer = (action, args = {}, extra = {}) => ({ tool: "computer", args: { action, args, ...extra } });
+
+try {
+  gateway = await startGateway({ workDir: work, log: `${out}/gateway.log` });
+  secrets.push(...gateway.secrets);
+  const desktop = await startDesktop({ workDir: work, logDir: out, env: cleanEnv });
+
+  const run = randomBytes(4).toString("hex");
+  const member = () => `usr_${randomBytes(16).toString("hex")}`;
+  const owner = member();
+  const other = member();
+  const workspace = { source: "dewee-app", external_workspace_id: `ws_e2e_${run}` };
+  let agentKey;
+  let deviceId;
+  let publicKey;
+  let sessionKey = "";
+  let turns = 0;
+
+  /** One chat message from Dewee Desktop, answered by the model script `steps`. */
+  async function chat(steps, { actor = owner, session = sessionKey } = {}) {
+    const name = `t${++turns}`;
+    // The Gateway lets an agent act only once it has noted what it is doing, as a real model
+    // does when the refusal tells it to.
+    const uses = steps.some((s) => typeof s === "function" || s.tool === "computer");
+    const note = { tool: "session_tasks", args: { action: "ensure", current_step: "use the person's computer" } };
+    const seen = model.script(name, uses ? [note, ...steps] : steps);
+    const response = await gateway.provision("workspace-chat", {
+      ...workspace,
+      actor_user_id: actor,
+      agent_key: agentKey,
+      message: `[e2e:${name}] use my computer`,
+      session_key: session,
+      client: "dewee_desktop",
+    });
+    assert(response.status === 200, `chat answered ${response.status}: ${response.text.slice(0, 300)}`);
+    assert(seen.length > 0, "the Gateway never called the model for this message");
+    if (actor === owner) sessionKey = response.body.session_key;
+    const answers = seen.at(-1).results.map(toolAnswer);
+    writeFileSync(
+      `${out}/model-${name}.json`,
+      JSON.stringify(
+        { tools: seen[0].tools, results: seen.at(-1).results, images: seen.at(-1).images.map((i) => i.slice(0, 40)) },
+        null,
+        2,
+      ),
+    );
+    return { seen, tools: seen[0].tools, answers, images: seen.at(-1).images };
+  }
+
+  async function mintRelayKey() {
+    const minted = await gateway.provision("computer-use/relay-key", {
+      ...workspace,
+      actor_user_id: owner,
+      device_id: deviceId,
+      sign_in_expires_at: new Date(Date.now() + 3600_000).toISOString(),
+    });
+    if (minted.body?.api_key?.key) secrets.push(minted.body.api_key.key);
+    return minted;
+  }
+
+  async function connectBroker() {
+    const minted = await mintRelayKey();
+    assert(minted.status === 201 || minted.status === 200, `relay key answered ${minted.status}: ${minted.body?.error?.message}`);
+    assert(minted.body.ws_url?.startsWith("ws://127.0.0.1:"), `unexpected ws_url ${minted.body.ws_url}`);
+    const from = broker.mark();
+    broker.send({ type: "connect", ws_url: minted.body.ws_url, relay_key: minted.body.api_key.key, device_id: deviceId });
+    await broker.next("the relay to attach", (m) => m.type === "state" && m.relay === "attached", { from });
+    return minted.body;
+  }
+
+  /**
+   * One action that needs a new consent: the agent calls it, the person is asked, and answers.
+   * Returns what the prompt showed.
+   */
+  async function ask(call, { answer = "allow" } = {}) {
+    const from = broker.mark();
+    const turn = await chat([call, { text: "Please approve on your computer." }]);
+    const reply = turn.answers.at(-1);
+    assert(reply?.body?.code === "approval_required", `expected approval_required, got ${reply ? describe(reply) : "nothing"}`);
+    const prompt = await broker.next("a consent prompt", (m) => m.type === "consent_request", { from });
+    broker.send({
+      type: "consent",
+      request_id: prompt.request_id,
+      answer,
+      ...(answer === "allow" ? { lifetime_s: 900 } : {}),
+    });
+    if (answer === "allow") {
+      await broker.next(
+        "the grant to be live",
+        (m) => m.type === "state" && prompt.actions.every((a) => m.active_grant?.actions.includes(a)),
+        { from },
+      );
+    } else {
+      await sleep(1_000);
+    }
+    return prompt;
+  }
+
+  /** A capture, then whatever `then` builds from it, in one turn. */
+  function withCapture(then) {
+    return [computer("screen.capture", { target: "screen" }), (seen) => then(toolAnswer(seen.last))];
+  }
+
+  await check("broker starts on X11 with the OS secret service", async () => {
+    broker = startBroker({
+      binary: brokerBinary,
+      env: { ...desktop.env, XDG_SESSION_TYPE: "x11" },
+      log: `${out}/broker.log`,
+      transcript: `${out}/broker-ipc.jsonl`,
+    });
+    broker.send({
+      type: "hello",
+      build: `app.dewee.desktop.e2e-${run}`,
+      platform: "linux",
+      data_dir: join(work, "broker"),
+      server_switch_on: true,
+      device_opt_in: true,
+    });
+    const ready = await broker.next("ready", (m) => m.type === "ready" || m.type === "error");
+    assert(ready.type === "ready", `the broker answered ${JSON.stringify(ready)}`);
+    for (const action of ["screen.capture", "pointer.click", "keyboard.type"]) {
+      assert(ready.actions.includes(action), `the broker does not offer ${action}`);
+    }
+    broker.send({ type: "public_key" });
+    publicKey = (await broker.next("the install key", (m) => m.type === "public_key" || m.type === "error")).key;
+    assert(publicKey?.startsWith("ed25519:"), "no install public key");
+    return `broker ${ready.broker_version}, ${ready.actions.length} actions`;
+  });
+
+  await check("a workspace, two people and an agent are provisioned", async () => {
+    const created = await gateway.provision("workspaces", {
+      ...workspace,
+      workspace_name: "E2E Computer Use",
+      workspace_slug: `e2e-cu-${run}`,
+      owner_user_id: owner,
+      owner_display_name: "Owner",
+    });
+    assert(created.status < 300, `workspace answered ${created.status}: ${created.text.slice(0, 300)}`);
+    const joined = await gateway.provision(
+      "workspace-memberships",
+      // A second owner reaches every agent of the workspace, but never another person's computer.
+      { ...workspace, user_id: other, display_name: "Second person", role: "owner", membership_revision: 1 },
+      { method: "PUT" },
+    );
+    assert(joined.status < 300, `membership answered ${joined.status}: ${joined.text.slice(0, 300)}`);
+    // The name the control plane gives a workspace's first provider.
+    const provider = await gateway.provision("workspace-provider", {
+      ...workspace,
+      actor_user_id: owner,
+      provider_name: "default",
+      display_name: "Default",
+      provider_type: "openai_compat",
+      api_base: model.url,
+      api_key: "e2e-not-a-secret",
+      model: "gpt-4o",
+    });
+    assert(provider.status === 201, `provider answered ${provider.status}: ${provider.text.slice(0, 300)}`);
+    const agent = await gateway.provision("workspace-agents/create", {
+      ...workspace,
+      actor_user_id: owner,
+      name: "Desk helper",
+      provider: "default",
+      model: "gpt-4o",
+    });
+    assert(agent.status === 201, `agent answered ${agent.status}: ${agent.text.slice(0, 300)}`);
+    agentKey = agent.body.agent.agent_key ?? agent.body.agent.key;
+    assert(agentKey, `no agent key in ${agent.text.slice(0, 300)}`);
+  });
+
+  const provisioned = "a workspace, two people and an agent are provisioned";
+  const started = "broker starts on X11 with the OS secret service";
+
+  await check(
+    "no computer tool without an attached device",
+    async () => {
+      const turn = await chat([{ text: "hello" }]);
+      assert(!turn.tools.includes("computer"), "the tool is offered with no device");
+    },
+    { needs: [provisioned] },
+  );
+
+  await check(
+    "enrol, ticket and attach",
+    async () => {
+      const enroll = () =>
+        gateway.provision("computer-use/devices", {
+          ...workspace,
+          actor_user_id: owner,
+          public_key: publicKey,
+          platform: "linux",
+          broker_version: "0.0.0",
+          name: "E2E computer",
+        });
+      const first = await enroll();
+      assert(first.status === 201, `enrol answered ${first.status}: ${first.text.slice(0, 300)}`);
+      deviceId = first.body.device.id;
+      const again = await enroll();
+      assert(again.status === 200 && again.body.device.id === deviceId, "enrolling the same key again made another installation");
+      await connectBroker();
+      return `installation ${deviceId}`;
+    },
+    { needs: [started, provisioned] },
+  );
+  const attached = "enrol, ticket and attach";
+
+  await check(
+    "the computer tool is offered to the device's owner only",
+    async () => {
+      const mine = await chat([{ text: "hello" }]);
+      assert(mine.tools.includes("computer"), `not offered; tools: ${mine.tools.join(", ")}`);
+      // Another person chats with the same agent: the attached device is not theirs.
+      const seen = model.script("other", [{ text: "hello" }]);
+      const theirs = await gateway.provision("workspace-chat", {
+        ...workspace,
+        actor_user_id: other,
+        agent_key: agentKey,
+        message: "[e2e:other] use their computer",
+        session_key: "",
+        client: "dewee_desktop",
+      });
+      assert(theirs.status === 200, `their chat answered ${theirs.status}: ${theirs.text.slice(0, 300)}`);
+      assert(seen.length > 0 && seen[0].tools.length > 0, "the Gateway offered their model no tools");
+      assert(!seen[0].tools.includes("computer"), "another person is offered the owner's computer");
+      return `${mine.tools.length} tools offered to the device's owner, ${seen[0].tools.length} to a second owner, without computer`;
+    },
+    { needs: [attached] },
+  );
+
+  await check(
+    "a denied consent grants nothing",
+    async () => {
+      const prompt = await ask(computer("screen.capture", { target: "screen" }, { reason: "to see the screen" }), { answer: "deny" });
+      assert(prompt.reason === "to see the screen", "the prompt does not show the agent's reason");
+      assert(prompt.agent_name === "Desk helper", `the prompt names ${prompt.agent_name}`);
+      assert(!broker.state.active_grant, "a grant is live after deny");
+      const turn = await chat([computer("screen.capture", { target: "screen" }), { text: "ok" }]);
+      const reply = turn.answers.at(-1);
+      assert(reply.body?.code === "approval_required", `after deny: ${describe(reply)}`);
+      // Nothing tells the Gateway about a refusal, so it still waits for the answer.
+      if (/waiting for the person/.test(reply.body.message)) {
+        gap(
+          "a refused consent is not told to the agent",
+          `after Don't allow the agent is answered "${reply.body.message}" and no new prompt can open in that conversation until the request expires (2 minutes)`,
+        );
+      }
+    },
+    { needs: [attached] },
+  );
+
+  await check(
+    "consent to look is granted over IPC",
+    async () => {
+      // A new conversation: the refused one still has its request pending.
+      sessionKey = "";
+      const prompt = await ask(computer("screen.capture", { target: "screen" }));
+      assert(prompt.resource === `desktop:${deviceId}`, `resource ${prompt.resource}`);
+      assert(prompt.mode.access === "observe", `access ${prompt.mode.access}`);
+      return `actions asked: ${prompt.actions.join(", ")}`;
+    },
+    { needs: [attached] },
+  );
+  const looked = "consent to look is granted over IPC";
+
+  let capture;
+  await check(
+    "screenshot: the Gateway stores a real capture of the screen",
+    async () => {
+      const turn = await chat([computer("screen.capture", { target: "screen" }), { text: "I see it." }]);
+      const reply = turn.answers.at(-1);
+      assert(reply.body?.status === "succeeded" && reply.path, `capture: ${describe(reply)}`);
+      const png = await gateway.readFile(reply.path);
+      assert(png.subarray(1, 4).toString() === "PNG", "the capture is not a PNG");
+      writeFileSync(`${out}/capture.png`, png);
+      const size = { width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
+      assert(size.width === SCREEN.width && size.height === SCREEN.height, `capture is ${size.width}x${size.height}`);
+      // A frame that was never drawn has one colour; this screen has a terminal on it.
+      assert(colours(png) > 1, "the capture is one flat colour");
+      capture = { ...size, png, images: turn.images };
+      return `${png.length} bytes, ${size.width}x${size.height}`;
+    },
+    { needs: [looked] },
+  );
+  const captured = "screenshot: the Gateway stores a real capture of the screen";
+
+  await check(
+    "screenshot: a vision model receives the pixels",
+    async () => {
+      const dataUrl = (png) => `data:image/png;base64,${png.toString("base64")}`;
+      if (capture.images.includes(dataUrl(capture.png))) return "the stored capture, byte for byte, is in the model's request";
+      // The other way to see it is the read_image tool the capture result points at.
+      const read = await chat([
+        computer("screen.capture", { target: "screen" }),
+        (seen) => ({ tool: "read_image", args: { path: toolAnswer(seen.last).path } }),
+        { text: "ok" },
+      ]);
+      const own = read.answers[0]?.path;
+      if (own && read.images.includes(dataUrl(await gateway.readFile(own)))) {
+        return "read_image on the capture's path put the stored capture, byte for byte, in the model's request";
+      }
+      assert(!capture.images.length, "the model got an image with the capture, but not the stored one");
+      throw new Error(
+        `the model got only a file path (MEDIA:…), no image, and read_image on that path answered "${read.seen.at(-1).last.replace(/\s+/g, " ").slice(0, 200)}"`,
+      );
+    },
+    { needs: [captured] },
+  );
+
+  const MOUSE_REPORT = "\x1b[M";
+  // Where to click, in capture pixels, which are screen pixels on a 1280x800 display.
+  const centre = async () => {
+    const g = await desktop.geometry();
+    return { x: g.x + Math.round(g.width / 2), y: g.y + Math.round(g.height / 2) };
+  };
+
+  await check(
+    "click: a real click lands in the target window",
+    async () => {
+      const at = await centre();
+      const click = (seen) => computer("pointer.click", { capture_id: seen.body.output.capture_id, ...at, button: "left", count: 1 });
+      const from = broker.mark();
+      const turn = await chat([...withCapture(click), { text: "Please approve." }]);
+      assert(turn.answers.at(-1).body?.code === "approval_required", `first click: ${describe(turn.answers.at(-1))}`);
+      const prompt = await broker.next("a consent prompt", (m) => m.type === "consent_request", { from });
+      broker.send({ type: "consent", request_id: prompt.request_id, answer: "allow", lifetime_s: 900 });
+      await broker.next("the control grant", (m) => m.type === "state" && m.active_grant?.actions.includes("pointer.click"), { from });
+      await desktop.blur();
+      // The broker takes input only once the person has been quiet for a second.
+      await sleep(1_500);
+      const done = await chat([...withCapture(click), { text: "Clicked." }]);
+      const reply = done.answers.at(-1);
+      assert(reply.body?.status === "succeeded", `click: ${describe(reply)}`);
+      assert(reply.body.capture && reply.path, "no capture followed the click");
+      await waitFor("the target to get the keyboard", () => desktop.focused(), { timeoutMs: 5_000 });
+      // The terminal reports a button press as input; Enter hands it over to the file.
+      await desktop.x("key", "Return");
+      await waitFor("the terminal to report the button press", () => desktop.typed().includes(MOUSE_REPORT), { timeoutMs: 5_000 }).catch(
+        () => {
+          throw new Error("no button press reached the target window");
+        },
+      );
+      const pointer = await desktop.pointer();
+      assert(
+        Math.abs(pointer.x - at.x) <= 2 && Math.abs(pointer.y - at.y) <= 2,
+        `pointer at ${pointer.x},${pointer.y}, not ${at.x},${at.y}`,
+      );
+    },
+    { needs: [captured] },
+  );
+  const clicked = "click: a real click lands in the target window";
+
+  const line = "xin chào Dewee, tiếng Việt có dấu 123";
+  await check(
+    "type: the text arrives in the target window",
+    async () => {
+      const type = computer("keyboard.type", { text: `${line}\n` });
+      await ask(type);
+      await sleep(1_500);
+      const turn = await chat([type, { text: "Typed." }]);
+      const reply = turn.answers.at(-1);
+      assert(reply.body?.status === "succeeded", `type: ${describe(reply)}`);
+      await waitFor("the typed line", () => desktop.typed().includes(`${line}\n`), { timeoutMs: 10_000 }).catch(() => {
+        throw new Error(`the window received ${JSON.stringify(desktop.typed())}`);
+      });
+      return JSON.stringify(line);
+    },
+    { needs: [clicked] },
+  );
+  const typed = "type: the text arrives in the target window";
+
+  if (!failed.has(typed)) {
+    const asked = broker.messages.filter((m) => m.type === "consent_request").map((m) => m.actions);
+    if (!asked.some((actions) => actions.includes("pointer.click") && actions.includes("keyboard.type"))) {
+      gap(
+        "one consent prompt per action type",
+        "looking, clicking and typing in one conversation each opened a consent prompt on the device",
+      );
+    }
+  }
+
+  /** Stops with `press`, checks nothing runs after it, then resumes under a new consent. */
+  async function stopAndRecover(press) {
+    const before = desktop.typed();
+    const from = broker.mark();
+    await press();
+    await broker.next("the broker to stop", (m) => m.type === "state" && m.stopped, { from, timeoutMs: 5_000 });
+    assert(!broker.state.active_grant, "a grant is still shown after stop");
+    const refused = await chat([computer("keyboard.type", { text: "after stop\n" }), { text: "ok" }]);
+    const reply = refused.answers.at(-1);
+    assert(reply.body?.status !== "succeeded", `typing ran after stop: ${describe(reply)}`);
+    await sleep(1_000);
+    assert(desktop.typed() === before, "text reached the window after stop");
+    // Deny whatever the refused call asked for, then resume.
+    for (const m of broker.messages.slice(from).filter((m) => m.type === "consent_request")) {
+      broker.send({ type: "consent", request_id: m.request_id, answer: "deny" });
+    }
+    const resumed = broker.mark();
+    broker.send({ type: "resume" });
+    await broker.next("the broker to resume", (m) => m.type === "state" && !m.stopped, { from: resumed });
+    // A request the refused call raised stays pending at the Gateway; go on in a new conversation.
+    sessionKey = "";
+    return reply.body?.code;
+  }
+
+  /** After a resume the old grant is dead and a new consent works again. */
+  async function typeAgain(text) {
+    const type = computer("keyboard.type", { text: `${text}\n` });
+    await ask(type);
+    await sleep(1_500);
+    const turn = await chat([type, { text: "Typed." }]);
+    assert(turn.answers.at(-1).body?.status === "succeeded", `typing after resume: ${describe(turn.answers.at(-1))}`);
+    await waitFor("the line typed after resume", () => desktop.typed().includes(`${text}\n`), { timeoutMs: 10_000 });
+  }
+
+  await check(
+    "stop from the app ends control, and resume needs a new consent",
+    async () => {
+      const code = await stopAndRecover(() => broker.send({ type: "stop", scope: "all" }));
+      await typeAgain("sau khi tiep tuc");
+      return `refused with ${code}`;
+    },
+    { needs: [typed] },
+  );
+
+  await check(
+    "the global stop hotkey ends control",
+    async () => {
+      const code = await stopAndRecover(() => desktop.x("key", "ctrl+alt+super+period"));
+      await typeAgain("sau phim dung");
+      return `Ctrl+Alt+Super+Period; refused with ${code}`;
+    },
+    { needs: [typed] },
+  );
+
+  await check(
+    "stop during typing cuts the action and reports an unknown outcome",
+    async () => {
+      // Short lines: each Enter hands a line to the file, so typing can be watched. (The
+      // terminal would also cut one line longer than 4095 bytes.)
+      const long = `${"dung lai ".repeat(8)}\n`.repeat(130);
+      const before = desktop.typed().length;
+      const turn = chat([computer("keyboard.type", { text: long }), { text: "ok" }]);
+      await waitFor("typing to begin", () => desktop.typed().length > before, { timeoutMs: 30_000, intervalMs: 20 });
+      const from = broker.mark();
+      const at = Date.now();
+      await desktop.x("key", "ctrl+alt+super+period");
+      await broker.next("the broker to stop", (m) => m.type === "state" && m.stopped, { from, timeoutMs: 10_000 });
+      const took = Date.now() - at;
+      const reply = (await turn).answers.at(-1);
+      assert(reply.body?.status === "unknown", `expected an unknown outcome: ${describe(reply)}`);
+      await desktop.x("key", "Return");
+      await sleep(1_000);
+      const arrived = desktop.typed().length - before;
+      assert(arrived < long.length, `all ${long.length} characters arrived`);
+      await sleep(1_000);
+      assert(desktop.typed().length - before === arrived, "text kept arriving after stop");
+      broker.send({ type: "resume" });
+      await broker.next("the broker to resume", (m) => m.type === "state" && !m.stopped, { from });
+      return `${reply.body.status} ${reply.body.code ?? ""}; state reported ${took} ms after the key; ${arrived}/${long.length} characters arrived`;
+    },
+    { needs: [typed] },
+  );
+
+  await check(
+    "server switch off detaches the device and hides the tool",
+    async () => {
+      // A live grant when the switch goes off; an earlier stop will have ended it.
+      if (!broker.state.active_grant) await ask(computer("screen.capture", { target: "screen" }));
+      const from = broker.mark();
+      await gateway.cli(["feature-flags", "set", "computer_use", "--off"]);
+      await broker.next("the relay to drop", (m) => m.type === "need_ticket" || (m.type === "state" && m.relay !== "attached"), {
+        from,
+        timeoutMs: 45_000,
+      });
+      const minted = await mintRelayKey();
+      assert(
+        minted.status === 404 && minted.body?.error?.details?.reason === "computer_use_disabled",
+        `relay key while off answered ${minted.status}: ${minted.body?.error?.message}`,
+      );
+      const turn = await chat([computer("screen.capture", { target: "screen" }), { text: "off" }]);
+      assert(!turn.tools.includes("computer"), "the tool is still offered");
+      assert(!turn.answers.at(-1)?.path, "a capture ran while the switch is off");
+    },
+    { needs: [looked] },
+  );
+
+  await check(
+    "server switch on again: the device returns and needs a new consent",
+    async () => {
+      await gateway.cli(["feature-flags", "set", "computer_use", "--clear"]);
+      await connectBroker();
+      const turn = await chat([computer("screen.capture", { target: "screen" }), { text: "ok" }]);
+      const reply = turn.answers.at(-1);
+      assert(reply.body?.code === "approval_required", `the old grant survived the switch: ${describe(reply)}`);
+    },
+    { needs: ["server switch off detaches the device and hides the tool"] },
+  );
+
+  await check(
+    "sign-out revokes the relay key and ends device control",
+    async () => {
+      const minted = await connectBroker();
+      const from = broker.mark();
+      const revoked = await gateway.provision("computer-use/relay-key/revoke", {
+        ...workspace,
+        actor_user_id: owner,
+        device_id: deviceId,
+        api_key_id: minted.api_key.id,
+      });
+      assert(revoked.status === 200 && revoked.body.revoked, `revoke answered ${revoked.status}: ${revoked.text.slice(0, 200)}`);
+      await broker.next("the broker to ask for a ticket", (m) => m.type === "need_ticket", { from });
+      const turn = await chat([{ text: "gone" }]);
+      assert(!turn.tools.includes("computer"), "the tool is still offered after sign-out");
+    },
+    { needs: [attached] },
+  );
+
+  await check(
+    "removing the installation ends it for good",
+    async () => {
+      await connectBroker();
+      const from = broker.mark();
+      const removed = await gateway.provision("computer-use/devices/revoke", {
+        ...workspace,
+        actor_user_id: owner,
+        device_id: deviceId,
+      });
+      assert(removed.status === 200, `removal answered ${removed.status}: ${removed.text.slice(0, 200)}`);
+      await broker.next("the relay to drop", (m) => m.type === "need_ticket" || (m.type === "state" && m.relay !== "attached"), { from });
+      const minted = await mintRelayKey();
+      assert(minted.status === 404, `a key was minted for a removed installation: ${minted.status}`);
+    },
+    { needs: [attached] },
+  );
+} catch (error) {
+  results.push({ name: "harness", status: "failed", detail: error.stack });
+  console.error(error);
+} finally {
+  await broker?.close();
+  await gateway?.close();
+  await stopAll();
+  await model.close();
+  rmSync(work, { recursive: true, force: true });
+  const summary = () => writeFileSync(`${out}/summary.json`, `${JSON.stringify(results, null, 2)}\n`);
+  summary();
+  // Last, also after a failed run: nothing writes any more, and the evidence is kept either way.
+  await check("no relay key or Gateway secret in any log or transcript", async () => {
+    const found = removeSecrets(out, secrets);
+    assert(!found.length, `a secret appeared in ${found.join(", ")}; removed`);
+  });
+  summary();
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, "evidence_checked=true\n");
+}
+
+const count = (status) => results.filter((r) => r.status === status).length;
+console.log(`\n${count("passed")} passed, ${count("failed")} failed, ${count("skipped")} skipped; evidence in ${out}`);
+process.exit(count("failed") || count("skipped") ? 1 : 0);
