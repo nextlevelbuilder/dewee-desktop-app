@@ -2358,9 +2358,17 @@ impl TlsGateway {
         }
     }
 
-    /// Drops the connections already waiting, made before the broker was last told something.
-    fn drain(&self) {
-        while self.gateway.listener.accept().is_ok() {}
+    /// The first connection whose handshake the broker completes, after a change of pins.
+    /// The relay the change replaces may still have connections waiting or on the way,
+    /// which its own pins end at the certificate; those are passed over.
+    fn accept_trusted(&self) -> TlsPeer {
+        let until = Instant::now() + WAIT;
+        loop {
+            if let Some(peer) = self.accept() {
+                return peer;
+            }
+            assert!(Instant::now() < until, "the pinned CA was never accepted");
+        }
     }
 }
 
@@ -2396,8 +2404,7 @@ fn a_pinned_server_is_attached_only_through_its_pinned_ca() {
     assert_eq!(told["relay"], "offline");
 
     connect_pinned(&broker, &gateway.url(), &[pin(&other), pin(&gateway.ca)]);
-    gateway.drain();
-    let mut peer = gateway.accept().expect("the pinned CA is accepted");
+    let mut peer = gateway.accept_trusted();
     peer.attach(&key, GENERATION, "running", json!([]));
     let told = broker.expect_pumping(|| peer.pump(PUMP), is_state("attached"));
     assert!(told.get("relay_refusal").is_none(), "{told}");
@@ -2429,8 +2436,7 @@ fn a_new_pin_ends_a_socket_opened_without_it() {
 
     // The pin of its own CA lets it back, with the same relay key.
     broker.host(json!({"type": "pins", "pins": [pin(&gateway.ca)]}));
-    gateway.drain();
-    let mut peer = gateway.accept().expect("the pinned CA is accepted");
+    let mut peer = gateway.accept_trusted();
     peer.attach(&key, GENERATION, "running", json!([]));
     broker.expect_pumping(|| peer.pump(PUMP), is_state("attached"));
     broker.finish();

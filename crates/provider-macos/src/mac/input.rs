@@ -107,14 +107,18 @@ fn events(source: &CGEventSource, event: &InputEvent) -> Option<Vec<CFRetained<C
         }
         // CoreGraphics scrolls up and left for positive values; the contract scrolls down
         // and right.
-        InputEvent::Scroll { dx, dy } => vec![CGEvent::new_scroll_wheel_event2(
-            Some(source),
-            CGScrollEventUnit::Line,
-            2,
-            dy.checked_neg()?,
-            dx.checked_neg()?,
-            0,
-        )?],
+        InputEvent::Scroll { at, dx, dy } => {
+            let e = CGEvent::new_scroll_wheel_event2(
+                Some(source),
+                CGScrollEventUnit::Line,
+                2,
+                dy.checked_neg()?,
+                dx.checked_neg()?,
+                0,
+            )?;
+            CGEvent::set_location(Some(&e), point(*at));
+            vec![e]
+        }
         InputEvent::KeyDown { code, flags } => vec![key(source, *code, true, *flags)?],
         InputEvent::KeyUp { code, flags } => vec![key(source, *code, false, *flags)?],
         InputEvent::Unicode { text } => {
