@@ -4,6 +4,7 @@ import { createBrowserRouter, createHashRouter, Link, Navigate, Outlet, type Rou
 import { configureDraftStore } from "./features/conversation/draft-persistence";
 import { DraftsRestored } from "./features/conversation/drafts-restored";
 import { WindowCloseGuard } from "./features/conversation/window-close-guard";
+import { DeepLinkFollower } from "./features/deeplinks/follow";
 import { SessionObserver, SessionScoped } from "./features/start/session-observer";
 import { ROUTES, type ScreenRoute } from "./routes";
 import { type Runtime, RuntimeProvider, useAvailability, useConnectionState, useGateReason, useRuntime, useT } from "./runtime";
@@ -81,6 +82,8 @@ function SessionRoot() {
   return (
     <SessionObserver>
       <Outlet />
+      {/* Inside the router and outside the session scope: a link may switch workspace. */}
+      <DeepLinkFollower />
     </SessionObserver>
   );
 }

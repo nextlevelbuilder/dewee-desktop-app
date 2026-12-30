@@ -19,6 +19,7 @@ import type { StoreApi, UseBoundStore } from "zustand";
 import type { AppViewWindowHost } from "./features/apps/panel/view-window";
 import type { ComputerUseHost } from "./features/computer-use/host";
 import type { DraftStore } from "./features/conversation/draft-persistence";
+import type { DeepLinkHost } from "./features/deeplinks/follow";
 import type { ManagedServer } from "./features/start/managed-server";
 import type { ServerTrustHost } from "./features/start/server-trust";
 import type { UpdaterHost } from "./features/updates/host";
@@ -63,6 +64,11 @@ export interface Runtime {
    * short sentence in the app's language the OS may show; null means nothing unsent.
    */
   reportUnsent?(reason: string | null): void;
+  /**
+   * Desktop only: conversations that `dewee://` links name, validated by the host. Following one
+   * only shows that conversation.
+   */
+  deepLinks?: DeepLinkHost;
   /**
    * Where verified composer drafts are kept, encrypted, so they survive a restart. Unset (demo
    * and signed-out builds): drafts stay in memory only.
