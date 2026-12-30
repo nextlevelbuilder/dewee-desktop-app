@@ -32,6 +32,7 @@ const held = new Set<string>();
 let isSaved: (key: string) => boolean = () => false;
 const listeners = new Set<() => void>();
 const discardListeners = new Set<(keys: readonly string[]) => void>();
+const restoreListeners = new Set<(key: string) => void>();
 
 function changed() {
   for (const l of listeners) l();
@@ -140,11 +141,20 @@ export function keptDrafts(): Iterable<[string, string]> {
   return kept.entries();
 }
 
+/** Runs `listener` when a saved draft is put back, so a composer already open and untouched can show it. */
+export function onDraftRestored(listener: (key: string) => void): () => void {
+  restoreListeners.add(listener);
+  return () => {
+    restoreListeners.delete(listener);
+  };
+}
+
 /** Puts a saved draft back, unless something was written under `key` since the app started. */
 export function restoreDraft(key: string, text: string, note: string): boolean {
   if (written.has(key)) return false;
   if (note) notes.set(key, note);
   put(kept, key, text);
+  for (const l of restoreListeners) l(key);
   return true;
 }
 
