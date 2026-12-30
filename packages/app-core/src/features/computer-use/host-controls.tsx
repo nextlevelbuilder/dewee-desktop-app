@@ -41,6 +41,11 @@ function unavailableLine(view: ComputerUseView, t: T): string {
   return t(`unavailable.${reason}`);
 }
 
+function pausedLine(view: ComputerUseView, t: T): string {
+  if (view.pausedBy === "person") return t("barPausedPerson");
+  return t(view.pausedBy === "takeover" ? "barPausedTakeover" : "barPaused");
+}
+
 function statusLine(view: ComputerUseView, t: T): string {
   if (view.status === "unavailable") return unavailableLine(view, t);
   if (!view.optIn) return t("statusOff");
@@ -49,6 +54,7 @@ function statusLine(view: ComputerUseView, t: T): string {
   if (view.serverSwitch === "unknown") return t("serverUnknown");
   if (view.status === "starting") return t("statusStarting");
   if (view.status === "running") {
+    if (view.certificateRefused) return t("certificateRefused");
     if (view.notConnected) return t(`notConnected.${view.notConnected}`);
     return t("statusRunning");
   }
@@ -145,7 +151,8 @@ const STATE_TONE = { running: "ok", paused: "warn", stopped: "neutral" } as cons
 /**
  * The stop bar: shown on every screen while the person has opted in and the broker runs,
  * with Stop and its shortcut. Stop is a local call to the host, which tells the broker's stop
- * lane; it never waits on the network. Resume shows once stopped or paused.
+ * lane; it never waits on the network. Pause holds the agent and keeps its access; Resume
+ * takes its place once stopped or paused.
  *
  * A stopped device keeps its stop across launches, so stopped shows as one compact line with
  * Resume (nothing can run, so it needs no full bar); the person can open the details. Running
@@ -182,16 +189,18 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
   const detail = view.stopped
     ? t("barStopped")
     : view.paused
-      ? t("barPaused")
-      : view.notConnected
-        ? t(`notConnected.${view.notConnected}`)
-        : grant
-          ? grantLine(grant, locale, t)
-          : view.relay === "connecting"
-            ? t("relayConnecting")
-            : view.relay === "offline"
-              ? t("relayOffline")
-              : t("barReady");
+      ? pausedLine(view, t)
+      : view.certificateRefused
+        ? t("certificateRefused")
+        : view.notConnected
+          ? t(`notConnected.${view.notConnected}`)
+          : grant
+            ? grantLine(grant, locale, t)
+            : view.relay === "connecting"
+              ? t("relayConnecting")
+              : view.relay === "offline"
+                ? t("relayOffline")
+                : t("barReady");
   return (
     <section ref={bar} className={`cu-statusbar cu-host-bar${compact ? " cu-host-bar-compact" : ""}`} aria-label={t("barLabel")}>
       <span className="col" style={{ gap: 2, flex: "1 1 220px", minWidth: 0 }}>
@@ -213,11 +222,10 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
         </span>
       </span>
       <span className="row">
-        {(view.stopped || view.paused) && (
-          <Button small onClick={() => host.resume()}>
-            {t("resume")}
-          </Button>
-        )}
+        {/* One button whose label changes, so it keeps focus. */}
+        <Button small onClick={() => (view.stopped || view.paused ? host.resume() : host.pause())}>
+          {t(view.stopped || view.paused ? "resume" : "pause")}
+        </Button>
         {!view.stopped && (
           <button
             type="button"

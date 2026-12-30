@@ -90,6 +90,10 @@ export interface ComputerUseView {
   notConnected?: ComputerUseNotConnected;
   stopped: boolean;
   paused: boolean;
+  /** Who paused it: the person, or a takeover of the mouse or keyboard. Left out when unknown. */
+  pausedBy?: "person" | "takeover";
+  /** The server's certificate did not match its pins, so this computer is not connected. */
+  certificateRefused?: boolean;
   activeGrant?: ComputerUseGrant;
   lastActivity?: { action: string; atMs: number };
   grantFailed?: ComputerUseGrantFailed;
@@ -138,6 +142,8 @@ export interface ComputerUseHost {
   setOptIn(on: boolean): Promise<void>;
   /** Stops everything at once. A local call: it never waits on the network. */
   stop(): void;
+  /** Ends the agent's running action and starts no other until resume; access stays. */
+  pause(): void;
   resume(): void;
   /** Try again after Computer Use showed as unavailable. */
   retry(): void;
@@ -239,6 +245,8 @@ export function parseComputerUseView(raw: unknown): ComputerUseView | null {
     stopped: raw.stopped === true,
     paused: raw.paused === true,
   };
+  if (raw.pausedBy === "person" || raw.pausedBy === "takeover") view.pausedBy = raw.pausedBy;
+  if (raw.certificateRefused === true) view.certificateRefused = true;
   if (str(raw.unavailable)) view.unavailable = UNAVAILABLE.has(raw.unavailable) ? (raw.unavailable as ComputerUseUnavailable) : "failed";
   if (view.status === "unavailable" && !view.unavailable) view.unavailable = "failed";
   if (str(raw.relay) && RELAYS.has(raw.relay)) view.relay = raw.relay as ComputerUseView["relay"];

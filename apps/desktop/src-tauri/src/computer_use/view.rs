@@ -140,6 +140,15 @@ pub enum IndicatorNotice {
     NotShown,
 }
 
+/// Who paused Computer Use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PausedBy {
+    Person,
+    /// The person used the mouse or keyboard while the agent had it.
+    Takeover,
+}
+
 /// The person's choice to keep the computer awake while an agent works.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -179,6 +188,12 @@ pub struct ComputerUseView {
     pub not_connected: Option<NotConnected>,
     pub stopped: bool,
     pub paused: bool,
+    /// Who paused it, when the broker knows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused_by: Option<PausedBy>,
+    /// The server's certificate did not match its pins, so the device is not connected.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub certificate_refused: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_grant: Option<ActiveGrant>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -208,6 +223,8 @@ impl ComputerUseView {
             not_connected: None,
             stopped: false,
             paused: false,
+            paused_by: None,
+            certificate_refused: false,
             active_grant: None,
             last_activity: None,
             grant_failed: None,
@@ -224,6 +241,8 @@ impl ComputerUseView {
         self.not_connected = None;
         self.stopped = false;
         self.paused = false;
+        self.paused_by = None;
+        self.certificate_refused = false;
         self.active_grant = None;
         self.last_activity = None;
         self.grant_failed = None;

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use super::consent::{Dismiss, Done, FolderPicker, Locale, Picked, Prompt, Prompter};
 use super::enrolments::{self, Enrolments};
@@ -131,6 +131,9 @@ struct ServerState {
     switch_failures: u32,
     ticket_failure: Option<GatewayFailure>,
     ws_url: Option<&'static str>,
+    /// The pins of the socket's server, and what tells that they changed.
+    pins: Vec<String>,
+    pins_changed: watch::Sender<()>,
     enrol: Result<(), GatewayFailure>,
     enrolled_keys: Vec<String>,
     tickets: usize,
@@ -143,6 +146,14 @@ struct ServerState {
 struct FakeGateway(Arc<Mutex<ServerState>>);
 
 impl Gateway for FakeGateway {
+    fn server_pins(&self, _ws_url: &str) -> Vec<String> {
+        self.0.lock().unwrap().pins.clone()
+    }
+
+    fn pin_changes(&self) -> watch::Receiver<()> {
+        self.0.lock().unwrap().pins_changed.subscribe()
+    }
+
     fn session(&self) -> Option<String> {
         self.0.lock().unwrap().session.clone()
     }
@@ -512,6 +523,8 @@ fn harness(setup: Setup) -> Harness {
         enrol: Ok(()),
         enrolled_keys: Vec::new(),
         tickets: 0,
+        pins: Vec::new(),
+        pins_changed: watch::channel(()).0,
         unenroll_failure: None,
         unenrolled: Vec::new(),
     }));

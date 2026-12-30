@@ -373,6 +373,7 @@ pub fn run() {
             computer_use::computer_use_sync,
             computer_use::computer_use_set_opt_in,
             computer_use::computer_use_stop,
+            computer_use::computer_use_pause,
             computer_use::computer_use_resume,
             computer_use::computer_use_retry,
             computer_use::computer_use_dismiss_grant_failed,

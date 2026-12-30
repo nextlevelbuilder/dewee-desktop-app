@@ -6784,3 +6784,34 @@ async fn removing_a_device_in_the_app_tells_the_record_before_and_after() {
         ]
     );
 }
+
+#[tokio::test]
+async fn a_relay_socket_takes_the_pins_of_its_own_origin() {
+    let h = Harness::new(Browser::Ignore).await;
+    let manager = &h.manager;
+    let origin = Issuer::parse("https://gw.example").unwrap();
+    let pin = CertificatePin([5; 32]);
+    let mut changes = manager.pin_changes();
+    assert!(manager.relay_pins("wss://gw.example/ws").is_empty());
+
+    h.manager
+        .api()
+        .set_pins(&origin, std::slice::from_ref(&pin));
+    assert!(changes.has_changed().unwrap());
+    changes.mark_unchanged();
+    for url in ["wss://gw.example/ws", "wss://GW.example:443/ws?x=1"] {
+        assert_eq!(manager.relay_pins(url), [pin.to_string()], "{url}");
+    }
+    for url in [
+        "wss://other.example/ws",
+        "wss://gw.example:8443/ws",
+        "ws://gw.example/ws",
+        "not a url",
+    ] {
+        assert!(manager.relay_pins(url).is_empty(), "{url}");
+    }
+
+    h.manager.api().set_pins(&origin, &[]);
+    assert!(changes.has_changed().unwrap());
+    assert!(manager.relay_pins("wss://gw.example/ws").is_empty());
+}

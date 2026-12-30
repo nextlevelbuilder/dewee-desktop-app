@@ -4,7 +4,7 @@
 //! The broker (`dewee-device-broker`, a sidecar) holds the install key, the relay socket,
 //! the grants and the desktop provider. The host holds the sign-in and never hands the broker
 //! the person's access token: only a short-lived relay key, the Gateway socket and the device
-//! id. The WebView sees display state only. It can turn the opt-in on or off, stop, resume and
+//! id. The WebView sees display state only. It can turn the opt-in on or off, stop, pause, resume and
 //! ask to try again, and it cannot answer a consent prompt.
 //!
 //! When the app ends, the broker's stdin closes with it, and the broker ends on its own.
@@ -197,6 +197,12 @@ pub async fn computer_use_set_opt_in(
 #[tauri::command]
 pub fn computer_use_stop(state: State<'_, ComputerUse>) {
     state.0.send(Command::Stop);
+}
+
+/// The person's pause: the agent's running action ends and no other starts until resume.
+#[tauri::command]
+pub fn computer_use_pause(state: State<'_, ComputerUse>) {
+    state.0.send(Command::Pause);
 }
 
 #[tauri::command]

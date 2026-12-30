@@ -1,7 +1,7 @@
-//! Keeping the computer awake, and unenrolling this computer.
+//! Keeping the computer awake, unenrolling this computer, pause and certificate pins.
 
 use super::*;
-use crate::computer_use::view::KeepAwakeEnded;
+use crate::computer_use::view::{KeepAwakeEnded, PausedBy};
 
 const ACCOUNT: &str = "acct_lan";
 
@@ -337,4 +337,103 @@ async fn an_older_installation_of_the_open_workspace_is_removed_while_the_new_on
         h.removals(),
         [(ACCOUNT.to_string(), WORKSPACE.to_string(), old.to_string())]
     );
+}
+
+impl Harness {
+    fn repin(&self, pins: &[&str]) {
+        let mut server = self.server.lock().unwrap();
+        server.pins = pins.iter().map(ToString::to_string).collect();
+        server.pins_changed.send_replace(());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pause_reaches_the_broker_releases_the_hold_and_says_who_paused() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.awake().await;
+    h.handle.send(Command::Pause);
+    assert_eq!(broker.recv().await, json!({"type": "pause"}));
+    let mut paused = state(Some("g-1"), false);
+    paused["paused"] = json!(true);
+    paused["paused_by"] = json!("person");
+    broker.send(paused.clone()).await;
+    h.wait("paused by the person", |v| {
+        v.paused && v.paused_by == Some(PausedBy::Person)
+    })
+    .await;
+    h.until_held(0).await;
+    h.wait("the indicator says the person paused it", |_| {
+        h.indicator
+            .words()
+            .is_some_and(|w| w.note.starts_with("You paused it."))
+    })
+    .await;
+    h.handle.send(Command::Resume);
+    loop {
+        if broker.recv().await == json!({"type": "resume"}) {
+            break;
+        }
+    }
+    paused["paused_by"] = json!("takeover");
+    broker.send(paused.clone()).await;
+    h.wait("paused by taking over", |v| {
+        v.paused_by == Some(PausedBy::Takeover)
+    })
+    .await;
+    paused["paused_by"] = json!("something_new");
+    broker.send(paused).await;
+    h.wait("paused, by nobody known", |v| {
+        v.paused && v.paused_by.is_none()
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_socket_is_pinned_as_its_server_is_and_follows_a_change() {
+    let mut h = harness(Setup::default());
+    h.repin(&["sha256/AAAA"]);
+    let mut broker = h.switch_on().await;
+    broker.start().await;
+    broker
+        .send(json!({"type": "public_key", "key": "ed25519:KEY="}))
+        .await;
+    let connect = broker.recv().await;
+    assert_eq!(connect["type"], "connect");
+    assert_eq!(connect["pins"], json!(["sha256/AAAA"]));
+    // Another server's pins changing says nothing to this socket.
+    h.repin(&["sha256/AAAA"]);
+    assert!(broker.quiet().await);
+    h.repin(&["sha256/BBBB"]);
+    assert_eq!(
+        broker.recv().await,
+        json!({"type": "pins", "pins": ["sha256/BBBB"]})
+    );
+    h.repin(&[]);
+    assert_eq!(broker.recv().await, json!({"type": "pins", "pins": []}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_is_not_pinned_is_connected_without_pins() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.switch_on().await;
+    broker.start().await;
+    broker
+        .send(json!({"type": "public_key", "key": "ed25519:KEY="}))
+        .await;
+    let connect = broker.recv().await;
+    assert_eq!(connect["type"], "connect");
+    assert!(connect.get("pins").is_none(), "{connect}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_certificate_that_does_not_match_is_said_until_the_socket_is_back() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    let mut refused = state(None, false);
+    refused["relay"] = json!("offline");
+    refused["relay_refusal"] = json!("certificate_pin");
+    broker.send(refused).await;
+    h.wait("refused", |v| v.certificate_refused).await;
+    broker.send(state(None, false)).await;
+    h.wait("back", |v| !v.certificate_refused).await;
 }

@@ -79,6 +79,9 @@ export const computerUseMessages = defineMessages({
     barMoreAgents: "{count} permissions are active, held by {agents} agents.",
     barPaused: "Paused because you used the mouse or keyboard, or because Dewee couldn’t check for that. Resume to continue.",
     barStopped: "Stopped. Nothing runs until you resume.",
+    barPausedPerson: "You paused it. No agent can act until you resume.",
+    barPausedTakeover: "Paused because you used the mouse or keyboard. Resume to continue.",
+    certificateRefused: "Not connected: the server’s certificate does not match the one pinned for it.",
     "indicator.may-be-covered":
       "The small window that shows this access can be hidden behind other windows on this system, and Dewee can’t tell.",
     "indicator.not-shown":
@@ -198,6 +201,9 @@ export const computerUseMessages = defineMessages({
     barMoreAgents: "Đang có {count} quyền còn hiệu lực, thuộc về {agents} agent.",
     barPaused: "Đã tạm dừng vì bạn dùng chuột hoặc bàn phím, hoặc vì Dewee không kiểm tra được việc đó. Bấm Tiếp tục để chạy tiếp.",
     barStopped: "Đã dừng. Không thao tác nào chạy cho đến khi bạn tiếp tục.",
+    barPausedPerson: "Bạn đã tạm dừng. Không agent nào thao tác được cho đến khi bạn tiếp tục.",
+    barPausedTakeover: "Đã tạm dừng vì bạn dùng chuột hoặc bàn phím. Bấm Tiếp tục để chạy tiếp.",
+    certificateRefused: "Chưa kết nối: chứng chỉ của máy chủ không khớp với chứng chỉ đã ghim.",
     "indicator.may-be-covered":
       "Trên hệ thống này, cửa sổ nhỏ cho biết ai đang có quyền có thể bị cửa sổ khác che mà Dewee không biết được.",
     "indicator.not-shown":

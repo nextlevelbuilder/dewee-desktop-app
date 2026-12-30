@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::consent::{quoted_agent, Locale};
+use super::view::PausedBy;
 use super::wire::ActiveGrant;
 
 /// Whether the person can see the indicator, as far as the system tells.
@@ -118,8 +119,9 @@ pub trait Indicator: Send + Sync {
 /// Where the access the indicator is about stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Standing {
-    /// An agent can use this computer.
-    Live { paused: bool },
+    /// An agent can use this computer. While paused, `by` is who paused it, when the broker
+    /// knows.
+    Live { paused: bool, by: Option<PausedBy> },
     /// Stop was pressed and the broker has not said yet that it stopped.
     Stopping,
     /// The same, for longer than a stop takes.
@@ -240,16 +242,26 @@ pub fn words(
         ),
     };
     let note = match standing {
-        Standing::Live { paused } => {
+        Standing::Live { paused, by } => {
             let keys = match locale {
                 Locale::En => format!("Stop from any app: {stop_keys} (default)."),
                 Locale::Vi => format!("Dừng từ mọi ứng dụng: {stop_keys} (mặc định)."),
             };
             if paused {
-                let why = pick(
-                    "Paused because you used the mouse or keyboard, or because Dewee couldn’t check for that.",
-                    "Đã tạm dừng vì bạn dùng chuột hoặc bàn phím, hoặc vì Dewee không kiểm tra được việc đó.",
-                );
+                let why = match by {
+                    Some(PausedBy::Person) => pick(
+                        "You paused it. No agent can act until you resume.",
+                        "Bạn đã tạm dừng. Không agent nào thao tác được cho đến khi bạn tiếp tục.",
+                    ),
+                    Some(PausedBy::Takeover) => pick(
+                        "Paused because you used the mouse or keyboard.",
+                        "Đã tạm dừng vì bạn dùng chuột hoặc bàn phím.",
+                    ),
+                    None => pick(
+                        "Paused because you used the mouse or keyboard, or because Dewee couldn’t check for that.",
+                        "Đã tạm dừng vì bạn dùng chuột hoặc bàn phím, hoặc vì Dewee không kiểm tra được việc đó.",
+                    ),
+                };
                 format!("{why} {keys}")
             } else {
                 keys
@@ -359,7 +371,10 @@ mod tests {
     }
 
     fn live(grant: &ActiveGrant, locale: Locale) -> Words {
-        let standing = Standing::Live { paused: false };
+        let standing = Standing::Live {
+            paused: false,
+            by: None,
+        };
         words(standing, Some(grant), grant.expires_at_ms, locale, KEYS)
     }
 
@@ -537,17 +552,27 @@ mod tests {
     #[test]
     fn a_pause_is_not_the_end_of_access() {
         let g = grant(Some("Bot"), "control", "desktop:d", &["keyboard.type"]);
-        let paused = words(
-            Standing::Live { paused: true },
-            Some(&g),
-            0,
-            Locale::En,
-            KEYS,
-        );
+        let say = |by| {
+            words(
+                Standing::Live { paused: true, by },
+                Some(&g),
+                0,
+                Locale::En,
+                KEYS,
+            )
+        };
+        let paused = say(None);
         assert!(paused.line.contains("can use this computer until"));
         assert!(paused
             .note
             .starts_with("Paused because you used the mouse or keyboard, or because"));
         assert!(paused.note.contains(KEYS) && paused.can_stop);
+        // A pause the person pressed is not blamed on their mouse or keyboard.
+        assert!(say(Some(PausedBy::Person))
+            .note
+            .starts_with("You paused it."));
+        assert!(say(Some(PausedBy::Takeover))
+            .note
+            .starts_with("Paused because you used the mouse or keyboard. "));
     }
 }

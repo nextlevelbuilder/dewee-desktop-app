@@ -93,6 +93,7 @@ describe("the host's Computer Use", () => {
     const cu = await createComputerUseHost(host);
     await cu.setOptIn(true);
     cu.stop();
+    cu.pause();
     cu.resume();
     cu.retry();
     cu.dismissGrantFailed();
@@ -106,6 +107,7 @@ describe("the host's Computer Use", () => {
       "computer_use_view",
       "computer_use_set_opt_in",
       "computer_use_stop",
+      "computer_use_pause",
       "computer_use_resume",
       "computer_use_retry",
       "computer_use_dismiss_grant_failed",
