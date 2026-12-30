@@ -32,7 +32,7 @@ fn main() -> std::process::ExitCode {
 mod selftest {
     use dewee_desktop_control::{
         ActionOutput, AppId, Clock, ControlSession, Enablement, Frame, OsPoint, Request, RunError,
-        WindowId,
+        WindowId, WindowInfo,
     };
     use dewee_device_broker::{
         AuthorityContext, ConsentScope, ConsentWindow, GovernanceMode, Grant, GrantStore, Policy,
@@ -560,26 +560,25 @@ mod selftest {
             )
         }
 
-        /// A user name, Tab, then a password field in a real browser, whose accessibility
-        /// tree is built only once something asks for it.
-        fn browser_password(&mut self) -> Step {
-            let Some(edge) = ["ProgramFiles(x86)", "ProgramFiles"]
+        /// Opens `html` in Edge, a real browser, whose accessibility tree is built only once
+        /// something asks for it, focuses its window and runs `steps` on it.
+        fn in_browser(&mut self, html: &str, steps: fn(&mut Self, &Scope) -> Step) -> Step {
+            let edge = ["ProgramFiles(x86)", "ProgramFiles"]
                 .into_iter()
                 .filter_map(std::env::var_os)
                 .map(|root| PathBuf::from(root).join("Microsoft/Edge/Application/msedge.exe"))
                 .find(|path| path.is_file())
-            else {
-                return Err("Edge is not installed".into());
-            };
-            let folder =
-                std::env::temp_dir().join(format!("dewee-selftest-{}", std::process::id()));
+                .ok_or("Edge is not installed")?;
+            let folder = std::env::temp_dir().join(format!(
+                "dewee-selftest-{}-{}",
+                std::process::id(),
+                self.sent
+            ));
             let page = folder.join("sign-in.html");
-            if let Err(e) =
-                std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&page, SIGN_IN_PAGE))
-            {
-                return Err(format!("could not write the page: {e}"));
-            }
-            let started = std::process::Command::new(edge)
+            std::fs::create_dir_all(&folder)
+                .and_then(|()| std::fs::write(&page, html))
+                .map_err(|e| format!("could not write the page: {e}"))?;
+            let mut browser = std::process::Command::new(edge)
                 .arg(format!(
                     "--user-data-dir={}",
                     folder.join("profile").display()
@@ -593,9 +592,9 @@ mod selftest {
                     "--app=file:///{}",
                     page.display().to_string().replace('\\', "/")
                 ))
-                .spawn();
-            let mut browser = started.map_err(|e| format!("Edge did not start: {e}"))?;
-            let step = self.sign_in();
+                .spawn()
+                .map_err(|e| format!("Edge did not start: {e}"))?;
+            let step = self.on_page(steps);
             let _ = browser.kill();
             let _ = browser.wait();
             std::thread::sleep(Duration::from_millis(1_000));
@@ -604,21 +603,22 @@ mod selftest {
             step
         }
 
-        fn sign_in(&mut self) -> Step {
-            // The page's title says how many characters each field holds.
-            let page = |r: &Runner| {
-                r.session
-                    .provider()
-                    .backend()
-                    .windows()
-                    .into_iter()
-                    .find(|w| w.title.starts_with("sign-in "))
-            };
+        /// The page's window, whose title says how many characters each field holds.
+        fn page(&self) -> Option<WindowInfo> {
+            self.session
+                .provider()
+                .backend()
+                .windows()
+                .into_iter()
+                .find(|w| w.title.starts_with("sign-in "))
+        }
+
+        fn on_page(&mut self, steps: fn(&mut Self, &Scope) -> Step) -> Step {
             let started = Instant::now();
-            let mut window = page(self);
+            let mut window = self.page();
             while window.is_none() && started.elapsed() < Duration::from_secs(20) {
                 std::thread::sleep(Duration::from_millis(250));
-                window = page(self);
+                window = self.page();
             }
             let window = window.ok_or("the page's window did not appear within 20 seconds")?;
             // Let the page load and focus its first field.
@@ -634,15 +634,34 @@ mod selftest {
             )
             .map_err(describe)?;
             Self::settle();
-            let both = self
-                .send(&scope, "keyboard.type", json!({ "text": "name\tsecret" }))
-                .map(|_| ());
+            steps(self, &scope)
+        }
+
+        fn type_on(&mut self, scope: &Scope, text: &str) -> Result<(), RunError> {
+            self.send(scope, "keyboard.type", json!({ "text": text }))
+                .map(|_| ())
+        }
+
+        /// The password field has focus before anything was typed.
+        fn password_has_focus(&mut self, scope: &Scope) -> Step {
+            let result = self.type_on(scope, "secret");
             Self::settle();
-            let again = self
-                .send(&scope, "keyboard.type", json!({ "text": "secret" }))
-                .map(|_| ());
+            let title = self.page().ok_or("the page's window is gone")?.title;
+            check(
+                matches!(result, Err(RunError::Refused(FailureCode::SecureInput)))
+                    && title.starts_with("sign-in password:0"),
+                "typing was refused as secure_input and the field stayed empty",
+                format!("title {title:?}, result {:?}", result.map_err(describe)),
+            )
+        }
+
+        /// A user name, then Tab into the password field.
+        fn tab_into_password(&mut self, scope: &Scope) -> Step {
+            let both = self.type_on(scope, "name\tsecret");
             Self::settle();
-            let title = page(self).ok_or("the page's window is gone")?.title;
+            let again = self.type_on(scope, "secret");
+            Self::settle();
+            let title = self.page().ok_or("the page's window is gone")?.title;
             let stopped = matches!(both, Err(RunError::OutcomeUnknown));
             let refused = matches!(again, Err(RunError::Refused(FailureCode::SecureInput)));
             check(
@@ -704,6 +723,13 @@ mod selftest {
             )
         }
     }
+
+    /// A password field that takes focus as the page loads.
+    const PASSWORD_PAGE: &str = "<!doctype html><meta charset=\"utf-8\">\
+        <title>sign-in password:0</title>\
+        <input id=\"p\" type=\"password\" autofocus>\
+        <script>p.oninput = () => { document.title = `sign-in password:${p.value.length}`; };\
+        </script>";
 
     /// A sign-in form whose title says how many characters each field holds.
     const SIGN_IN_PAGE: &str = "<!doctype html><meta charset=\"utf-8\">\
@@ -922,6 +948,12 @@ mod selftest {
         record("windows.focus", r.focus());
         record("window capture", r.capture_window());
         record("screen capture", r.capture_screen());
+        // Before any typing, so this is the first time the process asks about focus.
+        record(
+            "browser password field on first look",
+            r.in_browser(PASSWORD_PAGE, Runner::password_has_focus),
+        );
+        record("windows.focus after the browser", r.focus());
         record("click and type Unicode", r.typing());
         record("key combination", r.key_combo());
         record("drag", r.drag());
@@ -931,7 +963,10 @@ mod selftest {
         record("takeover", r.takeover());
         record("takeover while typing", r.takeover_while_typing());
         record("apps.open and apps.focus", r.open_app());
-        record("browser password field", r.browser_password());
+        record(
+            "browser password field after Tab",
+            r.in_browser(SIGN_IN_PAGE, Runner::tab_into_password),
+        );
         // Opening other apps moved the focus; the stop test types afterwards.
         record("windows.focus again", r.focus());
         record("stop hotkey", r.stop_hotkey());
