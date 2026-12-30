@@ -469,6 +469,12 @@ impl Backend for Tap {
         }
         result
     }
+    fn ready_to_type(&mut self, c: char) -> Result<bool, ProviderError> {
+        self.inner.ready_to_type(c)
+    }
+    fn typing_unconfirmed(&mut self) -> bool {
+        self.inner.typing_unconfirmed()
+    }
     fn clipboard_text(&self) -> Result<Option<String>, ProviderError> {
         self.inner.clipboard_text()
     }
@@ -877,6 +883,13 @@ fn typing_steps(report: &mut Report, s: &mut Session, gtk: &mut Gtk, window: &Wi
         let result = type_into(s, gtk, window, text, 2_500);
         report.check(format!("keyboard.type into a busy app: {name}"), result);
     }
+    // More characters than the layout leaves spare key codes for, so codes are reused,
+    // which has to wait for the app.
+    let result = type_into(s, gtk, window, &mixed, 2_500);
+    report.check(
+        "keyboard.type into a busy app: more characters than spare keys",
+        result,
+    );
     let text = format!("{VIETNAMESE_NFD} {EMOJI}");
     let loaded = Load::start().and_then(|load| {
         let mut wrong = Vec::new();
@@ -895,6 +908,36 @@ fn typing_steps(report: &mut Report, s: &mut Session, gtk: &mut Gtk, window: &Wi
         }
     });
     report.check("keyboard.type into GTK under load: NFD and emoji", loaded);
+}
+
+/// Typing into a window that answers no `_NET_WM_PING`, so nothing says whether it read
+/// what was typed: more characters than the layout leaves spare key codes for must still
+/// arrive, and the outcome is reported unknown.
+fn silent_window_step(report: &mut Report, s: &mut Session, pad: &Pad, window: &WindowInfo) {
+    let text: String = ('\u{4e00}'..).take(40).collect();
+    let result = s.focus(window).and_then(|()| {
+        pad.take();
+        let outcome = s
+            .on(&target(window))
+            .run("keyboard.type", json!({ "text": text }));
+        let got: String = pad
+            .settled()
+            .iter()
+            .filter(|e| e.what == What::KeyPress)
+            .filter_map(|e| char::from_u32(e.keysym.checked_sub(0x0100_0000)?))
+            .collect();
+        same_text(&text, &got)?;
+        match outcome {
+            Err(RunError::OutcomeUnknown) => {
+                Ok("40 characters arrived, reported as an unknown outcome".to_owned())
+            }
+            other => Err(format!(
+                "all arrived, but the outcome was {:?}",
+                other.map(|_| "success").map_err(describe)
+            )),
+        }
+    });
+    report.check("keyboard.type into a window that answers no ping", result);
 }
 
 fn clipboard_steps(report: &mut Report, s: &mut Session, gtk: &mut Gtk, window: &WindowInfo) {
@@ -1539,6 +1582,7 @@ pub fn run() -> ExitCode {
                     pointer_steps(&mut report, &mut s, &pad, &pad_window);
                     key_steps(&mut report, &mut s, &pad, &pad_window);
                     typing_steps(&mut report, &mut s, &mut gtk, &gtk_window);
+                    silent_window_step(&mut report, &mut s, &pad, &pad_window);
                     clipboard_steps(&mut report, &mut s, &mut gtk, &gtk_window);
                 }
                 Err(e) => report.check("setup: both windows listed", Err(e)),

@@ -210,6 +210,18 @@ pub trait Backend {
     fn key_grabbed_elsewhere(&self, key: Keysym, held: &[Keysym]) -> bool;
     /// Sends one input event.
     fn post(&mut self, event: &InputEvent) -> Result<(), ProviderError>;
+    /// Asked before each [`InputEvent::Char`]. `Ok(false)` while typing `c` now would
+    /// change how the app reads what was typed before it, which it has not read yet: ask
+    /// again after a pause. An error when the app does not take what was typed.
+    fn ready_to_type(&mut self, _c: char) -> Result<bool, ProviderError> {
+        Ok(true)
+    }
+
+    /// True, once, when characters typed since it was last asked may not all reach the
+    /// app.
+    fn typing_unconfirmed(&mut self) -> bool {
+        false
+    }
     /// The clipboard's plain text, if it holds any.
     fn clipboard_text(&self) -> Result<Option<String>, ProviderError>;
     /// Replaces the clipboard with plain text.

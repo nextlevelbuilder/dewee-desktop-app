@@ -75,6 +75,8 @@ pub enum ConnectError {
     TimedOut,
     /// The person shared no screen, or allowed neither keyboard nor pointer.
     NothingShared,
+    /// The portal has no GlobalShortcuts, so no stop hotkey can be bound.
+    NoStopShortcut,
     /// The PipeWire library or service is older than the provider runs with.
     PipeWireTooOld(String),
 }
@@ -89,6 +91,10 @@ impl fmt::Display for ConnectError {
             Self::NothingShared => {
                 f.write_str("no screen was shared, or neither keyboard nor pointer was allowed")
             }
+            Self::NoStopShortcut => f.write_str(
+                "the desktop portal has no GlobalShortcuts, so there can be no stop shortcut \
+                 (GNOME has it from 48; use GNOME 48 or later, KDE Plasma or an Xorg session)",
+            ),
             Self::PipeWireTooOld(e) => f.write_str(e),
         }
     }
@@ -551,6 +557,9 @@ pub fn connect(
     #[cfg(feature = "wayland-capture")]
     crate::pipewire_version::require_loaded_library().map_err(ConnectError::PipeWireTooOld)?;
     let conn = session_bus(METHOD_TIMEOUT).map_err(bus)?;
+    // Before the portal shows anything: without a stop shortcut no input is ever sent, so
+    // nobody is asked to allow it.
+    require_global_shortcuts(&conn)?;
     start(&conn, restore, on_stop).inspect_err(|_| {
         // Ends any thread still waiting on an unanswered request.
         let _ = conn.clone().close();
@@ -711,6 +720,34 @@ fn start(
         _watcher: watcher,
     };
     Ok((WaylandSystem::new(portal, shared, granted), new_token))
+}
+
+/// `Ok` when the portal offers GlobalShortcuts, read from the interface's `version`.
+/// Nothing is shown to the person.
+fn require_global_shortcuts(conn: &Connection) -> Result<(), ConnectError> {
+    let answer = conn.call_method(
+        Some(DESKTOP),
+        DESKTOP_PATH,
+        Some("org.freedesktop.DBus.Properties"),
+        "Get",
+        &(GLOBAL_SHORTCUTS, "version"),
+    );
+    match answer {
+        Ok(_) => Ok(()),
+        // The portal answered and does not know the interface or its property.
+        Err(zbus::Error::MethodError(name, _, _))
+            if matches!(
+                name.as_str(),
+                "org.freedesktop.DBus.Error.UnknownInterface"
+                    | "org.freedesktop.DBus.Error.UnknownProperty"
+                    | "org.freedesktop.DBus.Error.UnknownMethod"
+                    | "org.freedesktop.DBus.Error.InvalidArgs"
+            ) =>
+        {
+            Err(ConnectError::NoStopShortcut)
+        }
+        Err(e) => Err(bus(e)),
+    }
 }
 
 /// Creates a GlobalShortcuts session; `Err` when the portal has no GlobalShortcuts.
@@ -1870,6 +1907,50 @@ mod tests {
         assert_eq!(state.text_to_serve(), None);
         state.set_taken(four, 41);
         assert_eq!(state.own_text().as_deref(), Some("four"));
+    }
+
+    /// Some portal interface other than GlobalShortcuts, as an older GNOME serves.
+    struct OtherInterface;
+
+    #[zbus::interface(name = "org.freedesktop.portal.RemoteDesktop")]
+    impl OtherInterface {
+        #[zbus(property, name = "version")]
+        fn version(&self) -> u32 {
+            2
+        }
+    }
+
+    struct Shortcutting;
+
+    #[zbus::interface(name = "org.freedesktop.portal.GlobalShortcuts")]
+    impl Shortcutting {
+        #[zbus(property, name = "version")]
+        fn version(&self) -> u32 {
+            1
+        }
+    }
+
+    /// `dbus-run-session -- cargo test -p dewee-provider-linux --lib -- --ignored`.
+    #[test]
+    #[ignore = "needs a private session bus: run under dbus-run-session"]
+    fn a_portal_without_global_shortcuts_is_refused_before_anything_is_asked() {
+        let portal = Connection::session().unwrap();
+        portal
+            .object_server()
+            .at(DESKTOP_PATH, OtherInterface)
+            .unwrap();
+        portal.request_name(DESKTOP).unwrap();
+        let client = Connection::session().unwrap();
+        assert!(matches!(
+            require_global_shortcuts(&client),
+            Err(ConnectError::NoStopShortcut)
+        ));
+        portal
+            .object_server()
+            .at(DESKTOP_PATH, Shortcutting)
+            .unwrap();
+        require_global_shortcuts(&client).unwrap();
+        portal.release_name(DESKTOP).unwrap();
     }
 
     #[test]

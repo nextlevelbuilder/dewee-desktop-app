@@ -67,6 +67,12 @@ struct TestBackend {
     /// After this many posted events, an authentication prompt comes up, once.
     prompt_after: Option<usize>,
     captures: Vec<CaptureRequest>,
+    /// How often the next character is asked for before it can be typed.
+    not_ready: usize,
+    /// While the next character is asked for, this lane stops.
+    stop_while_waiting: Option<Arc<StopLane>>,
+    /// Typed characters may not all have reached the app.
+    unconfirmed: bool,
     cursor: Option<OsPoint>,
     clipboard: Option<String>,
     activated: Vec<AppId>,
@@ -160,6 +166,9 @@ impl TestBackend {
             prompt: false,
             prompt_after: None,
             captures: Vec::new(),
+            not_ready: 0,
+            stop_while_waiting: None,
+            unconfirmed: false,
             cursor: None,
             clipboard: None,
             activated: Vec::new(),
@@ -301,6 +310,25 @@ impl Backend for TestBackend {
             }
         }
         Ok(())
+    }
+    fn ready_to_type(&mut self, c: char) -> Result<bool, ProviderError> {
+        if c != '\u{1ebf}' {
+            return Ok(true);
+        }
+        if let Some(lane) = &self.stop_while_waiting {
+            lane.stop();
+        }
+        match self.not_ready.checked_sub(1) {
+            Some(left) => {
+                self.not_ready = left;
+                Ok(false)
+            }
+            None => Ok(true),
+        }
+    }
+    fn typing_unconfirmed(&mut self) -> bool {
+        // Only what a character typed left behind.
+        !self.posted.is_empty() && std::mem::take(&mut self.unconfirmed)
     }
     fn clipboard_text(&self) -> Result<Option<String>, ProviderError> {
         Ok(self.clipboard.clone())
@@ -752,6 +780,35 @@ fn the_person_taking_over_ends_typing_between_two_characters() {
     let r = p.perform(&type_text("abc"), &[], &on_app(FIXTURE));
     assert_eq!(r, Err(ProviderError::FailedAfterStart));
     assert_eq!(p.backend.posted, [ch('a')]);
+    assert!(held_nothing(&p));
+}
+
+#[test]
+fn typing_waits_until_the_next_character_can_be_typed_and_a_stop_ends_the_wait() {
+    let text = type_text("a\u{1ebf}b");
+    let mut p = provider();
+    p.backend.not_ready = 3;
+    p.perform(&text, &[], &on_app(FIXTURE)).unwrap();
+    assert_eq!(p.backend.posted, [ch('a'), ch('\u{1ebf}'), ch('b')]);
+    assert_eq!(p.backend.slept, 30);
+
+    let lane = Arc::new(StopLane::new());
+    let mut p =
+        LinuxProvider::new(TestBackend::new(SessionKind::X11)).interrupt_on(Arc::clone(&lane));
+    p.backend.not_ready = 1_000;
+    p.backend.stop_while_waiting = Some(Arc::clone(&lane));
+    let r = p.perform(&text, &[], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    assert_eq!(p.backend.posted, [ch('a')]);
+}
+
+#[test]
+fn text_that_may_not_all_have_arrived_is_an_unknown_outcome() {
+    let mut p = provider();
+    p.backend.unconfirmed = true;
+    let r = p.perform(&type_text("ab"), &[], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    assert_eq!(p.backend.posted, [ch('a'), ch('b')]);
     assert!(held_nothing(&p));
 }
 
