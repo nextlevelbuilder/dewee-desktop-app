@@ -1934,6 +1934,7 @@ mod tests {
     #[test]
     #[ignore = "needs a private session bus: run under dbus-run-session"]
     fn a_portal_without_global_shortcuts_is_refused_before_anything_is_asked() {
+        let _name = lock(&PORTAL_NAME);
         let portal = Connection::session().unwrap();
         portal
             .object_server()
