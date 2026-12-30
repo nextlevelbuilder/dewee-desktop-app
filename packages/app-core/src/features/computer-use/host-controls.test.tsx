@@ -10,10 +10,13 @@ import {
   type ComputerUseGrant,
   type ComputerUseHost,
   type ComputerUseView,
+  type ComputerUseVirtualScreen,
   parseComputerUsePermissions,
   parseComputerUseView,
 } from "./host";
 import { ComputerUseBar, ComputerUseSection } from "./host-controls";
+
+const VIRTUAL_OFF: ComputerUseVirtualScreen = { optIn: false, status: "off", stopped: false, paused: false };
 
 class TestHost implements ComputerUseHost {
   private current: ComputerUseView;
@@ -31,6 +34,7 @@ class TestHost implements ComputerUseHost {
     for (const l of this.listeners) l();
   }
   setOptIn = vi.fn(async (on: boolean) => this.set({ optIn: on }));
+  setVirtualScreen = vi.fn(async (on: boolean) => this.set({ virtualScreen: { ...VIRTUAL_OFF, optIn: on } }));
   stop = vi.fn();
   pause = vi.fn(() => this.set({ paused: true, pausedBy: "person" }));
   resume = vi.fn();
@@ -178,6 +182,105 @@ describe("the Computer Use setting", () => {
       fireEvent.click(screen.getByRole("checkbox"));
     });
     expect(screen.getByRole("alert").textContent).toContain("could not be saved");
+  });
+});
+
+describe("the virtual screen setting", () => {
+  const toggle = () => screen.queryByRole("checkbox", { name: /Give agents a virtual screen/ }) as HTMLInputElement | null;
+
+  it("is offered only where the host has a virtual screen, off by default", () => {
+    mount(<ComputerUseSection />, { host: new TestHost(RUNNING) });
+    expect(toggle()).toBeNull();
+    cleanup();
+    mount(<ComputerUseSection />, { host: new TestHost({ ...RUNNING, platform: "linux", virtualScreen: VIRTUAL_OFF }) });
+    expect(toggle()?.checked).toBe(false);
+    expect(screen.getByText(/not a security sandbox/)).toBeTruthy();
+  });
+
+  it("cannot be turned on while Computer Use is off", () => {
+    const host = new TestHost({ platform: "linux", virtualScreen: VIRTUAL_OFF });
+    mount(<ComputerUseSection />, { host });
+    fireEvent.click(toggle() as HTMLInputElement);
+    expect(host.setVirtualScreen).not.toHaveBeenCalled();
+  });
+
+  it("turns on through the host, and says a failed save", async () => {
+    const host = new TestHost({ ...RUNNING, platform: "linux", virtualScreen: VIRTUAL_OFF });
+    mount(<ComputerUseSection />, { host });
+    await act(async () => {
+      fireEvent.click(toggle() as HTMLInputElement);
+    });
+    expect(host.setVirtualScreen).toHaveBeenCalledWith(true);
+    host.setVirtualScreen.mockRejectedValueOnce(new Error("no"));
+    await act(async () => {
+      fireEvent.click(toggle() as HTMLInputElement);
+    });
+    expect(screen.getByRole("alert").textContent).toContain("could not be saved");
+  });
+
+  it("says what to install when there is no display server, and tries again", () => {
+    const host = new TestHost({
+      ...RUNNING,
+      platform: "linux",
+      virtualScreen: { ...VIRTUAL_OFF, optIn: true, status: "unavailable", unavailable: "virtual-display-missing" },
+    });
+    mount(<ComputerUseSection />, { host });
+    expect(screen.getByText(/Install the “xvfb” package/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(host.retry).toHaveBeenCalled();
+  });
+
+  it("is read from the host's view only when whole", () => {
+    const base = { optIn: true, status: "running" };
+    expect(parseComputerUseView({ ...base, virtualScreen: { optIn: "yes", status: "running" } })?.virtualScreen).toBeUndefined();
+    expect(parseComputerUseView({ ...base, virtualScreen: { optIn: true, status: "unavailable" } })?.virtualScreen).toEqual({
+      optIn: true,
+      status: "unavailable",
+      unavailable: "failed",
+      stopped: false,
+      paused: false,
+    });
+    const missing = { optIn: true, status: "unavailable", unavailable: "virtual-display-missing", stopped: true };
+    expect(parseComputerUseView({ ...base, virtualScreen: missing })?.virtualScreen?.unavailable).toBe("virtual-display-missing");
+  });
+});
+
+describe("the virtual screen in the stop bar", () => {
+  const GRANT: ComputerUseGrant = {
+    agentId: "a1",
+    agentName: "Scout",
+    mode: { access: "control", presence: "background" },
+    resource: "desktop:virtual",
+    actions: ["pointer.click"],
+    expiresAtMs: Date.UTC(2026, 0, 1, 12),
+    liveGrants: 1,
+    liveAgents: 1,
+  };
+
+  it("names who has the virtual screen apart from the computer itself", () => {
+    const host = new TestHost({
+      ...RUNNING,
+      platform: "linux",
+      virtualScreen: { ...VIRTUAL_OFF, optIn: true, status: "running", activeGrant: GRANT },
+    });
+    mount(<ComputerUseBar host={host} />, { host });
+    const bar = screen.getByRole("region", { name: "Computer Use" });
+    expect(bar.textContent).toContain("Virtual screen:");
+    expect(bar.textContent).toContain("can use the virtual screen until");
+    expect(bar.textContent).toContain("An agent can ask to use this computer.");
+    expect(screen.queryByRole("button", { name: "Resume virtual screen" })).toBeNull();
+  });
+
+  it("offers Resume when only the virtual screen is still stopped", () => {
+    const host = new TestHost({
+      ...RUNNING,
+      platform: "linux",
+      virtualScreen: { ...VIRTUAL_OFF, optIn: true, status: "running", stopped: true },
+    });
+    mount(<ComputerUseBar host={host} />, { host });
+    fireEvent.click(screen.getByRole("button", { name: "Resume virtual screen" }));
+    expect(host.resume).toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Pause" })).toBeTruthy();
   });
 });
 

@@ -72,6 +72,7 @@ fn options(staging_build: bool) -> HostOptions {
     HostOptions {
         platform: platform(),
         staging_build,
+        folders: true,
         clock: Clock::system(),
         secrets: Box::new(|_| Box::new(MemoryStore::default())),
         relay: None,

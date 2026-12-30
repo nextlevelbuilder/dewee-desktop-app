@@ -59,6 +59,15 @@ describe("the host's Computer Use", () => {
     await expect(cu.restartApp?.()).rejects.toBe("no");
   });
 
+  it("turns the virtual screen on through its own command", async () => {
+    const virtualScreen = { optIn: false, status: "off", stopped: false, paused: false };
+    const host = bridge({ ...RUNNING, virtualScreen });
+    const cu = await createComputerUseHost(host);
+    expect(cu.view().virtualScreen).toEqual(virtualScreen);
+    await cu.setVirtualScreen?.(true);
+    expect(host.calls).toContainEqual(["computer_use_set_virtual_screen", { on: true }]);
+  });
+
   it("shows the host's view and follows its changes", async () => {
     const host = bridge({ optIn: false, serverSwitch: "unknown", status: "off", stopped: false, paused: false });
     const cu = await createComputerUseHost(host);

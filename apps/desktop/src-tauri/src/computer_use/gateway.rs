@@ -126,30 +126,34 @@ pub fn failure_of(error: &ClientError) -> GatewayFailure {
 }
 
 /// The server through the signed-in session.
-pub struct SessionGateway(pub Arc<SessionManager>);
+pub struct SessionGateway {
+    pub manager: Arc<SessionManager>,
+    /// The name this installation enrols under; none leaves the server's own.
+    pub device_name: Option<&'static str>,
+}
 
 impl Gateway for SessionGateway {
     fn session(&self) -> Option<String> {
-        match self.0.snapshot().session {
+        match self.manager.snapshot().session {
             SessionView::SignedIn { account } => Some(account.id),
             SessionView::SignedOut { .. } => None,
         }
     }
 
     fn sign_in_mark(&self) -> u64 {
-        self.0.snapshot().generation
+        self.manager.snapshot().generation
     }
 
     fn server_pins(&self, ws_url: &str) -> Vec<String> {
-        self.0.relay_pins(ws_url)
+        self.manager.relay_pins(ws_url)
     }
 
     fn pin_changes(&self) -> watch::Receiver<()> {
-        self.0.pin_changes()
+        self.manager.pin_changes()
     }
 
     fn server_switch(&self, workspace_id: String) -> Pending<Result<bool, GatewayFailure>> {
-        let manager = self.0.clone();
+        let manager = self.manager.clone();
         Box::pin(async move {
             match manager.capabilities(&workspace_id, None).await {
                 Ok(read) => Ok(switch_from_read(&read)),
@@ -174,12 +178,14 @@ impl Gateway for SessionGateway {
         platform: &'static str,
         broker_version: String,
     ) -> Pending<Result<String, GatewayFailure>> {
-        let manager = self.0.clone();
+        let manager = self.manager.clone();
+        let name = self.device_name;
         Box::pin(async move {
             let enrollment = ComputerEnrollment {
                 public_key: &public_key,
                 platform,
                 broker_version: &broker_version,
+                name,
             };
             manager
                 .computer_enroll(&account_id, &workspace_id, &enrollment)
@@ -193,7 +199,7 @@ impl Gateway for SessionGateway {
         account_id: String,
         installation: Installation,
     ) -> Pending<Result<(), GatewayFailure>> {
-        let manager = self.0.clone();
+        let manager = self.manager.clone();
         Box::pin(async move {
             match manager.computer_unenroll(&account_id, &installation).await {
                 // A removed member's installation is left to an owner or admin.
@@ -208,7 +214,7 @@ impl Gateway for SessionGateway {
         workspace_id: String,
         device_id: String,
     ) -> Pending<Result<ComputerTicket, GatewayFailure>> {
-        let manager = self.0.clone();
+        let manager = self.manager.clone();
         Box::pin(async move {
             manager
                 .computer_ticket(&workspace_id, &device_id)

@@ -4140,6 +4140,8 @@ pub struct ComputerEnrollment<'a> {
     pub public_key: &'a str,
     pub platform: &'a str,
     pub broker_version: &'a str,
+    /// The name the person sees among their devices; none leaves the server's own.
+    pub name: Option<&'a str>,
 }
 
 /// A relay key for one enrolled installation. The key is a credential: it has no `Display`
@@ -4176,11 +4178,14 @@ impl SessionManager {
         enrollment: &ComputerEnrollment<'_>,
     ) -> Result<String, ClientError> {
         let path = workspace_path(workspace_id, "computer/enroll")?;
-        let body = json!({
+        let mut body = json!({
             "public_key": enrollment.public_key,
             "platform": enrollment.platform,
             "broker_version": enrollment.broker_version,
         });
+        if let Some(name) = enrollment.name {
+            body["name"] = json!(name);
+        }
         let answer = self
             .post(path, body, Call::SideEffectAs(account_id))
             .await

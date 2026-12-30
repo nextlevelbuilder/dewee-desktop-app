@@ -10,7 +10,7 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::consent::{quoted_agent, Locale};
+use super::consent::{quoted_agent, Locale, Screen};
 use super::view::PausedBy;
 use super::wire::ActiveGrant;
 
@@ -161,6 +161,19 @@ pub struct Words {
     pub can_stop: bool,
 }
 
+/// What `grant` lets its agent do on the virtual screen.
+fn virtual_grant_line(grant: &ActiveGrant, now_ms: u64, locale: Locale) -> String {
+    let agent = quoted_agent(grant.agent_name.as_deref().unwrap_or_default(), locale);
+    let time = local_time(grant.expires_at_ms, now_ms, locale);
+    let control = grant.mode.access == "control";
+    match (locale, control) {
+        (Locale::En, true) => format!("{agent} can use the virtual screen until {time}."),
+        (Locale::En, false) => format!("{agent} can see the virtual screen until {time}."),
+        (Locale::Vi, true) => format!("{agent} được sử dụng màn hình ảo đến {time}."),
+        (Locale::Vi, false) => format!("{agent} được xem màn hình ảo đến {time}."),
+    }
+}
+
 /// What `grant` lets its agent do, as the page's stop bar says it.
 fn grant_line(grant: &ActiveGrant, now_ms: u64, locale: Locale) -> String {
     let agent = quoted_agent(grant.agent_name.as_deref().unwrap_or_default(), locale);
@@ -214,8 +227,30 @@ fn grant_line(grant: &ActiveGrant, now_ms: u64, locale: Locale) -> String {
     format!("{agent} {can} {until} {time}.{more}")
 }
 
-/// The indicator's words. `grant` is the broker's strongest live grant, and `stop_keys` the
-/// stop shortcut that works from any app.
+/// The indicator's words about `screen`. `grant` is the broker's strongest live grant, and
+/// `stop_keys` the stop shortcut that works from any app.
+pub fn words_on(
+    screen: Screen,
+    standing: Standing,
+    grant: Option<&ActiveGrant>,
+    now_ms: u64,
+    locale: Locale,
+    stop_keys: &str,
+) -> Words {
+    let mut words = words(standing, grant, now_ms, locale, stop_keys);
+    if screen == Screen::Virtual {
+        words.title = match locale {
+            Locale::En => "Agent access to the virtual screen",
+            Locale::Vi => "Quyền của agent trên màn hình ảo",
+        };
+        if let (Standing::Live { .. }, Some(grant)) = (standing, grant) {
+            words.line = virtual_grant_line(grant, now_ms, locale);
+        }
+    }
+    words
+}
+
+/// The indicator's words about the person's own screen.
 pub fn words(
     standing: Standing,
     grant: Option<&ActiveGrant>,

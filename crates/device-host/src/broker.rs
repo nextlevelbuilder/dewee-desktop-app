@@ -544,6 +544,8 @@ pub struct Broker<P: DesktopProvider> {
     /// What the host's access indicator says, while it is on screen. It counts only while a
     /// grant stays live: the host takes it down with the last one.
     indicator: Option<ShownAccess>,
+    /// The host shows a prompt of another broker's, so no input is pressed or moved.
+    input_held: bool,
     answered: VecDeque<(CommandId, OutgoingMessage)>,
     /// The installation's lease generation last adopted from the Gateway, adopted again
     /// when a resume opens the store afresh.
@@ -642,6 +644,7 @@ impl<P: DesktopProvider> Broker<P> {
             approved: VecDeque::new(),
             grants: Vec::new(),
             indicator: None,
+            input_held: false,
             answered: VecDeque::new(),
             installation_generation: None,
             no_target,
@@ -867,6 +870,12 @@ impl<P: DesktopProvider> Broker<P> {
                 expires_at_ms: grant.expires_at_ms,
             })
             .collect()
+    }
+
+    /// Refuses input while the host shows a prompt this broker did not ask for, such as the
+    /// consent prompt of a virtual session.
+    pub fn hold_input(&mut self, held: bool) {
+        self.input_held = held;
     }
 
     /// The host's access indicator is on screen, saying `shown`; or it is not on screen
@@ -1171,7 +1180,7 @@ impl<P: DesktopProvider> Broker<P> {
             !guarded
                 || (p.request.agent_id == cmd.agent_id && p.request.session_id == cmd.session_id)
         });
-        (!self.pending.is_empty() || asked_here)
+        (self.input_held || !self.pending.is_empty() || asked_here)
             && DesktopAction::parse(&cmd.action, &cmd.args).is_ok_and(|a| a.uses_input())
     }
 

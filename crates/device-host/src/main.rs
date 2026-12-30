@@ -41,6 +41,7 @@ mod common {
         HostOptions {
             platform,
             staging_build: STAGING_BUILD,
+            folders: true,
             clock: Clock::system(),
             secrets: Box::new(|build| Box::new(KeyringStore::new(build))),
             relay: Some(RelaySetup {
@@ -181,13 +182,18 @@ mod platform {
         OsPoint, ProviderError, ProviderInfo,
     };
     use dewee_device_broker::TargetState;
-    use dewee_device_host::host::{run, ProviderSetup};
+    use dewee_device_host::host::{run, HostOptions, ProviderSetup};
+    use dewee_device_host::install_key::{KeyringStore, SecretStore, SecretStoreError};
+    use dewee_device_host::virtual_session::{self, KeeperOptions, SeededStore};
+    use dewee_device_host::STAGING_BUILD;
     use dewee_device_protocol::TargetId;
     use dewee_provider_linux::wayland::{self, RestoreToken, WaylandProvider};
     use dewee_provider_linux::x11::X11System;
     use dewee_provider_linux::{LinuxProvider, SessionKind, X11Provider};
     use std::io;
     use std::process::ExitCode;
+    use std::rc::Rc;
+    use zeroize::Zeroizing;
 
     /// The secure-store entry that keeps the portal's restore token, so the person is not
     /// asked to share their screens on every start.
@@ -295,7 +301,68 @@ mod platform {
         }
     }
 
+    /// The broker of a virtual session: the X server the keeper started is the only
+    /// desktop it has, and the key it was handed is the only secret.
+    fn virtual_provider(setup: ProviderSetup<'_>) -> Result<LinuxDesktop, String> {
+        let interrupt = setup.switch.interrupt_lane();
+        let switch = setup.switch.clone();
+        let system = X11System::connect(move || switch.trip()).map_err(|e| e.to_string())?;
+        Ok(LinuxDesktop::X11(Box::new(
+            LinuxProvider::new(system).interrupt_on(interrupt),
+        )))
+    }
+
+    fn virtual_broker() -> ExitCode {
+        // Before the reader thread takes stdin: the key comes ahead of the host's lines.
+        let Some(store) = virtual_session::seeded_store() else {
+            eprintln!("dewee-device-broker: not in a virtual session");
+            return ExitCode::FAILURE;
+        };
+        let (events, switch, relay) = match events() {
+            Ok(started) => started,
+            Err(e) => {
+                eprintln!("dewee-device-broker: stdin reader: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let store = Rc::new(store);
+        let exit = run(
+            &events,
+            io::stdout(),
+            switch,
+            HostOptions {
+                folders: false,
+                secrets: Box::new(move |_| Box::new(Handed(Rc::clone(&store)))),
+                ..options("linux", relay)
+            },
+            virtual_provider,
+        );
+        virtual_session::sweep_own();
+        code(exit)
+    }
+
+    fn keeper() -> ExitCode {
+        let Ok(broker) = std::env::current_exe() else {
+            eprintln!("dewee-device-broker: cannot find its own program");
+            return ExitCode::FAILURE;
+        };
+        code(virtual_session::keep(
+            io::BufReader::new(io::stdin()),
+            io::stdout(),
+            KeeperOptions {
+                staging_build: STAGING_BUILD,
+                secrets: Box::new(|build| Box::new(KeyringStore::new(build))),
+                broker,
+            },
+        ))
+    }
+
     pub fn main() -> ExitCode {
+        match std::env::args().nth(1).as_deref() {
+            Some(virtual_session::KEEPER_FLAG) => return keeper(),
+            Some(virtual_session::BROKER_FLAG) => return virtual_broker(),
+            _ => {}
+        }
         let (events, switch, relay) = match events() {
             Ok(started) => started,
             Err(e) => {
@@ -310,6 +377,19 @@ mod platform {
             options("linux", relay),
             provider,
         ))
+    }
+
+    /// The handed key, shared with the factory the broker loop calls.
+    struct Handed(Rc<SeededStore>);
+
+    impl SecretStore for Handed {
+        fn get(&self, entry: &str) -> Result<Option<Zeroizing<String>>, SecretStoreError> {
+            self.0.get(entry)
+        }
+
+        fn set(&self, entry: &str, secret: &str) -> Result<(), SecretStoreError> {
+            self.0.set(entry, secret)
+        }
     }
 }
 

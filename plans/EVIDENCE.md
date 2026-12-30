@@ -97,6 +97,10 @@ In one run (52715742994) neither AppImage job showed a window within 90 s; the n
 - Ubuntu 22.04: in an `ubuntu:22.04` container, a broker built without the glibc shim did not load (`GLIBC_2.38' not found`); built with it, it loaded and answered `provider_unavailable` (PipeWire 0.3.48). The same run's AppImage job on Ubuntu 22.04 got that answer from the broker the pull request builds.
 - Wayland without the GlobalShortcuts portal: tested against a stand-in portal on a private bus. Not run on GNOME.
 
+## Computer Use: waiting for the focus after Tab or Enter on Windows (container only)
+
+Refs #12. 2026-12-30, Linux container; **nothing was run on Windows** here, and no gate or issue status changes. Three provider tests over the in-memory backend failed on `c826f065` by typing into a password field: two Enters in a row where only the second moves on, focus that cannot be told while it moves, and a Tab as the last key of a command (`key.press` or the end of `text.type`). They pass with the fix. A focus move reported more than 1 s late is still missed, as is one by a key that follows text after the same key kept the focus earlier in the same text.
+
 ## Computer Use CI evidence (not a gate pass)
 
 [`tests/e2e/computer-use-gateway`](../tests/e2e/computer-use-gateway/README.md) runs a real Gateway and the real Device Broker on Ubuntu 24.04 under Xvfb (X11), with the control plane, desktop host and model stood in for. On 2026-12-30, in a Linux container (not hardware), 19 of 19 checks passed with the broker of `c5868c17` and a Gateway built from its `dev` branch plus a then-unmerged fix that hands captures to the model; without that fix the vision check fails. It does not cover the desktop app, Wayland, macOS, Windows or human takeover, so CU-P2 (#18) stays NOT TESTED.
@@ -132,10 +136,18 @@ Refs #12. Container and hosted-runner evidence only: **no physical Windows compu
 
 ## Computer Use: policy rules for agents and applications, and the policy screen (CI/VM only)
 
-Refs #12. 2026-12-30, Linux container: **no physical device**, and no gate or slice status above changes. The Gateway side is nextlevelbuilder/dewee#5541, not merged when this was written.
+Refs #12. 2026-12-30, Linux container: **no physical device**, and no gate or slice status above changes. The Gateway side is nextlevelbuilder/dewee#5541, merged into its `dev` branch afterwards.
 
 - Rust: `cargo test --locked --all-features --no-fail-fast` for the protocol, action-table, broker, host and provider crates, `cargo fmt --check`, and `cargo clippy --all-targets --all-features -D warnings` for Linux and, for the desktop-control and provider crates, cross-compiled for `aarch64-apple-darwin` and `x86_64-pc-windows-gnu`. The Gateway in the relay tests is a fake.
 - End to end: [`tests/e2e/computer-use-gateway`](../tests/e2e/computer-use-gateway/README.md), 21 of 21 checks on Xvfb (X11) against a Gateway built from the #5541 branch at 87befc956 (SQLite), including a rule that refuses typing for one agent and keeps an application out of the screen and the window list.
 - Client: `pnpm typecheck`, `pnpm test` (all packages), Biome on the changed files; in `apps/desktop/src-tauri` `cargo test --locked --lib` (one test of the local-connection check fails in the container and touches no changed code) and `cargo clippy --locked --all-targets -D warnings`.
 - Screen: headless Chrome on the built web app with a fake BFF, at 390, 768, 1024 and 1440 px, light and dark, English and Vietnamese: no horizontal scroll, and the add-rule dialog at 390 and 1024 px.
+- After review, on the tree merged with `dev` (virtual screen included): the crate tests, the desktop host's tests and Clippy (the same one test fails in the container), `pnpm typecheck` and `pnpm test`, and the end-to-end harness again, 21 of 21 checks on Xvfb against a Gateway built from #5541 as merged (93715bd99, SQLite). The check that keeps a restricted application's panels and popups out of captures is tested with the fake provider only.
 - Not covered: the screen against a real Gateway or control plane, in the desktop WebView, on a phone, or keyboard-only and with a screen reader by hand; macOS, Windows, Wayland and any real desktop.
+
+## Computer Use: virtual screen on Linux (container and CI only)
+
+Refs #19, step (a). Container and hosted-runner evidence only: **no physical Linux computer** and no real desktop session, so the CU-P3 row above does not change.
+
+- In a Linux x86_64 container (Ubuntu 24.04), 2026-12-30: the two `virtual_session` tests (screen, pointer, keyboard, clipboard, key and grant isolation both ways between a broker on one Xvfb and the virtual screen; nothing left after a shutdown, a `SIGKILL` of the keeper and the next start), the device-host tests and Clippy, the desktop host's tests and Clippy (one test of the local-connection check fails in the container and touches no changed code), and the Computer Use UI and desktop tests, typecheck and Biome. The Gateway in all of them is a fake.
+- **NOT TESTED**: a real desktop (X11 or Wayland) beside the virtual screen, the native consent prompt, hold and indicator window in the running app, a real Gateway listing both devices, the packaged `.deb`, `.rpm` or AppImage, a distribution other than Ubuntu 24.04, and programs a person would use there (browsers, Snap or Flatpak apps).

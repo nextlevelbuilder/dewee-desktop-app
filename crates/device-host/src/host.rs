@@ -121,6 +121,9 @@ pub struct HostOptions {
     pub platform: &'static str,
     /// Whether this is a beta build compiled against a non-production issuer.
     pub staging_build: bool,
+    /// Whether the person may pick folders for agents here. A virtual session has none:
+    /// its grant never covers the person's files.
+    pub folders: bool,
     /// The broker's clock.
     pub clock: Clock,
     /// The secure store for a build name.
@@ -298,7 +301,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 }
                 // Folder access exists only in a build that may enable Computer Use; every
                 // other build neither advertises nor runs a folder action.
-                if options.staging_build {
+                if options.staging_build && options.folders {
                     broker.attach_folders(Box::new(dewee_provider_files::FileFolders::new()));
                 }
                 broker
@@ -1106,6 +1109,11 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 }
                 Err(_) => self.error(ErrorCode::UnknownRequest, "no pending approval request"),
             },
+            HostMessage::Hold(on) => {
+                self.broker.hold_input(on);
+                let sent = self.send(&BrokerMessage::Held { on });
+                self.reply(sent)
+            }
             HostMessage::Indicator(grant) => {
                 self.broker.set_indicator(grant);
                 Flow::Continue

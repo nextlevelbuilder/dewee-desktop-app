@@ -4793,6 +4793,7 @@ async fn enrols_the_install_key_and_fetches_a_relay_key_for_that_device() {
         public_key: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
         platform: "macos",
         broker_version: "0.1.0",
+        name: None,
     };
     let device = h
         .manager
@@ -4839,6 +4840,7 @@ const ENROLMENT: super::session::ComputerEnrollment<'static> = super::session::C
     public_key: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
     platform: "macos",
     broker_version: "0.1.0",
+    name: None,
 };
 
 #[tokio::test]
