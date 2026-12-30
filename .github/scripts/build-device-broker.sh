@@ -19,6 +19,9 @@
 #   lipo into <name>-universal-apple-darwin. A universal Tauri build needs all three: the
 #   host's build script copies the per-arch file for each arch, and the bundler takes the
 #   universal one.
+# - A Linux broker is built on Ubuntu 24.04, for its PipeWire 1.0 headers, and must still
+#   load on Ubuntu 22.04: it is linked with glibc-compat.c, and the build fails when it
+#   needs a newer glibc than 22.04's.
 # - Publishes nothing; the release workflow and the CI check both run it.
 set -euo pipefail
 
@@ -68,13 +71,35 @@ if ! jq -e --arg p "$PACKAGE" --arg b "$BIN" \
   exit 1
 fi
 
+# The glibc of Ubuntu 22.04, the oldest system the app runs on.
+MAX_GLIBC=2.35
+
 mkdir -p "$DEST"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
 arm=""
 intel=""
 for triple in "$@"; do
-  (cd "$CRATES" && cargo build --release --locked -p "$PACKAGE" --bin "$BIN" ${FEATURES[@]+"${FEATURES[@]}"} --target "$triple")
+  link=()
+  case "$triple" in
+    *-linux-gnu)
+      "${CC:-cc}" -std=c11 -O2 -fPIC -Wall -Wextra -Werror -c "$ROOT/.github/scripts/glibc-compat.c" -o "$work/glibc-compat.o"
+      link=(-- -C "link-arg=$work/glibc-compat.o")
+      ;;
+  esac
+  (cd "$CRATES" && cargo rustc --release --locked -p "$PACKAGE" --bin "$BIN" ${FEATURES[@]+"${FEATURES[@]}"} --target "$triple" ${link[@]+"${link[@]}"})
   ext=""
   case "$triple" in *-windows-*) ext=.exe ;; esac
+  case "$triple" in
+    *-linux-gnu)
+      # A version the loader only warns about when missing is marked WEAK and left out.
+      needs=$(readelf -V "$CRATES/target/$triple/release/$BIN" | awk '/Name: GLIBC_[0-9]/ && !/Flags: WEAK/ { sub("GLIBC_", "", $3); print $3 }' | sort -Vu | tail -n 1)
+      if [ -z "$needs" ] || [ "$(printf '%s\n%s\n' "$needs" "$MAX_GLIBC" | sort -V | tail -n 1)" != "$MAX_GLIBC" ]; then
+        echo "::error::The Linux broker needs glibc ${needs:-unknown}; Ubuntu 22.04 has $MAX_GLIBC. See .github/scripts/glibc-compat.c."
+        exit 1
+      fi
+      ;;
+  esac
   cp "$CRATES/target/$triple/release/$BIN$ext" "$DEST/$NAME-$triple$ext"
   case "$triple" in
     aarch64-apple-darwin) arm="$DEST/$NAME-$triple" ;;

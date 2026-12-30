@@ -1,20 +1,24 @@
 //! Input through XTest: pointer motion and buttons, keys found in the key map, and
-//! characters the layout lacks through a spare key code mapped for the time of one press.
+//! characters the layout lacks through spare key codes ([`super::spare`]).
 
+use super::ping::{Answer, Ping};
+use super::spare::{Slot, Table};
 use super::Conn;
 use crate::backend::{InputEvent, Keysym, MouseButton};
 use crate::keys::{char_keysym, SHORTCUT_MODIFIERS};
 use dewee_desktop_control::{OsPoint, ProviderError};
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::errors::ReplyError;
 use x11rb::protocol::xproto::{
-    ConnectionExt as _, GrabMode, KeyButMask, ModMask, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT,
-    KEY_PRESS_EVENT, KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT,
+    AtomEnum, ConnectionExt as _, GrabMode, KeyButMask, ModMask, PropMode, Window,
+    BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
+    MOTION_NOTIFY_EVENT,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::protocol::ErrorKind;
+use x11rb::wrapper::ConnectionExt as _;
 use x11rb::CURRENT_TIME;
 
 /// `Shift_L`.
@@ -23,9 +27,10 @@ const SHIFT_L: u32 = 0xffe1;
 const NUM_LOCK: u32 = 0xff7f;
 /// `NoSymbol`.
 const NO_SYMBOL: u32 = 0;
-/// How long clients get to read a changed key map before the key is pressed, and after it
-/// is released before the map changes back.
+/// How long clients get to read a changed key map before the key is pressed.
 const REMAP_SETTLE: Duration = Duration::from_millis(40);
+/// How long dropping the backend waits for the app before taking its mappings off.
+const DROP_WAIT: Duration = Duration::from_millis(500);
 
 /// The server's key map: `per` keysyms for each key code from `min`.
 struct Keymap {
@@ -49,6 +54,26 @@ impl Keymap {
         })
     }
 
+    /// As [`Keymap::find`], on a key code of the layout's own: not one mapped here.
+    fn find_own(&self, ks: u32, typing: &Typing, levels: usize) -> Option<(u8, usize)> {
+        if self.per == 0 {
+            return None;
+        }
+        self.syms.iter().enumerate().find_map(|(i, s)| {
+            let (code, index) = (i / self.per, i % self.per);
+            let code = u8::try_from(usize::from(self.min) + code).ok()?;
+            (*s == ks && index < levels && !typing.table.owns(code)).then_some((code, index))
+        })
+    }
+
+    /// True when `code` has `ks` among its keysyms.
+    fn holds(&self, code: u8, ks: u32) -> bool {
+        usize::from(code)
+            .checked_sub(usize::from(self.min))
+            .and_then(|i| self.syms.chunks(self.per.max(1)).nth(i))
+            .is_some_and(|syms| syms.contains(&ks))
+    }
+
     /// A key code with no keysym, to map a missing character on: the highest one.
     fn spare(&self) -> Option<u8> {
         self.syms
@@ -57,6 +82,154 @@ impl Keymap {
             .rev()
             .find(|(_, syms)| syms.iter().all(|s| *s == NO_SYMBOL))
             .and_then(|(code, _)| u8::try_from(usize::from(self.min) + code).ok())
+    }
+}
+
+/// What was typed on spare key codes, and whether the app has read it.
+#[derive(Debug, Default)]
+pub(super) struct Typing {
+    table: Table,
+    /// The windows that had the keyboard when a spare key code was pressed.
+    windows: BTreeSet<Window>,
+    /// A spare key code was pressed while no window had the keyboard.
+    no_window: bool,
+    ping: Option<Ping>,
+    /// A code changed without knowing that the app had read what was typed on it.
+    unconfirmed: bool,
+    /// The codes an earlier broker left recorded were looked at.
+    adopted: bool,
+}
+
+impl Typing {
+    /// Once: takes over the codes a broker that did not end cleanly left mapped. Without
+    /// that they would count as the layout's own, and no code would be left to type on.
+    fn adopt(&mut self, conn: &Conn, map: &Keymap) {
+        if !self.adopted {
+            self.adopted = true;
+            self.table
+                .adopt(conn.spare_record(), |code, ks| map.holds(code, ks));
+        }
+    }
+
+    /// Where `ks` can be typed now, with `map` read just before.
+    fn slot(&mut self, map: &Keymap, ks: u32, held: &[u8]) -> Slot {
+        self.table.prune(|code, ks| map.holds(code, ks));
+        self.table.slot(ks, map.spare(), held)
+    }
+
+    fn all_read(&mut self) {
+        self.table.all_read();
+        self.windows.clear();
+        self.no_window = false;
+        self.ping = None;
+    }
+
+    /// Asks the windows typed into whether they have read it all.
+    fn ask(&mut self, conn: &Conn) -> Option<Answer> {
+        if self.ping.as_ref().map_or(true, Ping::abandoned) {
+            // The server has handled the presses before the windows are asked.
+            if !conn.sync() {
+                return None;
+            }
+            self.ping = Ping::send(&self.windows, self.no_window);
+        }
+        self.ping.as_mut().map(Ping::answer)
+    }
+
+    /// Whether `c` can be typed now: `false` while every spare key code still holds a
+    /// character the app may not have read, and it is being asked. `TargetGone` when the
+    /// app does not take what was typed.
+    pub(super) fn ready(
+        &mut self,
+        conn: &Conn,
+        held: &BTreeMap<Keysym, u8>,
+        c: char,
+    ) -> Result<bool, ProviderError> {
+        // A character with no keysym is refused when it is posted.
+        let Some(ks) = char_keysym(c) else {
+            return Ok(true);
+        };
+        // The key map notices of this connection are never read otherwise.
+        conn.drain();
+        let map = conn.keymap().ok_or(ProviderError::TargetGone)?;
+        let state = conn.state().ok_or(ProviderError::TargetGone)?;
+        self.adopt(conn, &map);
+        if (state >> 13) & 3 == 0 && map.find_own(ks.0, self, 2).is_some() {
+            return Ok(true);
+        }
+        let held: Vec<u8> = held.values().copied().collect();
+        if self.slot(&map, ks.0, &held) != Slot::Full {
+            return Ok(true);
+        }
+        match self.ask(conn).ok_or(ProviderError::TargetGone)? {
+            Answer::Read => self.all_read(),
+            Answer::Unknown => {
+                self.all_read();
+                self.unconfirmed = true;
+            }
+            Answer::Waiting => return Ok(false),
+            Answer::Unread => {
+                self.ping = None;
+                return Err(ProviderError::TargetGone);
+            }
+        }
+        Ok(true)
+    }
+
+    pub(super) fn take_unconfirmed(&mut self) -> bool {
+        std::mem::take(&mut self.unconfirmed)
+    }
+
+    /// The spare key code to press for `ks`, mapped now when it is not already.
+    fn spare_code(&mut self, conn: &Conn, ks: u32, held: &[u8]) -> Result<u8, ProviderError> {
+        let map = conn.keymap().ok_or(ProviderError::TargetGone)?;
+        self.adopt(conn, &map);
+        let code = match self.slot(&map, ks, held) {
+            Slot::Mapped(code) => code,
+            Slot::Free(code) => {
+                // Recorded before it is mapped, so no mapping goes unrecorded.
+                let others = self.table.entries().filter(|(c, _)| *c != code);
+                conn.record_spare(others.chain([(code, ks)]));
+                conn.map_spare(&map, code, ks)?;
+                self.table.mapped(code, ks);
+                code
+            }
+            Slot::Full | Slot::None => return Err(ProviderError::UnsupportedAction),
+        };
+        match conn.focus_window() {
+            Some(window) => {
+                self.windows.insert(window);
+            }
+            None => self.no_window = true,
+        }
+        self.table.pressed(code);
+        Ok(code)
+    }
+
+    /// Takes every mapping made here off the key map, after giving the app a moment to
+    /// read what was typed on them.
+    fn restore(&mut self, conn: &Conn) {
+        if self.table.any_unread() {
+            let until = Instant::now() + DROP_WAIT;
+            self.ping = None;
+            while self.ask(conn) == Some(Answer::Waiting) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let entries = self.table.take();
+        for (code, ks) in entries {
+            let Some(map) = conn.keymap() else {
+                return;
+            };
+            // Left alone when a new layout has put something else there.
+            if map.holds(code, ks) {
+                let _ = conn.set_keysym(&map, code, NO_SYMBOL);
+            }
+        }
+        // Nothing of an earlier broker's record is left once it was taken over.
+        if self.adopted {
+            conn.forget_spare_record();
+        }
     }
 }
 
@@ -167,15 +340,20 @@ impl Conn {
         self.fake(kind, code, 0, 0)
     }
 
-    /// Maps `ks` on the spare key code `code` at every level and group, so that it types
-    /// `ks` whatever the layout, Shift or Caps Lock; or unmaps it again for `NO_SYMBOL`.
-    fn map_spare(&self, map: &Keymap, code: u8, ks: u32) -> Result<(), ProviderError> {
+    /// Gives key code `code` the keysym `ks` at every level and group, so that it types
+    /// `ks` whatever the layout, Shift or Caps Lock; or none for `NO_SYMBOL`.
+    fn set_keysym(&self, map: &Keymap, code: u8, ks: u32) -> Result<(), ProviderError> {
         let syms = vec![ks; map.per];
         self.conn
             .change_keyboard_mapping(1, code, map.per as u8, &syms)
             .map_err(failed)?
             .check()
-            .map_err(failed)?;
+            .map_err(failed)
+    }
+
+    /// Maps `ks` on the spare key code `code` and waits for clients to see it.
+    fn map_spare(&self, map: &Keymap, code: u8, ks: u32) -> Result<(), ProviderError> {
+        self.set_keysym(map, code, ks)?;
         if self.sync() {
             std::thread::sleep(REMAP_SETTLE);
             Ok(())
@@ -184,11 +362,64 @@ impl Conn {
         }
     }
 
+    /// The spare codes recorded on the root window, with the keysym mapped on each.
+    fn spare_record(&self) -> Vec<(u8, u32)> {
+        let value: Vec<u32> = self
+            .conn
+            .get_property(
+                false,
+                self.root,
+                self.atoms._DEWEE_SPARE_KEYCODES,
+                AtomEnum::CARDINAL,
+                0,
+                512,
+            )
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .and_then(|r| r.value32().map(Iterator::collect))
+            .unwrap_or_default();
+        value
+            .chunks_exact(2)
+            .filter_map(|pair| Some((u8::try_from(pair[0]).ok()?, pair[1])))
+            .collect()
+    }
+
+    /// Records `codes` on the root window. A failure only costs the next broker these
+    /// codes, so it does not stop the typing.
+    fn record_spare(&self, codes: impl Iterator<Item = (u8, u32)>) {
+        let value: Vec<u32> = codes.flat_map(|(code, ks)| [u32::from(code), ks]).collect();
+        let _ = self.conn.change_property32(
+            PropMode::REPLACE,
+            self.root,
+            self.atoms._DEWEE_SPARE_KEYCODES,
+            AtomEnum::CARDINAL,
+            &value,
+        );
+    }
+
+    fn forget_spare_record(&self) {
+        let _ = self
+            .conn
+            .delete_property(self.root, self.atoms._DEWEE_SPARE_KEYCODES);
+        let _ = self.conn.flush();
+    }
+
+    /// The window with the keyboard, unless none or whichever is under the pointer.
+    fn focus_window(&self) -> Option<Window> {
+        let focus = self.conn.get_input_focus().ok()?.reply().ok()?.focus;
+        (focus > 1).then_some(focus)
+    }
+
+    /// Reads and drops what has arrived on this connection.
+    fn drain(&self) {
+        while let Ok(Some(_)) = self.conn.poll_for_event() {}
+    }
+
     /// Types `c`: on its key, with Shift when it is the shifted symbol, in the first
-    /// layout group; otherwise on a spare key code mapped for this press only. Refused as
+    /// layout group; otherwise on a spare key code. Refused as
     /// [`ProviderError::UnsupportedAction`] while Control, Meta, Alt, Super or Hyper is
     /// down, whoever holds it: the character would be a shortcut instead.
-    fn char(&self, c: char) -> Result<(), ProviderError> {
+    fn char(&self, typing: &mut Typing, held: &[u8], c: char) -> Result<(), ProviderError> {
         let ks = char_keysym(c).ok_or(ProviderError::UnsupportedAction)?.0;
         let map = self.keymap().ok_or(ProviderError::TargetGone)?;
         let state = self.state().ok_or(ProviderError::TargetGone)?;
@@ -202,7 +433,7 @@ impl Conn {
         let group = (state >> 13) & 3;
         let caps = state & u16::from(KeyButMask::LOCK) != 0;
         let direct = if group == 0 {
-            map.find(ks, |i| i < 2)
+            map.find_own(ks, typing, 2)
         } else {
             None
         };
@@ -225,15 +456,8 @@ impl Conn {
             let released = shift_code.map_or(Ok(()), |s| self.key(s, false));
             return pressed.and(released);
         }
-        let code = map.spare().ok_or(ProviderError::UnsupportedAction)?;
-        self.map_spare(&map, code, ks)?;
-        let typed = self.key(code, true).and_then(|()| self.key(code, false));
-        if typed.is_ok() && self.sync() {
-            std::thread::sleep(REMAP_SETTLE);
-        }
-        // The spare code is unmapped whatever happened.
-        let restored = self.map_spare(&map, code, NO_SYMBOL);
-        typed.and(restored)
+        let code = typing.spare_code(self, ks, held)?;
+        self.key(code, true).and_then(|()| self.key(code, false))
     }
 
     fn point(at: OsPoint) -> Result<(i16, i16), ProviderError> {
@@ -285,8 +509,9 @@ fn button(b: MouseButton) -> u8 {
 /// Sends one event, keeping track of the keys and buttons held.
 pub(super) fn post(
     conn: &Conn,
-    keys_down: &mut BTreeMap<Keysym, (u8, bool)>,
+    keys_down: &mut BTreeMap<Keysym, u8>,
     buttons_down: &mut BTreeSet<MouseButton>,
+    typing: &mut Typing,
     event: &InputEvent,
 ) -> Result<(), ProviderError> {
     match event {
@@ -318,49 +543,42 @@ pub(super) fn post(
         }
         InputEvent::KeyDown { key } => {
             let map = conn.keymap().ok_or(ProviderError::TargetGone)?;
-            let (code, spare) = match map.find(key.0, |_| true) {
-                Some((code, _)) => (code, false),
+            let code = match map.find_own(key.0, typing, map.per) {
+                Some((code, _)) => code,
                 None => {
-                    let code = map.spare().ok_or(ProviderError::UnsupportedAction)?;
-                    conn.map_spare(&map, code, key.0)?;
-                    (code, true)
+                    let held: Vec<u8> = keys_down.values().copied().collect();
+                    typing.spare_code(conn, key.0, &held)?
                 }
             };
-            keys_down.insert(*key, (code, spare));
+            keys_down.insert(*key, code);
             conn.key(code, true)
         }
-        InputEvent::KeyUp { key } => {
-            let Some((code, spare)) = keys_down.remove(key) else {
-                // Not pressed here: releasing it is a no-op.
-                return Ok(());
-            };
-            let released = conn.key(code, false);
-            if spare {
-                if conn.sync() {
-                    std::thread::sleep(REMAP_SETTLE);
-                }
-                let map = conn.keymap().ok_or(ProviderError::FailedAfterStart)?;
-                conn.map_spare(&map, code, NO_SYMBOL)?;
-            }
-            released
+        InputEvent::KeyUp { key } => match keys_down.remove(key) {
+            Some(code) => conn.key(code, false),
+            // Not pressed here: releasing it is a no-op.
+            None => Ok(()),
+        },
+        InputEvent::Char { c } => {
+            let held: Vec<u8> = keys_down.values().copied().collect();
+            conn.char(typing, &held, *c)
         }
-        InputEvent::Char { c } => conn.char(*c),
     }
 }
 
 /// Releases every key and button this backend still holds and unmaps its spare key codes.
 pub(super) fn release_everything(
     conn: &Conn,
-    keys_down: &mut BTreeMap<Keysym, (u8, bool)>,
+    keys_down: &mut BTreeMap<Keysym, u8>,
     buttons_down: &mut BTreeSet<MouseButton>,
+    typing: &mut Typing,
 ) {
     for b in std::mem::take(buttons_down) {
         let _ = conn.fake(BUTTON_RELEASE_EVENT, button(b), 0, 0);
     }
-    let keys: Vec<Keysym> = keys_down.keys().copied().collect();
-    for key in keys {
-        let _ = post(conn, keys_down, buttons_down, &InputEvent::KeyUp { key });
+    for code in std::mem::take(keys_down).into_values() {
+        let _ = conn.key(code, false);
     }
+    typing.restore(conn);
 }
 
 #[cfg(test)]
@@ -428,5 +646,27 @@ mod tests {
             }),
             Err(ProviderError::TargetGone)
         );
+    }
+
+    #[test]
+    #[ignore = "needs an X server of its own: it changes the key map"]
+    fn spare_codes_left_by_a_broker_that_was_killed_are_typed_on_again() {
+        let conn = Conn::open().expect("an X display");
+        // Fill every unused code, then end without taking the mappings off.
+        let mut killed = Typing::default();
+        let mut left = 0u32;
+        while killed.spare_code(&conn, 0x0100_4e00 + left, &[]).is_ok() {
+            left += 1;
+        }
+        assert!(left > 0, "the layout has no unused key code");
+        drop(killed);
+        assert_eq!(conn.keymap().expect("a key map").spare(), None);
+
+        let mut next = Typing::default();
+        assert_eq!(next.ready(&conn, &BTreeMap::new(), '\u{9000}'), Ok(true));
+        assert!(next.spare_code(&conn, 0x0100_9000, &[]).is_ok());
+        next.restore(&conn);
+        assert!(conn.keymap().expect("a key map").spare().is_some());
+        assert_eq!(conn.spare_record(), []);
     }
 }

@@ -50,7 +50,7 @@ export const computerUseMessages = defineMessages({
     "unavailable.provider-unavailable.macos":
       "Dewee cannot see or control the screen. Check screen recording and accessibility permissions, then try again.",
     "unavailable.provider-unavailable.linux":
-      "Dewee cannot see or control the screen. Computer Use on Linux needs PipeWire 1.0 or later (Ubuntu 24.04, Fedora 40 or later).",
+      'Dewee cannot see or control the screen. Computer Use on Linux needs PipeWire 1.0 or later (Ubuntu 24.04, Fedora 40 or later). On Wayland it also needs a desktop that offers a stop shortcut: GNOME 48 or later, or KDE Plasma. On an older GNOME, sign out and choose an Xorg session on the sign-in screen (on Ubuntu: "Ubuntu on Xorg").',
     "unavailable.provider-unavailable.windows": "Dewee cannot see or control the screen. Unlock this computer, then try again.",
     "unavailable.failed": "Computer Use could not start.",
     "unavailable.kept-ending": "Computer Use stopped working, so Dewee turned it off for now.",
@@ -177,7 +177,7 @@ export const computerUseMessages = defineMessages({
     "unavailable.provider-unavailable.macos":
       "Dewee không xem hoặc điều khiển được màn hình. Hãy kiểm tra quyền ghi màn hình và trợ năng, rồi thử lại.",
     "unavailable.provider-unavailable.linux":
-      "Dewee không xem hoặc điều khiển được màn hình. Điều khiển máy tính trên Linux cần PipeWire 1.0 trở lên (Ubuntu 24.04, Fedora 40 trở lên).",
+      'Dewee không xem hoặc điều khiển được màn hình. Điều khiển máy tính trên Linux cần PipeWire 1.0 trở lên (Ubuntu 24.04, Fedora 40 trở lên). Trên Wayland, còn cần môi trường desktop có phím tắt dừng: GNOME 48 trở lên hoặc KDE Plasma. Với GNOME cũ hơn, hãy đăng xuất rồi chọn phiên Xorg ở màn hình đăng nhập (trên Ubuntu: "Ubuntu on Xorg").',
     "unavailable.provider-unavailable.windows": "Dewee không xem hoặc điều khiển được màn hình. Hãy mở khoá máy này rồi thử lại.",
     "unavailable.failed": "Không khởi động được điều khiển máy tính.",
     "unavailable.kept-ending": "Điều khiển máy tính bị lỗi liên tục nên Dewee tạm tắt.",

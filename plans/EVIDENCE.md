@@ -88,6 +88,15 @@ In one run (52715742994) neither AppImage job showed a window within 90 s; the n
 - Stop latency p95 at most 139.8 ms over 40 trials per row, idle and loaded.
 - Not covered: an `app:` target on a real system (covered by the in-memory backend only), other toolkits than AppKit, several or HiDPI displays, a window appearing between the check and the event.
 
+## Computer Use: Linux fixes for the VM findings (VM and container, not a gate result)
+
+2026-12-30, hosted VMs and a Linux container, never a physical machine; no gate or issue status changes. Issue #546, items B to G, PR #552.
+
+- X11 parity self-test under Xvfb with openbox and picom, `Computer Use VM` run 52772847028 on 92627442: 43 steps, 0 failed, 40 stop trials per row with no missed press; hotkey to stopped p95 at most 51 ms idle and 79 ms with 8 CPU burners. New steps: more characters than spare key codes into a busy app, a window that answers no ping (`outcome_unknown`), and a click while the window manager is busy (run in the container without the wait, it fails with the button still held).
+- Button held after a stop during a drag: openbox grabs its bindings again on every key map change and gets to its grab on a button late. Measured in a container: after 500 key map changes a released button reached the window 6.1 s late, and in 3 ms when the press first waited for the window manager's answer to `_NET_REQUEST_FRAME_EXTENTS`. Changing the key map less was not enough: the failing step appeared once more (run 52762446721, held for 7 s) before the wait was added. openbox with picom on a hosted VM took about 40 to 50 ms for each key map change, so the wait is capped at 30 s. The failure was intermittent, so one green run is not proof that it is gone.
+- Ubuntu 22.04: in an `ubuntu:22.04` container, a broker built without the glibc shim did not load (`GLIBC_2.38' not found`); built with it, it loaded and answered `provider_unavailable` (PipeWire 0.3.48). The same run's AppImage job on Ubuntu 22.04 got that answer from the broker the pull request builds.
+- Wayland without the GlobalShortcuts portal: tested against a stand-in portal on a private bus. Not run on GNOME.
+
 ## Computer Use CI evidence (not a gate pass)
 
 [`tests/e2e/computer-use-gateway`](../tests/e2e/computer-use-gateway/README.md) runs a real Gateway and the real Device Broker on Ubuntu 24.04 under Xvfb (X11), with the control plane, desktop host and model stood in for. On 2026-12-30, in a Linux container (not hardware), 19 of 19 checks passed with the broker of `c5868c17` and a Gateway built from its `dev` branch plus a then-unmerged fix that hands captures to the model; without that fix the vision check fails. It does not cover the desktop app, Wayland, macOS, Windows or human takeover, so CU-P2 (#18) stays NOT TESTED.

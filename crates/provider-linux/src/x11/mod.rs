@@ -6,10 +6,13 @@
 //! window that moved, closed or changed owner is seen as it is now.
 
 mod apps;
+mod barrier;
 mod capture;
 mod clipboard;
 mod hotkey;
 mod input;
+mod ping;
+mod spare;
 mod takeover;
 mod tree;
 
@@ -53,6 +56,7 @@ x11rb::atom_manager! {
         INCR,
         TEXT_PLAIN: b"text/plain;charset=utf-8",
         DEWEE_CLIPBOARD,
+        _DEWEE_SPARE_KEYCODES,
     }
 }
 
@@ -197,11 +201,14 @@ pub struct X11System {
     conn: Conn,
     hotkey: Option<StopHotkey>,
     takeover: Keeper<takeover::Watch>,
-    /// Keys this backend pressed, with their key code and whether a spare key code was
-    /// mapped for them.
-    keys_down: BTreeMap<Keysym, (u8, bool)>,
+    /// Keys this backend pressed, with their key code.
+    keys_down: BTreeMap<Keysym, u8>,
     /// Buttons this backend pressed.
     buttons_down: BTreeSet<MouseButton>,
+    /// The spare key codes typed on.
+    typing: input::Typing,
+    /// Asked before a button goes down.
+    barrier: Option<barrier::Barrier>,
     /// [`SECURE_OWNERS`] and those added.
     secure_owners: Vec<String>,
 }
@@ -223,6 +230,8 @@ impl X11System {
             takeover,
             keys_down: BTreeMap::new(),
             buttons_down: BTreeSet::new(),
+            typing: input::Typing::default(),
+            barrier: barrier::Barrier::open(),
             secure_owners: SECURE_OWNERS.iter().map(|s| (*s).to_owned()).collect(),
         })
     }
@@ -373,8 +382,21 @@ impl Backend for X11System {
             &self.conn,
             &mut self.keys_down,
             &mut self.buttons_down,
+            &mut self.typing,
             event,
         )
+    }
+
+    fn ready_to_press(&mut self) -> bool {
+        self.barrier.as_mut().map_or(true, barrier::Barrier::ready)
+    }
+
+    fn ready_to_type(&mut self, c: char) -> Result<bool, ProviderError> {
+        self.typing.ready(&self.conn, &self.keys_down, c)
+    }
+
+    fn typing_unconfirmed(&mut self) -> bool {
+        self.typing.take_unconfirmed()
     }
 
     fn clipboard_text(&self) -> Result<Option<String>, ProviderError> {
@@ -412,6 +434,11 @@ impl Drop for X11System {
     fn drop(&mut self) {
         // Whatever the provider did not release is released here, and spare key codes are
         // unmapped.
-        input::release_everything(&self.conn, &mut self.keys_down, &mut self.buttons_down);
+        input::release_everything(
+            &self.conn,
+            &mut self.keys_down,
+            &mut self.buttons_down,
+            &mut self.typing,
+        );
     }
 }
