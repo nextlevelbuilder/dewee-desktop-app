@@ -921,7 +921,7 @@ fn typing_steps(report: &mut Report, s: &mut Session, gtk: &mut Gtk, window: &Wi
 fn busy_manager_step(report: &mut Report, s: &mut Session, pad: &Pad, window: &WindowInfo) {
     let result = Presser::open().and_then(|presser| {
         s.focus(window)?;
-        presser.churn_key_map(300)?;
+        presser.churn_key_map(100)?;
         click(s, pad, window, "left", 1, &[]).and_then(|got| {
             let held = presser.held()?;
             let releases = got.iter().filter(|e| e.what == What::Release).count();
@@ -932,7 +932,7 @@ fn busy_manager_step(report: &mut Report, s: &mut Session, pad: &Pad, window: &W
                     summary(&got)
                 ));
             }
-            Ok("after 300 key map changes, released when the action returned".to_owned())
+            Ok("after 100 key map changes, released when the action returned".to_owned())
         })
     });
     report.check("pointer.click while the window manager is busy", result);

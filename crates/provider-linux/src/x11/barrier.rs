@@ -17,7 +17,9 @@ use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 
 /// How long a window manager is waited for; after that the button goes down regardless.
-const ANSWER_WITHIN: Duration = Duration::from_secs(15);
+/// openbox on a slow virtual machine takes some 50 ms for each change of the key map, so
+/// this covers several hundred of them.
+const ANSWER_WITHIN: Duration = Duration::from_secs(30);
 /// How long one call waits, so that an idle manager costs no more than its answer.
 const POLL_FOR: Duration = Duration::from_millis(20);
 /// A request nobody asked about for this long belongs to a press that was given up.
