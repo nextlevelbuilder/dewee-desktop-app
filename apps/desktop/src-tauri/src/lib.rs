@@ -5,6 +5,7 @@
 
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
@@ -15,6 +16,7 @@ mod auth;
 mod auth_commands;
 mod browser;
 mod computer_use;
+mod deep_link;
 mod drafts;
 mod end_session;
 mod server_trust_commands;
@@ -170,6 +172,29 @@ fn request_close(window: &impl MainWindow) -> tauri::Result<()> {
     sent
 }
 
+/// Takes the `dewee://` links the app was started with and those opened while it runs.
+fn follow_links(app: &AppHandle) {
+    app.manage(deep_link::Pending::default());
+    let handle = app.clone();
+    app.deep_link()
+        .on_open_url(move |event| open_links(&handle, &event.urls()));
+    match app.deep_link().get_current() {
+        Ok(Some(urls)) => open_links(app, &urls),
+        Ok(None) => {}
+        Err(error) => eprintln!("Link: the link the app started with could not be read: {error}"),
+    }
+}
+
+fn open_links(app: &AppHandle, urls: &[url::Url]) {
+    let urls: Vec<String> = urls.iter().map(ToString::to_string).collect();
+    let started = app.try_state::<Started>().is_some_and(|state| state.0);
+    if started && deep_link::receive(app, &urls) {
+        if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+            bring_forward(&window, "Link");
+        }
+    }
+}
+
 /// Say that this build cannot start, then end the app once the message is answered. The
 /// window is hidden rather than closed, so the app stays alive while the message is open.
 /// The session is already none, so nothing can sign in meanwhile.
@@ -193,7 +218,8 @@ fn refuse_to_start(app: &AppHandle, error: &auth_commands::StartError) {
 pub fn run() {
     let builder = tauri::Builder::default()
         // First: a second launch hands over to the running app instead of starting
-        // another process that would refresh the same stored sign-in.
+        // another process that would refresh the same stored sign-in. A link it was
+        // started with reaches the deep-link plugin first.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
                 let _ = window.unminimize();
@@ -201,6 +227,8 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_opener::init())
+        // Used from Rust only (src/deep_link.rs); the WebView is granted none of its commands.
+        .plugin(tauri_plugin_deep_link::init())
         // Used from Rust only, for the start refusal. The plugin also replaces the WebView's
         // `window.alert` and `window.confirm` with calls into its commands, which the
         // capabilities do not grant, so they fail: the WebView must use its own dialogs.
@@ -232,6 +260,8 @@ pub fn run() {
             if let Some(error) = refused {
                 refuse_to_start(app.handle(), &error);
             }
+            // After `Started`, which says whether a link may bring the window forward.
+            follow_links(app.handle());
             // Ask before the OS ends the app (the macOS Dock's Quit, logging out, shutting
             // down) while unsent work would be lost.
             end_session::guard(app.handle());
@@ -279,6 +309,7 @@ pub fn run() {
             auth_commands::auth_switch,
             auth_commands::auth_sign_out,
             auth_commands::auth_open_workspace,
+            deep_link::deep_link_take,
             drafts::drafts_load,
             drafts::drafts_apply,
             drafts::drafts_purge,

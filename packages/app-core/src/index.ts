@@ -14,6 +14,7 @@ export {
 export { ComputerUseBar } from "./features/computer-use/host-controls";
 export { DRAFT_MAX_AGE_MS, type DraftAccount, type DraftStore, type StoredDraft } from "./features/conversation/draft-persistence";
 export { SIGN_OUT_CHANNEL } from "./features/conversation/verified-key";
+export type { DeepLink, DeepLinkHost } from "./features/deeplinks/follow";
 export { endAccountOnDevice } from "./features/start/end-account-on-device";
 export {
   type ManagedServer,
