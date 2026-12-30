@@ -34,6 +34,14 @@ For each gate: exact scenario/user/role/scope (synthetic IDs only), pinned Dewee
 
 See [multimodal design](../docs/MULTIMODAL-LIVE-WORKSPACE.md). No change to previously recorded gate evidence.
 
+## Computer Use broker: pause, grant stop, takeover during an action, relay pin
+
+Refs #12, #519. Container and CI evidence only (Linux x86_64, 2026-12-30): **no physical device and no macOS run**, and no gate or slice status above changes.
+
+- Run: `cargo test --locked --all-features`, `cargo test --locked -p dewee-device-host`, clippy with and without features, `cargo check` on Rust 1.80, clippy of the macOS provider cross-checked for `aarch64-apple-darwin`, and under Xvfb the X11 input-watch test and the Linux provider self-test.
+- Covered by fakes: takeover between typed chunks and drag steps (macOS and Linux providers), pause and per-grant stop during and between actions, and the pinned relay socket against a loopback TLS server with certificates made by the test (match, mismatch, a pin added while connected, a plain socket).
+- Not covered: a person really moving the mouse during an action on macOS or X11, a pinned connection through an operating system's own trust store to a real Gateway, and the desktop app sending `pause`, a grant stop or `pins` (it does not yet).
+
 ## Independent Adaptive Intelligence evidence (post-MVP)
 
 | Slice | Owner | Status |
@@ -43,11 +51,3 @@ See [multimodal design](../docs/MULTIMODAL-LIVE-WORKSPACE.md). No change to prev
 | V0/V2/V4/V6/V7 contracts/outcomes | #342 + owning Gateway issues | NOT TESTED |
 
 [Design and gates](../docs/ADAPTIVE-INTELLIGENCE.md). No existing acceptance status changed.
-
-## Computer Use broker: pause, grant stop, takeover during an action, relay pin
-
-Refs #12, #519. Container and CI evidence only (Linux x86_64, 2026-12-30): **no physical device and no macOS run**, and no gate or slice status above changes.
-
-- Run: `cargo test --locked --all-features`, `cargo test --locked -p dewee-device-host`, clippy with and without features, `cargo check` on Rust 1.80, clippy of the macOS provider cross-checked for `aarch64-apple-darwin`, and under Xvfb the X11 input-watch test and the Linux provider self-test.
-- Covered by fakes: takeover between typed chunks and drag steps (macOS and Linux providers), pause and per-grant stop during and between actions, and the pinned relay socket against a loopback TLS server with certificates made by the test (match, mismatch, a pin added while connected, a plain socket).
-- Not covered: a person really moving the mouse during an action on macOS or X11, a pinned connection through an operating system's own trust store to a real Gateway, and the desktop app sending `pause`, a grant stop or `pins` (it does not yet).
