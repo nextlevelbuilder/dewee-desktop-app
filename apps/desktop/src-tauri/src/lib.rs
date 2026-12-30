@@ -15,6 +15,7 @@ mod auth;
 mod auth_commands;
 mod browser;
 mod computer_use;
+mod drafts;
 mod end_session;
 mod server_trust_commands;
 mod updater;
@@ -227,6 +228,7 @@ pub fn run() {
             updater::check_after_launch(app.handle());
             app.manage(Started(refused.is_none()));
             app.manage(session);
+            app.manage(drafts::for_app(app.handle()));
             if let Some(error) = refused {
                 refuse_to_start(app.handle(), &error);
             }
@@ -277,6 +279,9 @@ pub fn run() {
             auth_commands::auth_switch,
             auth_commands::auth_sign_out,
             auth_commands::auth_open_workspace,
+            drafts::drafts_load,
+            drafts::drafts_apply,
+            drafts::drafts_purge,
             auth_commands::client_workspaces,
             auth_commands::client_agents,
             auth_commands::client_capabilities,

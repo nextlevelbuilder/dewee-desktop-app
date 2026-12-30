@@ -1,6 +1,8 @@
 import { DemoBadge, StateNotice } from "@dewee/ui";
 import { type ReactElement, type ReactNode, Suspense, useMemo } from "react";
 import { createBrowserRouter, createHashRouter, Link, Navigate, Outlet, type RouteObject, RouterProvider } from "react-router";
+import { configureDraftStore } from "./features/conversation/draft-persistence";
+import { DraftsRestored } from "./features/conversation/drafts-restored";
 import { WindowCloseGuard } from "./features/conversation/window-close-guard";
 import { SessionObserver, SessionScoped } from "./features/start/session-observer";
 import { ROUTES, type ScreenRoute } from "./routes";
@@ -94,7 +96,13 @@ const isBare = (r: ScreenRoute) => r.bare === true || CHROMELESS.has(r.id);
  * they were.
  */
 const scoped = (r: ScreenRoute, element: ReactElement): ReactElement =>
-  r.id === "login" ? element : <SessionScoped>{element}</SessionScoped>;
+  r.id === "login" ? (
+    element
+  ) : (
+    <SessionScoped>
+      <DraftsRestored fallback={<PageFallback />}>{element}</DraftsRestored>
+    </SessionScoped>
+  );
 
 /** The app's route tree: every route under the session observer. Exported for tests of the real tree. */
 export function buildRoutes(routes: readonly ScreenRoute[] = ROUTES, showDesign = SHOW_DESIGN_ROUTES): RouteObject[] {
@@ -118,9 +126,11 @@ export function buildRoutes(routes: readonly ScreenRoute[] = ROUTES, showDesign 
           // One shell layout for every shell screen, so navigating keeps the shell mounted.
           element: (
             <SessionScoped>
-              <AppShell>
-                <Outlet />
-              </AppShell>
+              <DraftsRestored fallback={<PageFallback />}>
+                <AppShell>
+                  <Outlet />
+                </AppShell>
+              </DraftsRestored>
             </SessionScoped>
           ),
           errorElement: <RouteError />,
@@ -155,6 +165,8 @@ function StatusGate({ children }: { children: ReactNode }) {
 }
 
 export function App({ runtime, router }: { runtime: Runtime; router: ReturnType<typeof createRouter> }) {
+  // Before any screen or sign-out: where this host keeps drafts across restarts.
+  configureDraftStore(runtime.drafts ?? null);
   // Transport outcomes drive the app-level states (rate limit, degraded, unsupported).
   const observed = useMemo<Runtime>(() => ({ ...runtime, transport: withAppStatus(runtime.transport) }), [runtime]);
   return (

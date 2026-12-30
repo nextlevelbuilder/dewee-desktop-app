@@ -3,7 +3,8 @@ import { onScopeChange } from "./scope";
 import { keepUntilSignOut, keyBelongsTo } from "./verified-key";
 
 /**
- * Composer drafts, kept for the app session in memory only; they are never written to storage.
+ * Composer drafts, held in memory. Where the host has a draft store, `draft-persistence.ts` also
+ * keeps the verified ones on the device so they survive a restart; this module writes nothing.
  *
  * - Under a verified identity (`useVerifiedKey`: server, account, user, workspace and the
  *   conversation) a draft is kept across workspace and account switches and comes back
@@ -22,6 +23,13 @@ export const MAX_DRAFT_CHARS = 1_000_000;
 
 const kept = new Map<string, string>();
 const scoped = new Map<string, string>();
+/** Verified keys written or removed here since the app started: what a late load never overwrites. */
+const written = new Set<string>();
+/** What goes with a kept draft and must come back with it (the agent of a first message). */
+const notes = new Map<string, string>();
+/** Verified keys whose draft must not be saved for now, such as a first message being sent. */
+const held = new Set<string>();
+let isSaved: (key: string) => boolean = () => false;
 const listeners = new Set<() => void>();
 const discardListeners = new Set<(keys: readonly string[]) => void>();
 
@@ -48,7 +56,12 @@ function put(map: Map<string, string>, key: string, text: string): void {
 keepUntilSignOut({
   keys: () => kept.keys(),
   discard(keys) {
-    for (const key of keys) kept.delete(key);
+    for (const key of keys) {
+      kept.delete(key);
+      written.delete(key);
+      notes.delete(key);
+      held.delete(key);
+    }
     changed();
     for (const l of discardListeners) l(keys);
   },
@@ -75,6 +88,7 @@ export function adoptDraft(verified: string | null, scopedKey: string): string {
   const earlier = scoped.get(scopedKey);
   if (earlier !== undefined) {
     scoped.delete(scopedKey);
+    written.add(verified);
     put(kept, verified, earlier);
   }
   return kept.get(verified) ?? "";
@@ -84,6 +98,7 @@ export function adoptDraft(verified: string | null, scopedKey: string): string {
 export function writeDraft(verified: string | null, scopedKey: string, text: string): void {
   if (verified) {
     scoped.delete(scopedKey);
+    written.add(verified);
     put(kept, verified, text);
   } else put(scoped, scopedKey, text);
 }
@@ -97,13 +112,16 @@ export function onDraftsDiscarded(listener: (keys: readonly string[]) => void): 
 }
 
 /**
- * Drafts a warning counts (see `unsent.ts`). Without an account: every draft, since all of
- * them live in memory and a reload or a closed window loses them. With one: what signing
- * that account out discards (its kept drafts and the current session's unverified ones).
+ * Drafts a warning counts (see `unsent.ts`). Without an account: every draft a reload or a closed
+ * window would lose, so not the ones saved on the device. With one: what signing that account out
+ * discards (its kept drafts, saved or not, and the current session's unverified ones).
  */
 export function draftCount(account?: SignedInAccount): number {
-  if (!account) return kept.size + scoped.size;
   let n = scoped.size;
+  if (!account) {
+    for (const key of kept.keys()) if (!isSaved(key)) n++;
+    return n;
+  }
   for (const key of kept.keys()) if (keyBelongsTo(key, account)) n++;
   return n;
 }
@@ -114,4 +132,45 @@ export function onDraftsChange(listener: () => void): () => void {
   return () => {
     listeners.delete(listener);
   };
+}
+
+/** The verified drafts held now, oldest write first. */
+export function keptDrafts(): Iterable<[string, string]> {
+  return kept.entries();
+}
+
+/** Puts a saved draft back, unless something was written under `key` since the app started. */
+export function restoreDraft(key: string, text: string, note: string): boolean {
+  if (written.has(key)) return false;
+  if (note) notes.set(key, note);
+  put(kept, key, text);
+  return true;
+}
+
+export const draftNote = (key: string): string => notes.get(key) ?? "";
+
+export function writeDraftNote(key: string, note: string): void {
+  if (draftNote(key) === note) return;
+  if (note) notes.set(key, note);
+  else notes.delete(key);
+  changed();
+}
+
+export const isDraftHeld = (key: string): boolean => held.has(key);
+
+export function holdDraft(key: string, hold: boolean): void {
+  if (held.has(key) === hold) return;
+  if (hold) held.add(key);
+  else held.delete(key);
+  changed();
+}
+
+/** Lets the persistence say which drafts are on the device as they read now. */
+export function setSavedDraftCheck(check: (key: string) => boolean): void {
+  isSaved = check;
+}
+
+/** Tells the listeners that what is saved changed, though no draft did. */
+export function savedDraftsChanged(): void {
+  changed();
 }

@@ -10,6 +10,7 @@ import { reportAttached } from "./attached-files";
 import { applyEdit, type Format, formatEdit, type Refusal, refusalOf } from "./composer-format";
 import { asTyped, isSnippet, lineCount, pasteLinkEdit, snippetName } from "./composer-paste";
 import { pasteMessages } from "./composer-paste-messages";
+import { DraftNotSaved } from "./draft-not-saved";
 import { adoptDraft, onDraftsDiscarded, peekDraft, writeDraft } from "./drafts";
 import { type ConvKey, PROBLEM_COPY } from "./file-problem-copy";
 import { FormatToolbar } from "./format-toolbar";
@@ -444,6 +445,7 @@ export function Composer({
         <div className="small" role="alert" style={{ color: "var(--danger)", display: files.tooMany ? undefined : "none" }}>
           {files.tooMany ? t("tooManyFiles") : ""}
         </div>
+        <DraftNotSaved draftKey={verified} text={text} />
         <div className="row cv-write">
           <label className="grow">
             <span className="sr">{t("messageLabel")}</span>

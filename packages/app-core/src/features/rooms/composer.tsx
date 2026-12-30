@@ -5,6 +5,7 @@ import { isComposingKey } from "../../shared/composing-key";
 import { useSession } from "../../shell/session";
 import { bindingMatches, COMPOSER_SHORTCUTS } from "../../shell/shortcut-registry";
 import { applyEdit, type Format, formatEdit, type Refusal, refusalOf } from "../conversation/composer-format";
+import { DraftNotSaved } from "../conversation/draft-not-saved";
 import { adoptDraft, onDraftsDiscarded, peekDraft, writeDraft } from "../conversation/drafts";
 import { FormatToolbar } from "../conversation/format-toolbar";
 import { convMessages } from "../conversation/messages";
@@ -227,6 +228,7 @@ export function RoomComposer({
             )}
           </div>
         )}
+        <DraftNotSaved draftKey={verified} text={text} />
         {asked && <div className="small">{t("asksAgent", { name: asked })}</div>}
         {unasked && (
           <div className="row wrap small">

@@ -2,6 +2,7 @@
 //! with validated input; there is no generic request or proxy command, and no command
 //! returns a token.
 
+use crate::drafts::Drafts;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -49,6 +50,11 @@ pub const SESSION_EVENT: &str = "dewee://session";
 pub struct Session(Option<Arc<SessionManager>>);
 
 impl Session {
+    /// Who is signed in, when this build signs anyone in.
+    pub(crate) fn view(&self) -> Option<SessionView> {
+        self.0.as_deref().map(|manager| manager.snapshot().session)
+    }
+
     fn auth(&self) -> Result<&SessionManager, AuthError> {
         self.0
             .as_deref()
@@ -336,9 +342,15 @@ pub async fn auth_switch(
 #[tauri::command]
 pub async fn auth_sign_out(
     session: State<'_, Session>,
+    drafts: State<'_, Arc<Drafts>>,
     account_id: String,
 ) -> Result<Option<SignedOutNotice>, AuthError> {
-    Ok(session.auth()?.sign_out(&account_id).await?)
+    let notice = session.auth()?.sign_out(&account_id).await?;
+    // The host deletes the account's saved drafts itself, whatever the page does next.
+    if let Err(error) = drafts.purge(&account_id) {
+        eprintln!("Sign-out: the saved drafts were not deleted: {error:?}");
+    }
+    Ok(notice)
 }
 
 /// Opens a workspace for the signed-in account when the server lists it as open and the account
