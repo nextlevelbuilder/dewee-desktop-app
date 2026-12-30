@@ -190,6 +190,9 @@ pub trait Backend {
     fn displays(&self) -> Vec<DisplayInfo>;
     /// The windows of identified apps, frontmost first. Empty on Wayland.
     fn windows(&self) -> Vec<WindowInfo>;
+    /// The apps drawing anything on screen, panels, popups and tool windows included (see
+    /// `DesktopProvider::drawn_apps`). `None` when it cannot be told.
+    fn drawn_apps(&self) -> Option<Vec<AppId>>;
     /// What a pointer event at `at` would land on, read from the OS now.
     fn window_at(&self, at: OsPoint) -> Hit;
     /// Where key events go now, read from the OS. `None` when it cannot be read or the

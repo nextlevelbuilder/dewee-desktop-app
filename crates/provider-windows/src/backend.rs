@@ -191,6 +191,9 @@ pub trait Backend {
     fn displays(&self) -> Vec<DisplayInfo>;
     /// The app windows, frontmost first.
     fn windows(&self) -> Vec<WindowInfo>;
+    /// The apps drawing anything on screen, panels, popups and tool windows included (see
+    /// `DesktopProvider::drawn_apps`). `None` when it cannot be told.
+    fn drawn_apps(&self) -> Option<Vec<AppId>>;
     /// The apps with such a window.
     fn apps(&self) -> Vec<AppInfo>;
     /// The process of a running app, or `None` when it is not running.

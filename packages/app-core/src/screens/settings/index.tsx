@@ -1,4 +1,5 @@
 import { ComputerUseSection } from "../../features/computer-use/host-controls";
+import { ComputerPolicySection } from "../../features/computer-use/policy-section";
 import { BUILD_VERSION } from "../../features/start/build-info";
 import { PageHeader } from "../../features/start/page-header";
 import { useT } from "../../runtime";
@@ -23,6 +24,7 @@ export default function SettingsScreen({ version = BUILD_VERSION }: { version?: 
           <AppearanceSection />
           <DeviceSection />
           <ComputerUseSection />
+          <ComputerPolicySection />
           <SessionsSection version={shownVersion} />
           <ServerTrustSection />
           <UpdateSection version={shownVersion} />

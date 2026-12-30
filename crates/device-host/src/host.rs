@@ -571,7 +571,9 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         let epoch = session.policy_epoch;
         let policy = match &session.policy {
             WorkspacePolicy::NotOffered => authority(epoch),
-            WorkspacePolicy::Read(p) if p.policy_epoch == epoch => governed(epoch, &p.capabilities),
+            WorkspacePolicy::Read(p) if p.policy_epoch == epoch => {
+                governed(epoch, &p.capabilities, &p.rules)
+            }
             WorkspacePolicy::Read(_) | WorkspacePolicy::Unread => unread(epoch),
         };
         Connection {

@@ -6,6 +6,7 @@
 
 pub mod agent_changes;
 pub mod api;
+pub mod computer_policy;
 pub mod devbox_control;
 pub mod file_tokens;
 pub mod files;

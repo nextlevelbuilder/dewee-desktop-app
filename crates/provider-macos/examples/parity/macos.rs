@@ -622,6 +622,10 @@ impl Backend for Tap {
         self.inner.windows()
     }
 
+    fn drawn_apps(&self) -> Option<Vec<AppId>> {
+        self.inner.drawn_apps()
+    }
+
     fn window_stack(&self) -> Option<Vec<StackedWindow>> {
         self.inner.window_stack()
     }

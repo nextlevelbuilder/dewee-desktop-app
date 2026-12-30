@@ -36,6 +36,7 @@ mod grant_request;
 mod plain_text;
 mod provider;
 mod session;
+mod workspace_rules;
 
 #[cfg(any(test, feature = "fake"))]
 mod fake;
@@ -77,6 +78,7 @@ pub use provider::{
     WindowInfo,
 };
 pub use session::{Clock, ControlSession, Enablement, Received, Request, RunError};
+pub use workspace_rules::RuleRisk;
 
 #[cfg(test)]
 mod session_tests;

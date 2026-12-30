@@ -163,7 +163,16 @@ What this release of the broker does, against a Gateway that serves the workspac
 - The first request for desktop access names every desktop action the device supports and the policy allows, in one prompt with control access, stated as plain capabilities. An agent may ask only to look; a later click or keystroke then asks again. The clipboard and folders keep their own consent.
 - A Gateway without the policy answers the read as an unknown method, and the broker behaves as before.
 
-Rules per agent, application, resource or device are not part of it, and neither CCP nor the desktop app has a screen to edit it yet.
+#### Rules for agents and applications
+
+Owners and admins can also add rules that `ask` or `deny` for one agent, computer, application, folder, capability, action or risk level (high: writing files and reading the clipboard; medium: other changes; low: looking and listing). A rule only narrows, and the strictest result wins.
+
+- The broker reads the rules that apply to it right after the policy, and counts the policy as read only with the rules of the same epoch. A Gateway without the rules method holds none.
+- An application a rule names is kept out of whole-desktop access, whether the rule asks or denies: its windows are not listed, focused, clicked or typed into, and the screen is not captured while one is on it. Where the system cannot say which application owns a window (Wayland), those actions are refused altogether. An application that a rule asks about is used through access to that application alone, where each command is approved.
+- A screen, display or region is also not captured while the application draws a panel, popup or tool window there, which `windows.list` leaves out. A rule does not cover its notifications or menu bar items, or text already copied from it.
+- A rule names an application by the id the computer reports. On Linux that id can differ with how the application was started (its desktop entry or its executable's name), so name both where both can happen.
+
+Owners and admins see and change the preset, the capabilities and the rules in Settings, on the web and in Desktop, where the Gateway offers it (`computer_policy` in the capability read); members are told who can. Saving a change ends every live grant, and the screen says so before it sends. A rule on a shared folder or on one single action is shown there but added with the `dewee` CLI, the API or MCP, since folder ids belong to the device that shares them.
 
 ## UX and privacy
 

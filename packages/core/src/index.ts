@@ -5,6 +5,7 @@ export * from "./chat-file";
 export * from "./chat-media";
 export * from "./classify-error";
 export * from "./client-relay";
+export * from "./computer-policy";
 export * from "./connector-reconnect";
 export * from "./core-catalog";
 export * from "./core-catalog-signature";

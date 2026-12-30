@@ -160,7 +160,7 @@ impl<B: Backend> MacProvider<B> {
     /// go to. [`ProviderError::TargetGone`] when the constrained app is not running.
     fn start(&self, focus: &FocusConstraint) -> Result<Progress, ProviderError> {
         let to = match focus {
-            FocusConstraint::Device => None,
+            FocusConstraint::Device | FocusConstraint::Except(_) => None,
             FocusConstraint::App(app) => {
                 Some(self.backend.app_pid(app).ok_or(ProviderError::TargetGone)?)
             }
@@ -922,6 +922,10 @@ impl<B: Backend> DesktopProvider for MacProvider<B> {
 
     fn displays(&self) -> Vec<DisplayInfo> {
         self.backend.displays()
+    }
+
+    fn drawn_apps(&self) -> Option<Vec<AppId>> {
+        self.backend.drawn_apps()
     }
 
     fn display_generation(&self) -> u64 {

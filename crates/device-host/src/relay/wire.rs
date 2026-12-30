@@ -13,7 +13,7 @@
 //! the protocol's strict reader and refuses unknown members, as the Gateway does on its
 //! side.
 
-use dewee_desktop_control::{Capability, DisplayInfo};
+use dewee_desktop_control::{Capability, DisplayInfo, RuleRisk};
 use dewee_device_protocol::{
     strict, ActionName, AgentId, CommandId, DeviceId, GrantId, Mode, RequestId, ResourceRef,
     SessionId,
@@ -42,6 +42,8 @@ pub mod names {
     /// The workspace policy as it applies to this installation. Asking for it also tells
     /// the Gateway this broker shows policy approvals.
     pub const DEVICE_POLICY: &str = "computer.device.policy";
+    /// The workspace rules of that policy that apply to this installation.
+    pub const DEVICE_RULES: &str = "computer.device.rules";
     /// The person's answer to an approval request, from the native approval prompt.
     pub const APPROVAL_RESOLVE: &str = "computer.approval.resolve";
     /// The Gateway asks the person to approve one command before it is sent.
@@ -245,6 +247,132 @@ pub struct DevicePolicy {
     pub preset: Preset,
     /// The effect on each capability.
     pub capabilities: CapabilityEffects,
+    /// The workspace rules that apply to this installation, read with their own method
+    /// (`computer.device.rules`): never part of this answer.
+    #[serde(skip)]
+    pub rules: Vec<DeviceRule>,
+}
+
+/// The most rules a workspace policy holds.
+pub const MAX_POLICY_RULES: usize = 50;
+
+/// What a workspace rule does. A rule only narrows: there is no `allow`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleEffect {
+    /// Each matching command needs the person's approval on this device.
+    Ask,
+    /// Matching commands are refused.
+    Deny,
+}
+
+/// The capability a rule selects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleCapability {
+    /// Seeing the screen.
+    Screen,
+    /// Pointer, keyboard, apps and windows.
+    Input,
+    /// Reading the clipboard.
+    ClipboardRead,
+    /// Writing the clipboard.
+    ClipboardWrite,
+    /// Listing and reading files.
+    FilesRead,
+    /// Writing files.
+    FilesWrite,
+}
+
+impl RuleCapability {
+    /// The capability it names.
+    pub fn capability(self) -> Capability {
+        match self {
+            Self::Screen => Capability::Screen,
+            Self::Input => Capability::Input,
+            Self::ClipboardRead => Capability::ClipboardRead,
+            Self::ClipboardWrite => Capability::ClipboardWrite,
+            Self::FilesRead => Capability::FilesRead,
+            Self::FilesWrite => Capability::FilesWrite,
+        }
+    }
+}
+
+/// The risk a rule selects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RiskName {
+    /// Looking and listing.
+    Low,
+    /// Changing the computer.
+    Medium,
+    /// Writing files and reading the clipboard.
+    High,
+}
+
+impl RiskName {
+    /// The risk it names.
+    pub fn risk(self) -> RuleRisk {
+        match self {
+            Self::Low => RuleRisk::Low,
+            Self::Medium => RuleRisk::Medium,
+            Self::High => RuleRisk::High,
+        }
+    }
+}
+
+/// One workspace rule as this installation reads it (`DeviceRule`): every selector it
+/// names must match a command; an absent one matches anything.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceRule {
+    /// Ask or deny.
+    pub effect: RuleEffect,
+    /// The agent.
+    #[serde(default)]
+    pub agent_id: Option<AgentId>,
+    /// `app:<app_id>` or `folder:<folder_id>`.
+    #[serde(default)]
+    pub resource: Option<ResourceRef>,
+    /// The capability.
+    #[serde(default)]
+    pub capability: Option<RuleCapability>,
+    /// The action's wire name.
+    #[serde(default)]
+    pub action: Option<String>,
+    /// The risk.
+    #[serde(default)]
+    pub risk: Option<RiskName>,
+}
+
+/// The answer to `computer.device.rules` (`DeviceRules`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceRules {
+    /// This installation.
+    pub device_id: DeviceId,
+    /// The policy epoch they were read for.
+    pub policy_epoch: u64,
+    /// The rules.
+    pub rules: Vec<DeviceRule>,
+}
+
+impl DeviceRules {
+    /// Reads an answer for `device`. `None` when it does not have the contract's shape,
+    /// names another installation, or holds a rule on a resource that is neither an
+    /// application nor a folder.
+    pub fn read(bytes: &[u8], device: &DeviceId) -> Option<Self> {
+        let rules: Self = body(bytes)?;
+        let known = |r: &DeviceRule| {
+            r.resource.as_ref().map_or(true, |x| {
+                x.as_str().starts_with("app:") || x.as_str().starts_with("folder:")
+            })
+        };
+        (&rules.device_id == device
+            && rules.rules.len() <= MAX_POLICY_RULES
+            && rules.rules.iter().all(known))
+        .then_some(rules)
+    }
 }
 
 impl DevicePolicy {
@@ -846,6 +974,35 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn the_device_rules_read_the_pinned_fixtures() {
+        let device = DeviceId::new("0193a5b0-7000-4000-8000-0000000000d1").unwrap();
+        let answer = fixture("response.computer.device.rules.json");
+        let read = DeviceRules::read(&answer, &device).unwrap();
+        assert_eq!((read.policy_epoch, read.rules.len()), (4, 6));
+        assert_eq!(read.rules[0].effect, RuleEffect::Deny);
+        assert_eq!(read.rules[3].risk, Some(RiskName::Medium));
+        assert!(DeviceRules::read(&with_extra_member(&answer), &device).is_none());
+        let other = DeviceId::new("dev-2").unwrap();
+        assert!(DeviceRules::read(&answer, &other).is_none());
+        assert!(DeviceRules::read(
+            &fixture("invalid.response.computer.device.rules.allow_effect.json"),
+            &device
+        )
+        .is_none());
+        // A rule that selects no action is one the Gateway refuses to store; read here it
+        // narrows nothing.
+        let effects = DevicePolicy::read(&fixture("response.computer.device.policy.json"), &device)
+            .unwrap()
+            .capabilities;
+        let narrowed = |rules: &[DeviceRule]| crate::relay::governed(4, &effects, rules);
+        let empty = DeviceRules::read(
+            &fixture("invalid.response.computer.device.rules.matches_nothing.json"),
+            &device,
+        );
+        assert!(empty.map_or(true, |r| narrowed(&r.rules) == narrowed(&[])));
     }
 
     #[test]

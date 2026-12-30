@@ -149,6 +149,15 @@ impl Backend for TestBackend {
     fn windows(&self) -> Vec<WindowInfo> {
         self.windows.borrow().clone()
     }
+    fn drawn_apps(&self) -> Option<Vec<AppId>> {
+        Some(
+            self.windows
+                .borrow()
+                .iter()
+                .map(|w| w.app.clone())
+                .collect(),
+        )
+    }
     fn window_stack(&self) -> Option<Vec<StackedWindow>> {
         if self.stack_unreadable {
             return None;

@@ -15,6 +15,7 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::auth::agent_changes::AgentChangeRequest;
 use crate::auth::api::{Api, Progress, StreamFrame};
+use crate::auth::computer_policy::ComputerPolicyRequest;
 use crate::auth::devbox_control::DevboxControlRequest;
 use crate::auth::files;
 use crate::auth::issuer::{self, Issuer};
@@ -506,6 +507,26 @@ pub async fn client_usage_caps(
         .relay()?
         .usage_caps(&workspace_id, request_id.as_deref())
         .await
+}
+
+#[tauri::command]
+pub async fn client_computer_policy(
+    session: State<'_, Session>,
+    workspace_id: String,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .computer_policy(&workspace_id, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_computer_policy_write(
+    session: State<'_, Session>,
+    request: ComputerPolicyRequest,
+) -> Result<Value, ClientError> {
+    session.relay()?.computer_policy_write(&request).await
 }
 
 #[tauri::command]

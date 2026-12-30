@@ -19,6 +19,7 @@ import {
   chatErrorShape,
   chatFileOpenOf,
   chatTurnOf,
+  computerPolicyChangeOf,
   connectorReconnectOf,
   type DevboxAction,
   defineMessages,
@@ -454,6 +455,12 @@ export function createDesktopChat(
         case "usage.caps.delete": {
           const write = capWriteOf(method, raw);
           return (await relay.usageCapWrite({ workspaceId: await sideEffectWorkspace(), ...write })) as T;
+        }
+        case "computer.policy.get":
+          return (await relay.computerPolicy(await workspace(signal), { signal })) as T;
+        case "computer.policy.set": {
+          const change = computerPolicyChangeOf(raw);
+          return (await relay.computerPolicyWrite({ workspaceId: await sideEffectWorkspace(), change })) as T;
         }
         case "quota.usage":
           return mapUsageCaps(await relay.usageCaps(await workspace(signal), { signal })) as T;

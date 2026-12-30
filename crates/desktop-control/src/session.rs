@@ -5,6 +5,7 @@ use crate::capture::CaptureRegistry;
 use crate::command::check_command;
 use crate::files::{check_files_command, is_files_command, FolderProvider};
 use crate::provider::{ActionOutput, DesktopProvider, FocusConstraint, Frame, ProviderError};
+use crate::workspace_rules::{keep_out, AppRules};
 use dewee_device_broker::{
     execute_guarded, Admission, Approval, AuthorityContext, GrantStore, Policy, PolicyRequest,
     ResolveTarget, Resolved, Risk, TargetState,
@@ -316,6 +317,12 @@ impl<P: DesktopProvider> ControlSession<P> {
         }
         let action = check_command(cmd)?;
         let focus = FocusConstraint::for_command(cmd)?;
+        let AppRules { policy, excluded } = AppRules::for_command(policy, cmd, &action);
+        let except = (!excluded.is_empty()).then_some(FocusConstraint::Except(excluded));
+        let focus = match (&except, focus) {
+            (Some(except), FocusConstraint::Device) => except.clone(),
+            (_, focus) => focus,
+        };
         let provider = self.provider.get_mut();
         if !provider.info().actions.contains(&action.name()) {
             return Err(FailureCode::UnsupportedEnvironment.into());
@@ -336,8 +343,16 @@ impl<P: DesktopProvider> ControlSession<P> {
                 .map_err(|e| RunError::Refused(e.code()))?,
             None => Vec::new(),
         };
+        // A rule keeps an application out only where its windows can be told apart.
+        if let Some(except) = &except {
+            let provider = self.provider.get_mut();
+            if !provider.info().reads_window_owners {
+                return Err(FailureCode::PolicyDenied.into());
+            }
+            keep_out(provider, &action, &points, &focus, except)?;
+        }
         let pass = store.decide(
-            policy,
+            policy.as_ref(),
             &PolicyRequest {
                 command_id: cmd.command_id.clone(),
                 workspace: cmd.tenant_id.clone(),
@@ -407,6 +422,9 @@ impl<P: DesktopProvider> ControlSession<P> {
         let output = outcome?;
         match (&action, output) {
             (DesktopAction::Capture { .. }, ActionOutput::Frame(frame)) => {
+                if let Some(except) = &except {
+                    keep_out(self.provider.get_mut(), &action, &points, &focus, except)?;
+                }
                 // A capture id comes from the OS's secure random source; without one the
                 // capture cannot be named, and it had no effect.
                 let capture_id = self
@@ -424,6 +442,12 @@ impl<P: DesktopProvider> ControlSession<P> {
             // the provider ran, so the outcome is unknown.
             (DesktopAction::Capture { .. }, _) | (_, ActionOutput::Frame(_)) => {
                 Err(RunError::OutcomeUnknown)
+            }
+            (_, ActionOutput::Windows(mut windows)) => {
+                if let Some(except) = &except {
+                    windows.retain(|w| !except.excludes(&w.app));
+                }
+                Ok(ActionOutput::Windows(windows))
             }
             (_, output) => Ok(output),
         }

@@ -442,6 +442,10 @@ impl<P: Portal> Backend for WaylandSystem<P> {
         Vec::new()
     }
 
+    fn drawn_apps(&self) -> Option<Vec<AppId>> {
+        None
+    }
+
     fn window_at(&self, _at: OsPoint) -> Hit {
         Hit::Unreadable
     }

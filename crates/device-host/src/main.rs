@@ -178,8 +178,8 @@ mod platform {
 mod platform {
     use super::common::{code, events, options};
     use dewee_desktop_control::{
-        ActionOutput, DesktopAction, DesktopProvider, DisplayInfo, FocusConstraint, Frame, OsPoint,
-        ProviderError, ProviderInfo,
+        ActionOutput, AppId, DesktopAction, DesktopProvider, DisplayInfo, FocusConstraint, Frame,
+        OsPoint, ProviderError, ProviderInfo,
     };
     use dewee_device_broker::TargetState;
     use dewee_device_host::host::{run, HostOptions, ProviderSetup};
@@ -259,6 +259,10 @@ mod platform {
 
         fn displays(&self) -> Vec<DisplayInfo> {
             each!(self, p => p.displays())
+        }
+
+        fn drawn_apps(&self) -> Option<Vec<AppId>> {
+            each!(self, p => p.drawn_apps())
         }
     }
 
@@ -393,8 +397,8 @@ mod platform {
 mod platform {
     use super::common::{code, events, options};
     use dewee_desktop_control::{
-        ActionOutput, DesktopAction, DesktopProvider, DisplayInfo, FocusConstraint, Frame, OsPoint,
-        ProviderError, ProviderInfo,
+        ActionOutput, AppId, DesktopAction, DesktopProvider, DisplayInfo, FocusConstraint, Frame,
+        OsPoint, ProviderError, ProviderInfo,
     };
     use dewee_device_broker::TargetState;
     use dewee_device_host::host::{run, HostOptions, ProviderSetup};
@@ -489,6 +493,10 @@ mod platform {
 
         fn displays(&self) -> Vec<DisplayInfo> {
             self.provider.displays()
+        }
+
+        fn drawn_apps(&self) -> Option<Vec<AppId>> {
+            self.provider.drawn_apps()
         }
     }
 

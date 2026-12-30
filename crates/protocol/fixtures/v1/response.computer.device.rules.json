@@ -1,0 +1,33 @@
+{
+  "device_id": "0193a5b0-7000-4000-8000-0000000000d1",
+  "policy_epoch": 4,
+  "rules": [
+    {
+      "effect": "deny",
+      "resource": "app:com.example.vault"
+    },
+    {
+      "effect": "ask",
+      "agent_id": "0193a5b0-7000-4000-8000-0000000000a1",
+      "resource": "app:com.example.mail"
+    },
+    {
+      "effect": "deny",
+      "agent_id": "0193a5b0-7000-4000-8000-0000000000a1",
+      "capability": "clipboard_write"
+    },
+    {
+      "effect": "ask",
+      "risk": "medium"
+    },
+    {
+      "effect": "deny",
+      "action": "keyboard.key"
+    },
+    {
+      "effect": "ask",
+      "resource": "folder:fld-aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "action": "files.read"
+    }
+  ]
+}

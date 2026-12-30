@@ -129,6 +129,12 @@ export const CLIENT_METHODS = [
   "devices.revoke",
   "devices.grants.list",
   "devices.grants.revoke",
+  // The open workspace's Computer Use policy (`GET` and `PUT …/computer/policy`), for its owner or
+  // an admin, under this client's own method names. `computer.policy.get` takes nothing;
+  // `computer.policy.set` takes `{change}` (see `computerPolicyChangeOf`). Both answer the policy
+  // (`parseComputerPolicy`). A change ends every live grant, so it is sent once.
+  "computer.policy.get",
+  "computer.policy.set",
   // The DevBoxes this person may read (`GET .../devboxes`, takes nothing) and the recent tasks of one
   // (`GET .../devboxes/{id}/tasks`, takes `{devboxId}`): served routes under this client's own method
   // names. Both answer the server's JSON unchanged (`devbox-routes.ts` reads it); neither wakes a box.

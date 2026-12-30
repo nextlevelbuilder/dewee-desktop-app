@@ -113,6 +113,10 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
   // The workspace's Computer Use switch. The server reports it at the top level of the read,
   // beside `features`, as `computer_use: {state}`; `parseCapabilityRead` files it under this name.
   "computer-use": ["computer_use"],
+  // The workspace's Computer Use policy, for its owner or an admin: reported beside `features`, as
+  // `computer_policy: {state}`, and filed under this name. The server reports it only where Computer
+  // Use is on for the workspace.
+  "computer-policy": ["computer_policy"],
   // Desktop (Computer Use) grants on the Devices screen, behind the same top-level switch.
   "desktop-grants": ["computer_use"],
   // The Devices screen: the devices group (the person's own devices and the grants on them, each
@@ -165,6 +169,8 @@ export function parseCapabilityRead(raw: unknown): ServerFeatures | null {
   // `features.computer_use`, which the server does not send. Missing stays unreported (gated).
   if (isRec(raw.computer_use)) out.computer_use = stateOf(raw.computer_use);
   else delete out.computer_use;
+  if (isRec(raw.computer_policy)) out.computer_policy = stateOf(raw.computer_policy);
+  else delete out.computer_policy;
   // Operations a server added without an entry of their own are known by its contract version.
   delete out.room_update;
   const version = typeof raw.contract_version === "string" ? raw.contract_version : "";
@@ -255,11 +261,13 @@ export function resolveFeature(id: FeatureId, features: ServerFeatures): { avail
  * for it. The server publishes no such signal before sign-in, and one that does not know a scope
  * refuses the whole sign-in, so the only proof is its own task stop entry: a server without the
  * scope reports it `unsupported`. The group must be `on` too, since a server lists a group's
- * children only then. A member the server would refuse anyway (`forbidden`) is not asked for it.
+ * children only then. A `computer_policy` entry is proof too: that route is served under the scope.
+ * A member the server would refuse anyway (`forbidden`) is not asked for it.
  */
 export function takesWorkspaceControls(features: ServerFeatures): boolean {
   const stop = features["work.task_stop"];
-  return features.work === "on" && (stop === "on" || stop === "scope_required");
+  const policy = features.computer_policy;
+  return (features.work === "on" && (stop === "on" || stop === "scope_required")) || policy === "on" || policy === "scope_required";
 }
 
 /** The relay's own error code, as the web BFF (`relayCode`) or the desktop host (`relay_code`) carries it. */

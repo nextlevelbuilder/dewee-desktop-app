@@ -275,6 +275,11 @@ impl Backend for System {
         shell::Shell::new(self.integrity).windows()
     }
 
+    fn drawn_apps(&self) -> Option<Vec<AppId>> {
+        dpi_aware();
+        Some(shell::Shell::new(self.integrity).drawn_apps())
+    }
+
     fn apps(&self) -> Vec<AppInfo> {
         dpi_aware();
         shell::Shell::new(self.integrity).apps()

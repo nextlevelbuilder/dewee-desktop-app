@@ -8,6 +8,7 @@
 import { type AgentCreateBody, type AgentToolsBody, agentCreateBody, agentToolsBody, isAgentRef } from "./agent-change-routes";
 import { agentFileBaseName, deliveredFilePath, type FileOpenParams, isAgentFilePath, sentFilePath, withoutFileTokens } from "./chat-file";
 import { mediaFileName, shownFileName } from "./chat-media";
+import { type ComputerPolicyChange, computerPolicyChange } from "./computer-policy";
 import { RECONNECT_KEY } from "./connector-reconnect";
 import { DEVBOX_NOT_SENT, type DevboxAction, type DevboxActionBody, devboxActionBody, isDevboxId } from "./devbox-routes";
 import { isDeviceRevokeKey, isDeviceRouteId } from "./device-routes";
@@ -1297,6 +1298,13 @@ export function capWriteOf(method: "usage.caps.create" | "usage.caps.update" | "
   const policy = capUpdateBody(p.policy);
   if (!policy) throw invalidRead("The change is not valid.");
   return { kind: "update", policyId: p.policyId, policy };
+}
+
+/** `computer.policy.set` params (`{change}`), checked and built again before any request. */
+export function computerPolicyChangeOf(raw: unknown): ComputerPolicyChange {
+  const change = computerPolicyChange(isRec(raw) ? raw.change : undefined);
+  if (!change) throw invalidRead("The policy change is not valid.");
+  return change;
 }
 
 /** `setup.actions.list` params (`{sessionKey, status?}`), checked before any request. */

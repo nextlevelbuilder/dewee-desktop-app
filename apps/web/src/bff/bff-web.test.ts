@@ -941,6 +941,24 @@ describe("transport", () => {
     expect(sent.map((c) => [c.path, c.body, c.headers.get("content-type")])).toEqual([[path, { enabled: false }, "application/json"]]);
   });
 
+  it("reads and changes the workspace Computer Use policy", async () => {
+    const path = "/bff/api/workspaces/ws_1/computer/policy";
+    const { parts, bff } = await boot({
+      [`GET ${path}`]: () => Response.json({ preset: "adaptive" }),
+      [`PUT ${path}`]: () => Response.json({ preset: "strict", changed: true }),
+    });
+    const t = parts.parts.transport;
+    await t.request("computer.policy.get");
+    await t.request("computer.policy.set", { change: { preset: "strict" } });
+    const before = bff.calls.length;
+    await expect(t.request("computer.policy.set", { change: { preset: "off" } })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(bff.calls.length).toBe(before);
+    expect(bff.calls.filter((c) => c.path === path).map((c) => [c.method, c.body, c.headers.get("content-type")])).toEqual([
+      ["GET", undefined, null],
+      ["PUT", { preset: "strict" }, "application/json"],
+    ]);
+  });
+
   it("reads a chosen period's usage with the range the screen sends, and refuses half a range before asking", async () => {
     const usage = "/bff/api/workspaces/ws_1/usage?from=2026-11-01T00%3A00%3A00Z&to=2026-12-01T00%3A00%3A00Z&group_by=agent";
     const { parts, bff } = await boot({

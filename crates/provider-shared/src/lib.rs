@@ -267,6 +267,7 @@ pub fn keys_allowed(focus: &FocusConstraint, to: &KeyboardFocus) -> bool {
         FocusConstraint::Device => true,
         FocusConstraint::Window(id) => to.window.as_ref() == Some(id),
         FocusConstraint::App(app) => to.app == *app,
+        FocusConstraint::Except(_) => !focus.excludes(&to.app),
     }
 }
 
@@ -278,6 +279,7 @@ pub fn hit_allowed(focus: &FocusConstraint, hit: Option<&StackedWindow>) -> bool
         (FocusConstraint::Device, _) => true,
         (FocusConstraint::Window(id), Some(w)) => w.id == *id && w.app.is_some(),
         (FocusConstraint::App(app), Some(w)) => w.app.as_ref() == Some(app),
+        (FocusConstraint::Except(_), Some(w)) => w.app.as_ref().is_some_and(|a| !focus.excludes(a)),
         (_, None) => false,
     }
 }

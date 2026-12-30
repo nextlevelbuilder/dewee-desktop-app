@@ -362,6 +362,7 @@ impl Gateway {
                         answer_policy: true,
                         closed: false,
                         policy: None,
+                        rules: None,
                         displays: reported(&FakeProvider::default().displays),
                     });
                 }
@@ -394,6 +395,9 @@ struct Peer<S: Read + Write = TcpStream> {
     /// The workspace policy's effects and epoch, answered as asked for. `None` is a Gateway
     /// without `computer.device.policy`.
     policy: Option<(u64, Value)>,
+    /// The workspace rules and the epoch they are answered for, asked for after each
+    /// policy. `None` is a Gateway without `computer.device.rules`.
+    rules: Option<(u64, Value)>,
     /// The displays the attach must report.
     displays: Value,
 }
@@ -418,6 +422,15 @@ impl<S: Read + Write> Peer<S> {
                                 &frame,
                                 json!({"device_id": DEVICE, "policy_epoch": epoch,
                                        "preset": "adaptive", "capabilities": capabilities}),
+                            ),
+                            None => self.fail(&frame, "INVALID_REQUEST"),
+                        }
+                    } else if frame["method"] == "computer.device.rules" && self.answer_policy {
+                        assert_eq!(frame["params"], json!({"device_id": DEVICE}));
+                        match self.rules.clone() {
+                            Some((epoch, rules)) => self.ok(
+                                &frame,
+                                json!({"device_id": DEVICE, "policy_epoch": epoch, "rules": rules}),
                             ),
                             None => self.fail(&frame, "INVALID_REQUEST"),
                         }
@@ -2373,6 +2386,7 @@ impl TlsGateway {
                         answer_policy: true,
                         closed: false,
                         policy: None,
+                        rules: None,
                         displays: reported(&FakeProvider::default().displays),
                     });
                 }
@@ -2545,12 +2559,20 @@ fn effects(input: &str) -> Value {
 
 /// A broker attached to a Gateway that states `policy` for [`EPOCH`].
 fn attached_under(policy: Value) -> (Broker, Gateway, Peer, VerifyingKey) {
+    attached_with_rules(policy, None)
+}
+
+fn attached_with_rules(
+    policy: Value,
+    rules: Option<(u64, Value)>,
+) -> (Broker, Gateway, Peer, VerifyingKey) {
     let mut broker = Broker::start(FakeProvider::default());
     let key = broker.public_key();
     let gateway = Gateway::new();
     broker.connect(&gateway.url());
     let mut peer = gateway.accept();
     peer.policy = Some((EPOCH, policy));
+    peer.rules = rules;
     peer.attach(&key, GENERATION, "running", json!([]));
     broker.expect(&mut Some(&mut peer), is_state("attached"));
     (broker, gateway, peer, key)
@@ -2719,6 +2741,8 @@ fn a_new_policy_epoch_holds_commands_until_its_policy_is_read() {
         json!({"device_id": DEVICE, "policy_epoch": EPOCH + 1, "preset": "strict",
                "capabilities": effects("deny")}),
     );
+    let rules = peer.expect("computer.device.rules");
+    peer.fail(&rules, "INVALID_REQUEST");
     let until = Instant::now() + WAIT;
     let mut n = 1;
     loop {
@@ -2731,6 +2755,82 @@ fn a_new_policy_epoch_holds_commands_until_its_policy_is_read() {
         assert_eq!(outcome["code"], "busy", "{outcome}");
         assert!(Instant::now() < until, "the policy was never applied");
     }
+    broker.finish();
+}
+
+/// Types under a grant of `keyboard.type` and returns the outcome.
+fn typed_under(broker: &mut Broker, peer: &mut Peer) -> Value {
+    let grant_id = grant(
+        broker,
+        peer,
+        1,
+        "control",
+        json!(["keyboard.type"]),
+        GENERATION,
+    );
+    run_command(
+        peer,
+        command(
+            "cmd-1",
+            &grant_id,
+            "control",
+            "keyboard.type",
+            json!({"text": "hi"}),
+            EPOCH,
+            GENERATION,
+        ),
+    )
+}
+
+#[test]
+fn a_workspace_rule_narrows_the_agent_it_names_and_no_other() {
+    for (agent, code) in [("agent-1", Some("approval_required")), ("agent-2", None)] {
+        let rules = json!([{"effect": "ask", "agent_id": agent, "capability": "input"}]);
+        let (mut broker, _gateway, mut peer, _key) =
+            attached_with_rules(effects("allow"), Some((EPOCH, rules)));
+        let outcome = typed_under(&mut broker, &mut peer);
+        match code {
+            Some(code) => refused(&outcome, code),
+            None => assert_eq!(outcome["status"], "succeeded", "{outcome}"),
+        }
+        broker.finish();
+    }
+}
+
+#[test]
+fn a_rule_the_broker_cannot_read_stops_everything() {
+    for rules in [
+        // Read for another epoch than the policy.
+        (EPOCH + 1, json!([])),
+        (
+            EPOCH,
+            json!([{"effect": "allow", "action": "keyboard.type"}]),
+        ),
+    ] {
+        let (mut broker, _gateway, mut peer, _key) =
+            attached_with_rules(effects("allow"), Some(rules));
+        // The policy counts as unread, so the command waits.
+        refused(&typed_under(&mut broker, &mut peer), "busy");
+        broker.finish();
+    }
+}
+
+#[test]
+fn a_rule_that_denies_one_agent_refuses_only_that_agents_requests() {
+    let rules = json!([{"effect": "deny", "agent_id": "agent-2", "action": "keyboard.type"}]);
+    let (mut broker, _gateway, mut peer, _key) =
+        attached_with_rules(effects("allow"), Some((EPOCH, rules)));
+    for (request, agent) in [("req-2", "agent-2"), ("req-1", "agent-1")] {
+        peer.event(
+            "computer.grant.request",
+            json!({"device_id": DEVICE, "request_id": request, "agent_id": agent,
+                   "agent_name": "Research assistant", "session_id": "sess-1",
+                   "mode": {"access": "control", "presence": "foreground"},
+                   "resource": "desktop:dev-1", "actions": ["keyboard.type"]}),
+        );
+    }
+    let prompt = broker.expect(&mut Some(&mut peer), |l| l["type"] == "consent_request");
+    assert_eq!(prompt["request_id"], "req-1");
     broker.finish();
 }
 

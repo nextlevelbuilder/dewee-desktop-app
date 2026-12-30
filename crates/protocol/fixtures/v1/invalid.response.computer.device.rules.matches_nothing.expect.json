@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.response.computer.device.rules.matches_nothing.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

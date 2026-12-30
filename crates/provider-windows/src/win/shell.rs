@@ -14,7 +14,9 @@ use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
-use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Graphics::Gdi::{
+    MonitorFromWindow, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindowLongW,
     GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
@@ -233,6 +235,24 @@ impl Shell {
         top_level()
             .into_iter()
             .filter_map(|w| self.info(w, Some(front)))
+            .collect()
+    }
+
+    /// The apps with any window drawn on a monitor, tool windows and untitled popups
+    /// included. The shell's desktop and taskbar are not an application's content.
+    pub(super) fn drawn_apps(&self) -> Vec<AppId> {
+        top_level()
+            .into_iter()
+            .filter(|w| on_screen(*w) && !SHELL_CLASSES.contains(&class_of(*w).as_str()))
+            .filter(|w| {
+                // SAFETY: queries that accept any handle value.
+                unsafe {
+                    !IsIconic(*w).as_bool()
+                        && !MonitorFromWindow(*w, MONITOR_DEFAULTTONULL).is_invalid()
+                }
+            })
+            .filter_map(app_process)
+            .filter_map(|pid| self.identity(pid).map(|(app, _)| app))
             .collect()
     }
 

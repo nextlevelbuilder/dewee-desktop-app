@@ -120,6 +120,8 @@ pub struct FakeProvider {
     pub displays: Vec<DisplayInfo>,
     /// Windows; the focused one receives typed text.
     pub windows: Vec<WindowInfo>,
+    /// Apps drawing a panel or popup that is not among [`Self::windows`].
+    pub panels: Vec<AppId>,
     /// Apps.
     pub apps: Vec<AppInfo>,
     /// Cursor position in global OS coordinates.
@@ -216,6 +218,7 @@ impl Default for FakeProvider {
                 display("main", 0, 2.0, true),
                 display("side", 1440, 1.0, false),
             ],
+            panels: Vec::new(),
             windows: vec![
                 window(
                     "fixture-1",
@@ -713,5 +716,15 @@ impl DesktopProvider for FakeProvider {
             Some(live) => live.read().1,
             None => self.displays.clone(),
         }
+    }
+
+    fn drawn_apps(&self) -> Option<Vec<AppId>> {
+        let shown = self.windows.iter().filter(|w| !w.minimized);
+        Some(
+            shown
+                .map(|w| w.app.clone())
+                .chain(self.panels.iter().cloned())
+                .collect(),
+        )
     }
 }

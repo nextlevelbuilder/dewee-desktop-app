@@ -2127,6 +2127,16 @@ impl SessionManager {
         self.get_read(path, Vec::new(), id).await
     }
 
+    /// The workspace's Computer Use policy (`GET …/computer/policy`), for its owner or an admin.
+    pub async fn computer_policy(
+        &self,
+        workspace_id: &str,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(workspace_id, "computer/policy")?;
+        self.get_read(path, Vec::new(), id).await
+    }
+
     /// One page of the workspace's Knowledge Base documents (`GET …/knowledge/documents`).
     /// Only the three keys the server takes are sent, each in its shape
     /// (`knowledge_documents_query`); the server applies the document read rule.
@@ -2915,6 +2925,17 @@ impl SessionManager {
         self.call(Call::SideEffect, |issuer, token| {
             let (path, body) = (path.clone(), body.clone());
             async move { api.patch_json(&issuer, &path, &body, &token).await }
+        })
+        .await
+    }
+
+    /// One replacing side effect at `path` (already built from validated parts). Only a 401
+    /// sends it again, as the same account.
+    pub(crate) async fn relay_put(&self, path: String, body: Value) -> Result<Value, ClientError> {
+        let api = &self.host.api;
+        self.call(Call::SideEffect, |issuer, token| {
+            let (path, body) = (path.clone(), body.clone());
+            async move { api.put_json(&issuer, &path, &body, &token).await }
         })
         .await
     }

@@ -1,14 +1,15 @@
 //! Tests of the control session over the fake provider.
 
 use crate::{
-    ActionOutput, CaptureId, Clock, ControlSession, DesktopAction, DesktopProvider, DisplayId,
-    DisplayInfo, Enablement, FakeProvider, FocusConstraint, Held, ImageFormat, OsPoint, Permission,
-    ProviderError, Received, Request, RunError, TakeoverSupport, WindowId, CAPTURE_TTL_MS,
-    FAKE_TYPE_CHUNK,
+    ActionOutput, AppId, CaptureId, Clock, ControlSession, DesktopAction, DesktopProvider,
+    DisplayId, DisplayInfo, Enablement, FakeProvider, FocusConstraint, Held, ImageFormat, OsPoint,
+    Permission, ProviderError, Received, Request, RunError, TakeoverSupport, WindowId,
+    CAPTURE_TTL_MS, FAKE_TYPE_CHUNK,
 };
 use dewee_device_broker::{
     Approval, ApproverKind, AuthorityContext, ConsentScope, ConsentWindow, GovernanceMode, Grant,
-    GrantError, GrantStore, LaneState, Policy, PolicyLayer, Resolved, Risk, TargetState,
+    GrantError, GrantStore, LaneState, Matcher, Policy, PolicyLayer, Resolved, Restriction, Risk,
+    Rule, TargetState,
 };
 use dewee_device_protocol::{
     params_digest, Access, ActionName, AgentId, CommandEnvelope, CommandId, DeviceId, FailureCode,
@@ -1406,6 +1407,9 @@ fn dropping_the_session_releases_held_input() {
         fn displays(&self) -> Vec<DisplayInfo> {
             Vec::new()
         }
+        fn drawn_apps(&self) -> Option<Vec<AppId>> {
+            None
+        }
     }
     drop(ControlSession::new(
         Probe(released.clone(), FakeProvider::default()),
@@ -2631,4 +2635,200 @@ mod folders {
         ));
         assert!(!format!("{action:?}").contains("out.txt"));
     }
+}
+
+const FIXTURE: &str = "dev.dewee.fixture";
+const OTHER: &str = "com.example.other";
+
+/// The session policy with one workspace rule on an application.
+fn app_policy(app: &str, agent: Option<&str>, action: &str, then: Restriction) -> Policy {
+    let mut policy = session_policy();
+    policy.layers[0].rules.push(Rule {
+        when: Matcher {
+            agent: agent.map(|a| AgentId::new(a).unwrap()),
+            action: Some(ActionName::new(action).unwrap()),
+            resource: Some(ResourceRef::new(format!("app:{app}")).unwrap()),
+            ..Matcher::default()
+        },
+        then,
+    });
+    policy
+}
+
+fn window_capture(id: &str) -> CommandEnvelope {
+    command_on(
+        "g-observe",
+        observe(),
+        &format!("window:{id}"),
+        "screen.capture",
+        json!({"target": "window", "window_id": id}),
+    )
+}
+
+fn focus_window(id: &str) -> CommandEnvelope {
+    command_on(
+        "g-control",
+        control(),
+        &format!("window:{id}"),
+        "windows.focus",
+        json!({"window_id": id}),
+    )
+}
+
+fn denied() -> Result<ActionOutput, RunError> {
+    Err(RunError::Refused(FailureCode::PolicyDenied))
+}
+
+#[test]
+fn a_denied_application_is_kept_out_of_whole_desktop_access() {
+    let env = Env::new();
+    let mut s = session();
+    let screen = command(
+        "g-observe",
+        observe(),
+        "screen.capture",
+        json!({"target": "screen"}),
+    );
+    let policy = app_policy(OTHER, None, "screen.capture", Restriction::Deny);
+    assert_eq!(env.run_with(&mut s, &screen, NOW, &policy, None), denied());
+    assert_eq!(
+        env.run_with(&mut s, &window_capture("other-1"), NOW, &policy, None),
+        denied()
+    );
+    // A window nobody listed cannot be told apart, so it is refused too.
+    assert_eq!(
+        env.run_with(&mut s, &window_capture("hidden-9"), NOW, &policy, None),
+        denied()
+    );
+    assert!(matches!(
+        env.run_with(&mut s, &window_capture("fixture-1"), NOW, &policy, None),
+        Ok(ActionOutput::Capture { .. })
+    ));
+    // Once it has no window on screen, the whole screen can be looked at again.
+    s.provider_mut_for_tests().windows[2].minimized = true;
+    assert!(matches!(
+        env.run_with(&mut s, &screen, NOW, &policy, None),
+        Ok(ActionOutput::Capture { .. })
+    ));
+    // With no window listed at all, the list may be unreadable.
+    s.provider_mut_for_tests().windows.clear();
+    assert_eq!(env.run_with(&mut s, &screen, NOW, &policy, None), denied());
+}
+
+#[test]
+fn a_panel_or_popup_of_a_denied_application_stops_a_screen_capture() {
+    let env = Env::new();
+    let mut s = session();
+    let screen = command(
+        "g-observe",
+        observe(),
+        "screen.capture",
+        json!({"target": "screen"}),
+    );
+    let policy = app_policy(
+        "com.example.vault",
+        None,
+        "screen.capture",
+        Restriction::Deny,
+    );
+    assert!(matches!(
+        env.run_with(&mut s, &screen, NOW, &policy, None),
+        Ok(ActionOutput::Capture { .. })
+    ));
+    // It is in no window list, and on screen all the same.
+    s.provider_mut_for_tests().panels = vec![AppId::new("com.Example.Vault").unwrap()];
+    assert_eq!(env.run_with(&mut s, &screen, NOW, &policy, None), denied());
+    // One window on its own shows no panel.
+    assert!(matches!(
+        env.run_with(&mut s, &window_capture("fixture-1"), NOW, &policy, None),
+        Ok(ActionOutput::Capture { .. })
+    ));
+}
+
+#[test]
+fn a_denied_application_is_not_listed_focused_clicked_or_typed_into() {
+    let env = Env::new();
+    let mut s = session();
+    let list = command("g-observe", observe(), "windows.list", json!({}));
+    let policy = app_policy(OTHER, None, "windows.list", Restriction::Deny);
+    let Ok(ActionOutput::Windows(windows)) = env.run_with(&mut s, &list, NOW, &policy, None) else {
+        panic!("expected the windows")
+    };
+    assert_eq!(
+        windows.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(),
+        ["fixture-1", "fixture-2"]
+    );
+
+    let policy = app_policy(OTHER, None, "windows.focus", Restriction::Deny);
+    assert_eq!(
+        env.run_with(&mut s, &focus_window("other-1"), NOW, &policy, None),
+        denied()
+    );
+    env.run_with(&mut s, &focus_window("fixture-2"), NOW, &policy, None)
+        .unwrap();
+
+    // The window appears on the captured display after the capture.
+    s.provider_mut_for_tests().windows[2].minimized = true;
+    let side = env.capture(&mut s, "side");
+    s.provider_mut_for_tests().windows[2].minimized = false;
+    let policy = app_policy(OTHER, None, "pointer.click", Restriction::Deny);
+    // Global (1700, 600), inside the other application's window.
+    assert_eq!(
+        env.run_with(&mut s, &click_on(&side, 260, 600), NOW, &policy, None),
+        denied()
+    );
+    let policy = app_policy(FIXTURE, None, "keyboard.key", Restriction::Deny);
+    let performed = s.provider().input_events;
+    assert_eq!(
+        env.run_with(&mut s, &key(&["a"]), NOW, &policy, None),
+        denied()
+    );
+    assert_eq!(s.provider().input_events, performed);
+}
+
+#[test]
+fn a_rule_for_another_agent_does_not_keep_an_application_out() {
+    let env = Env::new();
+    let mut s = session();
+    let policy = app_policy(OTHER, Some("agent-2"), "screen.capture", Restriction::Deny);
+    assert!(matches!(
+        env.run_with(&mut s, &window_capture("other-1"), NOW, &policy, None),
+        Ok(ActionOutput::Capture { .. })
+    ));
+}
+
+#[test]
+fn an_application_is_kept_out_only_where_windows_have_owners() {
+    let env = Env::new();
+    let mut s = session();
+    s.provider_mut_for_tests().reads_window_owners = false;
+    let policy = app_policy(OTHER, None, "screen.capture", Restriction::Deny);
+    assert_eq!(
+        env.run_with(&mut s, &window_capture("fixture-1"), NOW, &policy, None),
+        denied()
+    );
+}
+
+#[test]
+fn an_application_rule_applies_to_opening_it_from_the_desktop() {
+    let env = Env::new();
+    let mut s = session();
+    let open = command(
+        "g-control",
+        control(),
+        "apps.focus",
+        json!({"app_id": FIXTURE}),
+    );
+    let policy = app_policy(FIXTURE, None, "apps.focus", Restriction::Deny);
+    assert_eq!(env.run_with(&mut s, &open, NOW, &policy, None), denied());
+
+    // The id is compared without regard to case.
+    let policy = app_policy("Dev.Dewee.FIXTURE", None, "apps.focus", Restriction::Ask);
+    assert_eq!(
+        env.run_with(&mut s, &open, NOW, &policy, None),
+        Err(RunError::Refused(FailureCode::ApprovalRequired))
+    );
+    env.run_with(&mut s, &open, NOW, &policy, Some(&approval_for(&open)))
+        .unwrap();
+    assert_eq!(s.provider().performed, ["apps.focus"]);
 }

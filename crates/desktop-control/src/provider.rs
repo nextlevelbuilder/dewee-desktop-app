@@ -41,6 +41,10 @@ pub enum FocusConstraint {
     App(AppId),
     /// Any window on this device.
     Device,
+    /// Anywhere on the computer but the windows of these applications, which a rule of the
+    /// workspace policy keeps out of whole-desktop access. A window whose application cannot
+    /// be named is refused too.
+    Except(Vec<AppId>),
 }
 
 impl FocusConstraint {
@@ -68,6 +72,7 @@ impl FocusConstraint {
     pub fn allows(&self, window: Option<&WindowInfo>) -> bool {
         match (self, window) {
             (Self::Device, _) => true,
+            (Self::Except(_), w) => w.map_or(true, |w| !self.excludes(&w.app)),
             (Self::Window(id), Some(w)) => w.id == *id,
             (Self::App(app), Some(w)) => w.app == *app,
             (Self::Window(_) | Self::App(_), None) => false,
@@ -81,7 +86,15 @@ impl FocusConstraint {
             Self::Device => true,
             Self::App(allowed) => allowed == app,
             Self::Window(_) => window_app == Some(app),
+            Self::Except(_) => !self.excludes(app),
         }
+    }
+
+    /// True when `app` is one of the applications [`Self::Except`] keeps out. Ids are compared
+    /// without regard to case, as the desktops compare them, so a rule is not passed by spelling.
+    pub fn excludes(&self, app: &AppId) -> bool {
+        matches!(self, Self::Except(apps)
+            if apps.iter().any(|a| a.as_str().eq_ignore_ascii_case(app.as_str())))
     }
 }
 
@@ -529,6 +542,11 @@ pub trait DesktopProvider {
     /// effect: listing them must never raise a permission prompt. Where the OS lets the
     /// person choose what to share (the Wayland portal), only the shared screens count.
     fn displays(&self) -> Vec<DisplayInfo>;
+
+    /// The apps that draw anything on screen now, with the panels, popups and tool windows
+    /// `windows.list` leaves out, so a capture can be kept from an application a workspace
+    /// rule restricts. No effect. `None` when it cannot be told.
+    fn drawn_apps(&self) -> Option<Vec<AppId>>;
 }
 
 #[cfg(test)]

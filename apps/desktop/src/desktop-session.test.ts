@@ -460,6 +460,7 @@ describe("desktop session", () => {
     ["usage", "client_usage", (relay, signal) => relay.usage({ workspaceId: "ws_acme" }, { signal })],
     ["usage quota", "client_usage_quota", (relay, signal) => relay.usageQuota("ws_acme", { signal })],
     ["usage caps", "client_usage_caps", (relay, signal) => relay.usageCaps("ws_acme", { signal })],
+    ["computer policy", "client_computer_policy", (relay, signal) => relay.computerPolicy("ws_acme", { signal })],
     [
       "knowledge documents",
       "client_knowledge_documents",
@@ -748,6 +749,24 @@ describe("desktop chat over the relay", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("reads and changes the workspace Computer Use policy through the host", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_computer_policy: () => ({ preset: "adaptive" }),
+      client_computer_policy_write: () => ({ preset: "strict", changed: true }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    await transport.request("computer.policy.get");
+    await transport.request("computer.policy.set", { change: { preset: "strict" } });
+    await expect(transport.request("computer.policy.set", { change: { preset: "off" } })).rejects.toMatchObject({
+      code: "INVALID_REQUEST",
+    });
+    expect(host.calls.filter((c) => c.command.startsWith("client_computer_policy")).map((c) => [c.command, c.args])).toEqual([
+      ["client_computer_policy", { workspaceId: "ws_acme" }],
+      ["client_computer_policy_write", { request: { workspaceId: "ws_acme", change: { preset: "strict" } } }],
+    ]);
   });
 
   it("reads a chosen period's usage through the host with the range the screen sends, and refuses half a range first", async () => {

@@ -143,6 +143,9 @@ pub trait Backend {
     /// The on-screen windows of regular apps, frontmost first. Minimised windows are not
     /// on screen, so `windows.list` does not report them.
     fn windows(&self) -> Vec<WindowInfo>;
+    /// The apps drawing anything on screen, panels, popups and tool windows included (see
+    /// `DesktopProvider::drawn_apps`). `None` when it cannot be told.
+    fn drawn_apps(&self) -> Option<Vec<AppId>>;
     /// Every on-screen window across every layer, frontmost first, for diagnostics and
     /// default hit-testing. `None` when the list cannot be read.
     fn window_stack(&self) -> Option<Vec<StackedWindow>>;
