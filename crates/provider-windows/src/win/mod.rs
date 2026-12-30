@@ -1,0 +1,378 @@
+//! The real Windows backend, and the stop hotkey. This is the only module of the crate that
+//! calls the OS and the only one allowed `unsafe`: every block carries a `// SAFETY:`
+//! comment, and everything it exposes is safe to call.
+//!
+//! All coordinates are physical pixels: each call that reads or uses them first makes the
+//! calling thread per-monitor DPI aware.
+#![allow(unsafe_code)]
+#![deny(unsafe_op_in_unsafe_fn)]
+
+mod capture;
+mod clipboard;
+mod desktop;
+#[cfg(feature = "selftest")]
+mod fixture;
+mod hooks;
+mod hotkey;
+mod input;
+mod password;
+mod process;
+mod shell;
+
+#[cfg(feature = "selftest")]
+pub use fixture::{act_as_person, close_window, key_is_down, run_until, FixtureWindow};
+pub use hotkey::{HotkeyError, StopHotkey, STOP_HOTKEY};
+
+use crate::backend::{Backend, CaptureRequest, Desktop, HeldInput, InputEvent, Target};
+use dewee_desktop_control::{
+    AppId, AppInfo, Bounds, DisplayId, DisplayInfo, OsPoint, ProviderError, TakeoverSupport,
+    WindowId, WindowInfo,
+};
+use dewee_provider_shared::Keeper;
+use std::fmt;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+use windows::Win32::Foundation::{LPARAM, POINT, RECT};
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
+};
+use windows::Win32::UI::HiDpi::{
+    SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, MONITORINFOF_PRIMARY};
+
+/// Makes the calling thread per-monitor DPI aware, so Windows neither scales nor rounds the
+/// coordinates it is given and gives back.
+fn dpi_aware() {
+    // SAFETY: the argument is one of the documented awareness contexts; the call affects
+    // only the calling thread.
+    unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+}
+
+/// The value every input event this backend sends carries, so the input hooks tell them
+/// apart from the person's: non-zero and distinct per instance.
+fn next_own_tag() -> usize {
+    static NEXT: AtomicUsize = AtomicUsize::new(1);
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    // ASCII "DWEE", with the process and instance mixed in.
+    let tag = 0x4457_4545_usize ^ (std::process::id() as usize).rotate_left(8) ^ seq;
+    tag.max(1)
+}
+
+/// A monitor's bounds, id and whether it is the primary one.
+fn monitor(handle: HMONITOR) -> Option<DisplayInfo> {
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = u32::try_from(std::mem::size_of::<MONITORINFOEXW>()).ok()?;
+    // SAFETY: `info` is a writable MONITORINFOEXW whose cbSize says so, which is how the
+    // call knows it may fill the device name after the MONITORINFO it starts with.
+    let ok =
+        unsafe { GetMonitorInfoW(handle, (std::ptr::addr_of_mut!(info)).cast::<MONITORINFO>()) };
+    if !ok.as_bool() {
+        return None;
+    }
+    // `\\.\DISPLAY1`: the number names the display as long as the configuration stands.
+    let end = info
+        .szDevice
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(info.szDevice.len());
+    let name = String::from_utf16_lossy(&info.szDevice[..end]);
+    let number: String = name.chars().filter(char::is_ascii_digit).collect();
+    let r = info.monitorInfo.rcMonitor;
+    Some(DisplayInfo {
+        id: DisplayId::new(number).ok()?,
+        bounds: bounds_of(r)?,
+        // OS coordinates are physical pixels.
+        scale_factor: 1.0,
+        primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
+    })
+}
+
+fn bounds_of(r: RECT) -> Option<Bounds> {
+    Some(Bounds {
+        x: i64::from(r.left),
+        y: i64::from(r.top),
+        width: u32::try_from(r.right.checked_sub(r.left)?).ok()?,
+        height: u32::try_from(r.bottom.checked_sub(r.top)?).ok()?,
+    })
+}
+
+unsafe extern "system" fn collect_monitor(
+    handle: HMONITOR,
+    _dc: HDC,
+    _rect: *mut RECT,
+    data: LPARAM,
+) -> windows::core::BOOL {
+    // SAFETY: `data` is the Vec `displays` passes, alive and not otherwise borrowed while
+    // EnumDisplayMonitors calls this on the same thread.
+    let list = unsafe { &mut *(data.0 as *mut Vec<HMONITOR>) };
+    list.push(handle);
+    true.into()
+}
+
+fn displays() -> Vec<DisplayInfo> {
+    dpi_aware();
+    let mut handles: Vec<HMONITOR> = Vec::new();
+    // SAFETY: the callback matches MONITORENUMPROC and only pushes to the Vec `data` points
+    // to, which outlives the call.
+    let ok = unsafe {
+        EnumDisplayMonitors(
+            None,
+            None,
+            Some(collect_monitor),
+            LPARAM(std::ptr::addr_of_mut!(handles) as isize),
+        )
+    };
+    if !ok.as_bool() {
+        return Vec::new();
+    }
+    handles.into_iter().filter_map(monitor).collect()
+}
+
+/// Releases what a [`System`] holds, from any thread, without waiting for the thread that
+/// runs the provider: the stop hotkey uses it.
+#[derive(Clone)]
+pub struct Releaser {
+    held: Arc<Mutex<HeldInput>>,
+    tag: usize,
+}
+
+impl fmt::Debug for Releaser {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Releaser")
+    }
+}
+
+impl Releaser {
+    /// Releases every key and button the backend has down.
+    pub fn release(&self) {
+        let events = self
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .release_events();
+        for event in events {
+            // Best effort: one failure must not keep the rest held.
+            let _ = input::send(&event, self.tag);
+        }
+    }
+}
+
+/// The Windows backend: `SendInput`, the window manager, GDI and `PrintWindow` captures, the
+/// clipboard, UI Automation for password fields and low-level hooks for the person's input.
+pub struct System {
+    takeover: Keeper<hooks::Watch>,
+    /// Counts the person's input, and each time the watch for it started or was lost.
+    marks: Arc<AtomicU64>,
+    held: Arc<Mutex<HeldInput>>,
+    hotkeys: Arc<AtomicUsize>,
+    tag: usize,
+    own: Vec<i32>,
+    integrity: Option<u32>,
+    elevated_by_uac: bool,
+}
+
+impl fmt::Debug for System {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("System")
+    }
+}
+
+impl System {
+    /// The backend, watching for the person's input from now on.
+    pub fn new() -> Self {
+        dpi_aware();
+        let tag = next_own_tag();
+        let marks = Arc::new(AtomicU64::new(0));
+        let watch_marks = Arc::clone(&marks);
+        let own = [
+            i32::try_from(std::process::id()).ok(),
+            process::parent_pid(),
+        ];
+        Self {
+            takeover: Keeper::new(move || hooks::Watch::start(tag, Arc::clone(&watch_marks))),
+            marks,
+            held: Arc::default(),
+            hotkeys: Arc::default(),
+            tag,
+            own: own.into_iter().flatten().collect(),
+            integrity: process::own_integrity(),
+            elevated_by_uac: process::elevated_by_uac(),
+        }
+    }
+
+    /// Registers the global stop hotkey ([`STOP_HOTKEY`]) on a thread of its own. On each
+    /// press `on_press` runs (the host stops its lanes there) and then everything this
+    /// backend holds is released. The provider sends input only while one is registered.
+    pub fn register_stop_hotkey(
+        &self,
+        on_press: impl Fn() + Send + 'static,
+    ) -> Result<StopHotkey, HotkeyError> {
+        StopHotkey::register(on_press, self.releaser(), Arc::clone(&self.hotkeys))
+    }
+
+    /// Releases what this backend holds, from any thread.
+    pub fn releaser(&self) -> Releaser {
+        Releaser {
+            held: Arc::clone(&self.held),
+            tag: self.tag,
+        }
+    }
+
+    /// What Windows reports about the session, for the self-test's log: the input desktop's
+    /// name, whether the session is locked and whether it is active.
+    pub fn session_report(&self) -> String {
+        desktop::report()
+    }
+}
+
+impl Default for System {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for System {
+    fn drop(&mut self) {
+        self.releaser().release();
+    }
+}
+
+impl Backend for System {
+    fn desktop(&self) -> Desktop {
+        desktop::state()
+    }
+
+    fn permission_prompt_on_screen(&self) -> bool {
+        dpi_aware();
+        shell::prompt_on_screen()
+    }
+
+    fn broker_elevated(&self) -> bool {
+        self.elevated_by_uac
+    }
+
+    fn stop_hotkey_armed(&self) -> bool {
+        self.hotkeys.load(Ordering::SeqCst) > 0
+    }
+
+    fn own_processes(&self) -> Vec<i32> {
+        self.own.clone()
+    }
+
+    fn displays(&self) -> Vec<DisplayInfo> {
+        displays()
+    }
+
+    fn windows(&self) -> Vec<WindowInfo> {
+        dpi_aware();
+        shell::Shell::new(self.integrity).windows()
+    }
+
+    fn apps(&self) -> Vec<AppInfo> {
+        dpi_aware();
+        shell::Shell::new(self.integrity).apps()
+    }
+
+    fn app_pid(&self, app: &AppId) -> Option<i32> {
+        dpi_aware();
+        shell::Shell::new(self.integrity).app_pid(app)
+    }
+
+    fn window_target(&self, window: &WindowId) -> Option<Target> {
+        dpi_aware();
+        shell::Shell::new(self.integrity).window_target(window)
+    }
+
+    fn keyboard_focus(&self) -> Option<Target> {
+        dpi_aware();
+        shell::Shell::new(self.integrity).keyboard_focus()
+    }
+
+    fn window_at(&self, at: OsPoint) -> Option<Target> {
+        dpi_aware();
+        shell::Shell::new(self.integrity).window_at(at)
+    }
+
+    fn password_focused(&self) -> Option<bool> {
+        password::focused()
+    }
+
+    fn cursor(&self) -> Option<OsPoint> {
+        dpi_aware();
+        let mut p = POINT::default();
+        // SAFETY: `p` is a valid, writable POINT for the call.
+        unsafe { GetCursorPos(&mut p) }.ok()?;
+        Some(OsPoint {
+            x: f64::from(p.x),
+            y: f64::from(p.y),
+        })
+    }
+
+    fn takeover_support(&self) -> TakeoverSupport {
+        self.takeover.support()
+    }
+
+    fn seconds_since_human_input(&self) -> Option<f64> {
+        self.takeover.seconds_since_human_input()
+    }
+
+    fn human_input_mark(&self) -> Option<u64> {
+        // Asking the keeper first checks the hooks still see input, and starts them again
+        // when they do not, which changes the mark.
+        match self.takeover.support() {
+            TakeoverSupport::Reliable => Some(self.marks.load(Ordering::SeqCst)),
+            TakeoverSupport::BestEffort | TakeoverSupport::None => None,
+        }
+    }
+
+    fn capture(&mut self, request: &CaptureRequest) -> Result<Vec<u8>, ProviderError> {
+        dpi_aware();
+        capture::capture(request, &displays())
+    }
+
+    fn send(&mut self, event: &InputEvent) -> Result<(), ProviderError> {
+        dpi_aware();
+        // Noted before it is sent, so the stop hotkey cannot miss a press in flight.
+        let press = matches!(
+            event,
+            InputEvent::KeyDown { .. } | InputEvent::MouseDown { .. }
+        );
+        let note = || {
+            self.held
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .note(event);
+        };
+        if press {
+            note();
+        }
+        input::send(event, self.tag)?;
+        if !press {
+            note();
+        }
+        Ok(())
+    }
+
+    fn clipboard_text(&self) -> Result<Option<String>, ProviderError> {
+        clipboard::read()
+    }
+
+    fn set_clipboard_text(&mut self, text: &str) -> Result<(), ProviderError> {
+        clipboard::write(text)
+    }
+
+    fn open_app(&mut self, app: &AppId) -> Result<(), ProviderError> {
+        process::open_app(app)
+    }
+
+    fn raise_window(&mut self, window: &WindowId) -> Result<(), ProviderError> {
+        dpi_aware();
+        shell::raise(window, self.tag)
+    }
+
+    fn sleep_ms(&mut self, ms: u64) {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+}

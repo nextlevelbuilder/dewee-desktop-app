@@ -1,0 +1,233 @@
+//! What the provider needs from Windows, as safe calls. The `win` module implements it on
+//! the real OS; tests implement it in memory, so the provider's logic is checked on every
+//! OS.
+//!
+//! Coordinates are physical pixels of the virtual screen (the backend is per-monitor DPI
+//! aware), origin at the top-left of the primary display, so a display's scale factor is 1.
+
+use dewee_desktop_control::{
+    AppId, AppInfo, DisplayInfo, ImageFormat, OsPoint, ProviderError, TakeoverSupport, WindowId,
+    WindowInfo,
+};
+use dewee_provider_shared::{CaptureSource, OsRect};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// A mouse button as the person means it: `Left` is the primary button, also when the
+/// buttons are swapped for a left-handed person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum MouseButton {
+    /// Primary.
+    Left,
+    /// Secondary.
+    Right,
+    /// Middle.
+    Middle,
+}
+
+/// One input event the provider sends, in global OS coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InputEvent {
+    /// Move the pointer, with whatever buttons are held.
+    MouseMove {
+        /// Where.
+        at: OsPoint,
+    },
+    /// Press a button at a point.
+    MouseDown {
+        /// Which.
+        button: MouseButton,
+        /// Where.
+        at: OsPoint,
+    },
+    /// Release a button where the pointer is, without moving it.
+    MouseUp {
+        /// Which.
+        button: MouseButton,
+    },
+    /// Scroll by whole notches where the pointer is; positive `dx` scrolls right, positive
+    /// `dy` down.
+    Scroll {
+        /// Horizontal notches.
+        dx: i32,
+        /// Vertical notches.
+        dy: i32,
+    },
+    /// Press a key by its virtual-key code.
+    KeyDown {
+        /// The `VK_*` code.
+        vk: u16,
+        /// An extended key, such as the arrows.
+        extended: bool,
+    },
+    /// Release a key.
+    KeyUp {
+        /// The `VK_*` code.
+        vk: u16,
+        /// An extended key.
+        extended: bool,
+    },
+    /// Type up to [`MAX_UNICODE_UNITS`] UTF-16 units, whatever the keyboard layout and
+    /// input method.
+    Unicode {
+        /// The text, never splitting a surrogate pair.
+        text: String,
+    },
+}
+
+/// The most UTF-16 units typed at once, so stop and takeover are checked often.
+pub const MAX_UNICODE_UNITS: usize = 20;
+
+/// The keys and buttons currently down, so each is released exactly once.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct HeldInput {
+    keys: BTreeMap<u16, bool>,
+    buttons: BTreeSet<MouseButton>,
+}
+
+impl HeldInput {
+    /// Records what a sent event pressed or released.
+    pub fn note(&mut self, event: &InputEvent) {
+        match *event {
+            InputEvent::MouseDown { button, .. } => {
+                self.buttons.insert(button);
+            }
+            InputEvent::MouseUp { button } => {
+                self.buttons.remove(&button);
+            }
+            InputEvent::KeyDown { vk, extended } => {
+                self.keys.insert(vk, extended);
+            }
+            InputEvent::KeyUp { vk, .. } => {
+                self.keys.remove(&vk);
+            }
+            InputEvent::MouseMove { .. }
+            | InputEvent::Scroll { .. }
+            | InputEvent::Unicode { .. } => {}
+        }
+    }
+
+    /// True when nothing is down.
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty() && self.buttons.is_empty()
+    }
+
+    /// The events that release everything held, buttons first (a release under a held
+    /// modifier keeps the meaning the press had), and forgets it all.
+    pub fn release_events(&mut self) -> Vec<InputEvent> {
+        let held = std::mem::take(self);
+        held.buttons
+            .into_iter()
+            .map(|button| InputEvent::MouseUp { button })
+            .chain(
+                held.keys
+                    .into_iter()
+                    .map(|(vk, extended)| InputEvent::KeyUp { vk, extended }),
+            )
+            .collect()
+    }
+}
+
+/// What input can reach now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Desktop {
+    /// The person's own unlocked desktop.
+    Normal,
+    /// The lock screen, the screen saver, or a session that is not the active one.
+    Locked,
+    /// A secure desktop, such as a UAC prompt, or one that cannot be told.
+    Secure,
+}
+
+/// The window input would reach: the one with keyboard focus, or the one under a point.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    /// Its process. For a packaged app hosted in a frame window, the app's own process.
+    pub pid: i32,
+    /// The process of the window that owns it (a drop-down or dialog of another window),
+    /// else `pid`.
+    pub owner_pid: i32,
+    /// Its app, when it can be named.
+    pub app: Option<AppId>,
+    /// Its top-level window, when `windows.list` could name it.
+    pub window: Option<WindowId>,
+    /// It runs elevated above this process, or that cannot be ruled out: Windows drops
+    /// input into it without a word, and it is never driven.
+    pub elevated: bool,
+}
+
+/// One capture: the part of `source` to show, and the image to make of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CaptureRequest {
+    /// What to capture. A window is named by its handle.
+    pub source: CaptureSource,
+    /// The part of it: relative to the display or window for those, in global coordinates
+    /// for the screen.
+    pub rect: OsRect,
+    /// Image width in pixels.
+    pub width: u32,
+    /// Image height in pixels.
+    pub height: u32,
+    /// Encoding.
+    pub format: ImageFormat,
+    /// JPEG quality, 1 to 100; PNG ignores it.
+    pub quality: u8,
+}
+
+/// The Windows calls the provider makes. Every method is safe and has no effect unless its
+/// name says so.
+pub trait Backend {
+    /// What input can reach now.
+    fn desktop(&self) -> Desktop;
+    /// A UAC or credential prompt is on the person's desktop.
+    fn permission_prompt_on_screen(&self) -> bool;
+    /// This process was elevated through UAC. It then sends no input at all.
+    fn broker_elevated(&self) -> bool;
+    /// The global stop hotkey is registered.
+    fn stop_hotkey_armed(&self) -> bool;
+    /// This process and the app that started it, whose windows input never reaches.
+    fn own_processes(&self) -> Vec<i32>;
+    /// The active displays.
+    fn displays(&self) -> Vec<DisplayInfo>;
+    /// The app windows, frontmost first.
+    fn windows(&self) -> Vec<WindowInfo>;
+    /// The apps with such a window.
+    fn apps(&self) -> Vec<AppInfo>;
+    /// The process of a running app, or `None` when it is not running.
+    fn app_pid(&self, app: &AppId) -> Option<i32>;
+    /// The process and elevation of one listed window.
+    fn window_target(&self, window: &WindowId) -> Option<Target>;
+    /// Where keyboard input goes now, or `None` when it cannot be told.
+    fn keyboard_focus(&self) -> Option<Target>;
+    /// The window that receives a pointer event at `at` (a click-through overlay is not
+    /// it), or `None` when no window does.
+    fn window_at(&self, at: OsPoint) -> Option<Target>;
+    /// The element with keyboard focus is a password field; `None` when it cannot be told,
+    /// which counts as one.
+    fn password_focused(&self) -> Option<bool>;
+    /// The pointer.
+    fn cursor(&self) -> Option<OsPoint>;
+    /// How reliably the person's input is noticed now.
+    fn takeover_support(&self) -> TakeoverSupport;
+    /// Seconds since the person last used the mouse or keyboard; input this backend sends
+    /// does not count, and time it did not watch does. `None` when it cannot be told.
+    fn seconds_since_human_input(&self) -> Option<f64>;
+    /// A value that changes whenever the person uses the mouse or keyboard, and whenever
+    /// the watch for it was lost; `None` while nothing watches.
+    fn human_input_mark(&self) -> Option<u64>;
+    /// Captures and encodes an image. No effect on the desktop.
+    fn capture(&mut self, request: &CaptureRequest) -> Result<Vec<u8>, ProviderError>;
+    /// Sends one input event.
+    fn send(&mut self, event: &InputEvent) -> Result<(), ProviderError>;
+    /// The clipboard's plain text, if it holds any.
+    fn clipboard_text(&self) -> Result<Option<String>, ProviderError>;
+    /// Replaces the clipboard with plain text.
+    fn set_clipboard_text(&mut self, text: &str) -> Result<(), ProviderError>;
+    /// Starts the app with this executable name, never with elevation.
+    /// [`ProviderError::TargetGone`] when none is found, or it needs elevation, with
+    /// nothing done.
+    fn open_app(&mut self, app: &AppId) -> Result<(), ProviderError>;
+    /// Brings a listed window to the front, restoring it when minimised.
+    fn raise_window(&mut self, window: &WindowId) -> Result<(), ProviderError>;
+    /// Waits, with no effect.
+    fn sleep_ms(&mut self, ms: u64);
+}

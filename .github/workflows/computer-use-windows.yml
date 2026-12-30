@@ -1,0 +1,84 @@
+name: Computer Use on Windows
+
+# Runs the Windows provider's self-test (crates/provider-windows/examples/selftest-windows.rs)
+# on a real Windows desktop, that of the hosted runner: it opens its own window and drives it
+# through the control session with real SendInput, captures, the clipboard and the stop
+# hotkey. The captured images and the log are kept as artifacts. This is evidence from a CI
+# virtual machine, not from a person's computer: lock screen, UAC and elevated-window
+# refusals are not exercised here. It runs when the provider or what it is built from
+# changes. It is not a required check. workflow_dispatch works once this file is on the
+# default branch.
+on:
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - "crates/provider-windows/**"
+      - "crates/provider-shared/**"
+      - "crates/desktop-control/**"
+      - "crates/device-broker/**"
+      - "crates/protocol/**"
+      - "crates/Cargo.toml"
+      - "crates/Cargo.lock"
+      - ".github/workflows/computer-use-windows.yml"
+  push:
+    branches: [dev]
+    paths:
+      - "crates/provider-windows/**"
+      - "crates/provider-shared/**"
+      - "crates/desktop-control/**"
+      - "crates/device-broker/**"
+      - "crates/protocol/**"
+      - "crates/Cargo.toml"
+      - "crates/Cargo.lock"
+      - ".github/workflows/computer-use-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: computer-use-windows-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  selftest:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: crates
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      # Pull requests restore the dev caches but never save their own: the repository's
+      # cache store is shared with the required ci.yml jobs.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: crates
+          key: computer-use-windows
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
+      - name: Build the self-test
+        run: cargo build --locked -p dewee-provider-windows --features selftest --example selftest-windows
+      - name: Run the self-test
+        timeout-minutes: 5
+        env:
+          DEWEE_SELFTEST: "1"
+          DEWEE_SELFTEST_OUT: ${{ runner.temp }}/computer-use-windows
+        run: |
+          set -o pipefail
+          mkdir -p "$DEWEE_SELFTEST_OUT"
+          cargo run --locked -p dewee-provider-windows --features selftest --example selftest-windows \
+            2>&1 | tee "$DEWEE_SELFTEST_OUT/selftest.log"
+      - name: Keep the evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: computer-use-windows-evidence
+          path: ${{ runner.temp }}/computer-use-windows
+          if-no-files-found: warn
+          retention-days: 30
