@@ -73,6 +73,8 @@ struct TestBackend {
     stop_while_waiting: Option<Arc<StopLane>>,
     /// Typed characters may not all have reached the app.
     unconfirmed: bool,
+    /// How often a button is asked for before it may go down.
+    press_not_ready: usize,
     cursor: Option<OsPoint>,
     clipboard: Option<String>,
     activated: Vec<AppId>,
@@ -169,6 +171,7 @@ impl TestBackend {
             not_ready: 0,
             stop_while_waiting: None,
             unconfirmed: false,
+            press_not_ready: 0,
             cursor: None,
             clipboard: None,
             activated: Vec::new(),
@@ -310,6 +313,20 @@ impl Backend for TestBackend {
             }
         }
         Ok(())
+    }
+    fn ready_to_press(&mut self) -> bool {
+        if self.press_not_ready > 0 {
+            if let Some(lane) = &self.stop_while_waiting {
+                lane.stop();
+            }
+        }
+        match self.press_not_ready.checked_sub(1) {
+            Some(left) => {
+                self.press_not_ready = left;
+                false
+            }
+            None => true,
+        }
     }
     fn ready_to_type(&mut self, c: char) -> Result<bool, ProviderError> {
         if c != '\u{1ebf}' {
@@ -1381,4 +1398,28 @@ fn focus_moving_into_dewee_desktop_mid_text_ends_it_as_unknown() {
 fn only_x11_reports_that_it_reads_whose_window_input_lands_in() {
     assert!(provider().info().reads_window_owners);
     assert!(!wayland().info().reads_window_owners);
+}
+
+#[test]
+fn a_button_waits_until_it_can_be_released_and_a_stop_ends_the_wait() {
+    let left = click(Button::Left, 1, vec![]);
+    let mut p = provider();
+    p.backend.press_not_ready = 3;
+    p.perform(&left, &[IN_FIXTURE], &on_app(FIXTURE)).unwrap();
+    assert_eq!(p.backend.posted.len(), 3);
+    assert_eq!(p.backend.slept, 30);
+
+    let lane = Arc::new(StopLane::new());
+    let mut p =
+        LinuxProvider::new(TestBackend::new(SessionKind::X11)).interrupt_on(Arc::clone(&lane));
+    p.backend.press_not_ready = 1_000;
+    p.backend.stop_while_waiting = Some(Arc::clone(&lane));
+    let r = p.perform(&left, &[IN_FIXTURE], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    assert_eq!(
+        p.backend.posted,
+        [InputEvent::PointerMove { at: IN_FIXTURE }],
+        "the button never went down"
+    );
+    assert!(held_nothing(&p));
 }

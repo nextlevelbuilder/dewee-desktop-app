@@ -210,6 +210,11 @@ pub trait Backend {
     fn key_grabbed_elsewhere(&self, key: Keysym, held: &[Keysym]) -> bool;
     /// Sends one input event.
     fn post(&mut self, event: &InputEvent) -> Result<(), ProviderError>;
+    /// Asked before each [`InputEvent::ButtonDown`]. `false` while a button pressed now
+    /// might not be released in good time: ask again after a pause.
+    fn ready_to_press(&mut self) -> bool {
+        true
+    }
     /// Asked before each [`InputEvent::Char`]. `Ok(false)` while typing `c` now would
     /// change how the app reads what was typed before it, which it has not read yet: ask
     /// again after a pause. An error when the app does not take what was typed.

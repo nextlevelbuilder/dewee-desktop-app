@@ -303,6 +303,11 @@ impl<B: Backend> LinuxProvider<B> {
         if !release && self.person_acted(progress) {
             return Err(self.abort(progress, ProviderError::TakenOver));
         }
+        // Waited for before the checks below, so that they see the screen as it is when
+        // the button goes down.
+        if matches!(event, InputEvent::ButtonDown { .. }) {
+            self.ready_to_press(progress)?;
+        }
         let verdict =
             if release { Ok(()) } else { self.may_continue() }.and_then(|()| match check {
                 None => Ok(()),
@@ -370,6 +375,24 @@ impl<B: Backend> LinuxProvider<B> {
     ) -> Result<(), ProviderError> {
         for key in held.iter().rev() {
             self.send(InputEvent::KeyUp { key: *key }, None, focus, progress)?;
+        }
+        Ok(())
+    }
+
+    /// Waits until a button may go down, ending early on a stop or a takeover.
+    fn ready_to_press(&mut self, progress: &Progress) -> Result<(), ProviderError> {
+        while !self.backend.ready_to_press() {
+            if self.interrupted() {
+                return Err(self.abort(progress, ProviderError::TargetGone));
+            }
+            if self.person_acted(progress) {
+                return Err(self.abort(progress, ProviderError::TakenOver));
+            }
+            self.backend.sleep_ms(TYPE_WAIT_MS);
+        }
+        // The wait may have outlasted the action.
+        if self.interrupted() {
+            return Err(self.abort(progress, ProviderError::TargetGone));
         }
         Ok(())
     }

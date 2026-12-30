@@ -469,6 +469,9 @@ impl Backend for Tap {
         }
         result
     }
+    fn ready_to_press(&mut self) -> bool {
+        self.inner.ready_to_press()
+    }
     fn ready_to_type(&mut self, c: char) -> Result<bool, ProviderError> {
         self.inner.ready_to_type(c)
     }
@@ -913,6 +916,28 @@ fn typing_steps(report: &mut Report, s: &mut Session, gtk: &mut Gtk, window: &Wi
 /// Typing into a window that answers no `_NET_WM_PING`, so nothing says whether it read
 /// what was typed: more characters than the layout leaves spare key codes for must still
 /// arrive, and the outcome is reported unknown.
+/// Another client changes the key map over and over, which keeps a window manager busy;
+/// a click right after must still be released by the time the action returns.
+fn busy_manager_step(report: &mut Report, s: &mut Session, pad: &Pad, window: &WindowInfo) {
+    let result = Presser::open().and_then(|presser| {
+        s.focus(window)?;
+        presser.churn_key_map(300)?;
+        click(s, pad, window, "left", 1, &[]).and_then(|got| {
+            let held = presser.held()?;
+            let releases = got.iter().filter(|e| e.what == What::Release).count();
+            if held.1 != 0 || releases != 1 {
+                return Err(format!(
+                    "button mask {:#x} after the action; got {}",
+                    held.1,
+                    summary(&got)
+                ));
+            }
+            Ok("after 300 key map changes, released when the action returned".to_owned())
+        })
+    });
+    report.check("pointer.click while the window manager is busy", result);
+}
+
 fn silent_window_step(report: &mut Report, s: &mut Session, pad: &Pad, window: &WindowInfo) {
     let text: String = ('\u{4e00}'..).take(40).collect();
     let result = s.focus(window).and_then(|()| {
@@ -1124,6 +1149,25 @@ impl Presser {
             codes,
             shift,
         })
+    }
+
+    /// Changes the key map `times` times, on a key code the layout leaves unused, and
+    /// leaves it unused.
+    fn churn_key_map(&self, times: usize) -> Result<(), String> {
+        let (min, per, syms) = keymap(&self.conn).ok_or("no key map")?;
+        let code = syms
+            .chunks(per.max(1))
+            .position(|s| s.iter().all(|k| *k == 0))
+            .and_then(|i| u8::try_from(usize::from(min) + i).ok())
+            .ok_or("no unused key code")?;
+        for n in 0..times {
+            // Even the count: the last change takes the keysym off again.
+            let ks = if n % 2 == 0 { 0x0100_00e9 } else { 0 };
+            self.conn
+                .change_keyboard_mapping(1, code, per as u8, &vec![ks; per])
+                .map_err(|e| e.to_string())?;
+        }
+        self.sync()
     }
 
     fn fake(&self, kind: u8, code: u8) -> Result<(), String> {
@@ -1580,6 +1624,7 @@ pub fn run() -> ExitCode {
                         report.check("focus the recording window", Err(e));
                     }
                     pointer_steps(&mut report, &mut s, &pad, &pad_window);
+                    busy_manager_step(&mut report, &mut s, &pad, &pad_window);
                     key_steps(&mut report, &mut s, &pad, &pad_window);
                     typing_steps(&mut report, &mut s, &mut gtk, &gtk_window);
                     silent_window_step(&mut report, &mut s, &pad, &pad_window);

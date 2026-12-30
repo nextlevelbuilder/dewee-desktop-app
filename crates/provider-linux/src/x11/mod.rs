@@ -6,6 +6,7 @@
 //! window that moved, closed or changed owner is seen as it is now.
 
 mod apps;
+mod barrier;
 mod capture;
 mod clipboard;
 mod hotkey;
@@ -206,6 +207,8 @@ pub struct X11System {
     buttons_down: BTreeSet<MouseButton>,
     /// The spare key codes typed on.
     typing: input::Typing,
+    /// Asked before a button goes down.
+    barrier: Option<barrier::Barrier>,
     /// [`SECURE_OWNERS`] and those added.
     secure_owners: Vec<String>,
 }
@@ -228,6 +231,7 @@ impl X11System {
             keys_down: BTreeMap::new(),
             buttons_down: BTreeSet::new(),
             typing: input::Typing::default(),
+            barrier: barrier::Barrier::open(),
             secure_owners: SECURE_OWNERS.iter().map(|s| (*s).to_owned()).collect(),
         })
     }
@@ -381,6 +385,10 @@ impl Backend for X11System {
             &mut self.typing,
             event,
         )
+    }
+
+    fn ready_to_press(&mut self) -> bool {
+        self.barrier.as_mut().map_or(true, barrier::Barrier::ready)
     }
 
     fn ready_to_type(&mut self, c: char) -> Result<bool, ProviderError> {
