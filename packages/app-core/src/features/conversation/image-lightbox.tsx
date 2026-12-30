@@ -112,6 +112,14 @@ function Viewer({
     frame.scrollTop = (frame.scrollHeight - frame.clientHeight) / 2;
   }, [percent, turns]);
 
+  // A zoom button that reaches its limit switches off, and would take the focus (and with it the
+  // keys) out of the dialog's content.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the zoom is what switches them off
+  useLayoutEffect(() => {
+    const focused = document.activeElement;
+    if (focused instanceof HTMLButtonElement && focused.disabled) stage.current?.focus();
+  }, [zoom]);
+
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     // A zoomed image's frame keeps the arrows, to scroll it.
@@ -149,10 +157,13 @@ function Viewer({
     if (!blob) return;
     setCopied(undefined);
     // The clipboard takes PNG only. The promise goes in at once, inside the click, as Safari asks.
-    navigator.clipboard.write([new ClipboardItem({ "image/png": asPng(blob) })]).then(
-      () => setCopied("imageCopied"),
-      () => setCopied("imageCopyFailed"),
-    );
+    const failed = () => setCopied("imageCopyFailed");
+    try {
+      navigator.clipboard.write([new ClipboardItem({ "image/png": asPng(blob) })]).then(() => setCopied("imageCopied"), failed);
+    } catch {
+      // Some WebViews refuse the item itself.
+      failed();
+    }
   };
 
   const failure = typeof read === "string" ? read : broken ? c("previewBroken") : undefined;
@@ -166,25 +177,24 @@ function Viewer({
         </bdi>
         <Button onClick={onClose}>{c("previewClose")}</Button>
       </div>
-      {failure ? (
-        <p role="alert" className="cv-lightbox-stage">
-          {failure}
-        </p>
-      ) : (
-        // biome-ignore lint/a11y/useSemanticElements: a scrolling frame that takes focus for keyboard panning
-        <div
-          ref={stage}
-          className={percent > 100 ? "cv-lightbox-stage cv-lightbox-zoomed" : "cv-lightbox-stage"}
-          role="group"
-          // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users pan a zoomed image here
-          tabIndex={0}
-          aria-label={t("imageStage", { name: image.name, percent })}
-          aria-busy={!url}
-          onPointerDown={startDrag}
-          onPointerMove={pan}
-          onPointerUp={endDrag}
-          onPointerCancel={endDrag}
-        >
+      {/* The frame stays when there is no image, so focus and the arrow keys stay with it. */}
+      {/* biome-ignore lint/a11y/useSemanticElements: a scrolling frame that takes focus for keyboard panning */}
+      <div
+        ref={stage}
+        className={percent > 100 ? "cv-lightbox-stage cv-lightbox-zoomed" : "cv-lightbox-stage"}
+        role="group"
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users pan a zoomed image here
+        tabIndex={0}
+        aria-label={t("imageStage", { name: image.name, percent })}
+        aria-busy={!url && !failure}
+        onPointerDown={startDrag}
+        onPointerMove={pan}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+      >
+        {failure ? (
+          <p role="alert">{failure}</p>
+        ) : (
           <div className="cv-lightbox-frame" style={{ width: `${percent}%`, height: `${percent}%` }}>
             {url ? (
               // The dialog's title already names the image, so the image adds no second name.
@@ -200,8 +210,8 @@ function Viewer({
               <span className="sr">{t("loading")}</span>
             )}
           </div>
-        </div>
-      )}
+        )}
+      </div>
       <div className="row wrap cv-lightbox-tools">
         {total > 1 && (
           <>
@@ -261,7 +271,10 @@ async function asPng(blob: Blob): Promise<Blob> {
   const canvas = document.createElement("canvas");
   canvas.width = bitmap.width;
   canvas.height = bitmap.height;
-  canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
+  const context = canvas.getContext("2d");
+  context?.drawImage(bitmap, 0, 0);
   bitmap.close();
+  // Without a context the canvas is blank, and a blank image must not be reported as copied.
+  if (!context) throw new Error("no canvas");
   return new Promise((resolve, reject) => canvas.toBlob((png) => (png ? resolve(png) : reject(new Error("no png"))), "image/png"));
 }

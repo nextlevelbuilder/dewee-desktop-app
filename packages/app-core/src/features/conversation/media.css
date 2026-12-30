@@ -20,6 +20,7 @@
   min-width: 0;
   min-height: 0;
 }
+.cv-mosaic-shot,
 .cv-mosaic .md-image,
 .cv-mosaic .md-image-box,
 .cv-mosaic .cv-msg-thumb {
@@ -61,6 +62,9 @@
   min-height: 160px;
   overflow: auto;
 }
+.cv-lightbox-stage > p {
+  margin: auto;
+}
 .cv-lightbox-zoomed {
   cursor: grab;
 }
@@ -77,6 +81,10 @@
   left: 50%;
   width: 100cqw;
   height: 100cqh;
+  /* The single preview's caps (`.cv-preview-img`) would stop the zoom and shrink a turned image. */
+  max-width: none;
+  max-height: none;
+  margin: 0;
   object-fit: contain;
 }
 .cv-lightbox-frame img.cv-lightbox-sideways {

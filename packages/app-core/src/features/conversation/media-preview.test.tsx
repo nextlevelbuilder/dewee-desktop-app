@@ -7,6 +7,7 @@ import { RuntimeProvider } from "../../runtime";
 import { AttachedPreview } from "./attached-preview";
 import { ImageMosaic, type MosaicImage } from "./image-mosaic";
 import { clearLocalPreviews, rememberLocalPreview } from "./local-image-previews";
+import mediaCss from "./media.css?raw";
 import { SentFileChips } from "./sent-files";
 import { TextPreviewDialog } from "./text-preview";
 import { MAX_PREVIEW_BYTES, MAX_PREVIEW_ROWS, parseTable, readPreviewText } from "./text-preview-files";
@@ -52,7 +53,10 @@ describe("an image mosaic", () => {
     const { container } = show(<ImageMosaic images={images(6)} />);
     expect(container.querySelector(".cv-mosaic")?.getAttribute("data-count")).toBe("4");
     expect(screen.queryByText("tile 5")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Show 2 more images" }));
+    // The tile under "+2" takes no focus of its own.
+    expect(screen.getByText("tile 4").closest("[inert]")).toBeTruthy();
+    expect(screen.getByText("tile 3").closest("[inert]")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show more images (+2)" }));
     expect(screen.getByRole("dialog", { name: "shot-4.png" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Next image" }));
     expect(screen.getByRole("dialog", { name: "shot-5.png" })).toBeTruthy();
@@ -83,6 +87,32 @@ describe("an image mosaic", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(opener);
+  });
+
+  it("keeps focus in the content when a zoom button reaches its limit", () => {
+    show(<ImageMosaic images={images(2)} />);
+    fireEvent.click(screen.getByText("tile 1"));
+    const zoomIn = screen.getByRole("button", { name: "Zoom in" });
+    zoomIn.focus();
+    for (let i = 0; i < 4; i++) fireEvent.click(zoomIn);
+    expect(document.activeElement).toBe(screen.getByRole("group", { name: "Image shot-1.png, 400% zoom" }));
+  });
+
+  it("keeps the arrow keys working past an image that has none", async () => {
+    const [first, second] = images(2) as [MosaicImage, MosaicImage];
+    show(<ImageMosaic images={[first, { ...second, source: async () => "No image" }]} />);
+    fireEvent.click(screen.getByText("tile 1"));
+    fireEvent.click(screen.getByRole("button", { name: "Next image" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("No image");
+    expect(document.activeElement?.getAttribute("role")).toBe("group");
+    fireEvent.keyDown(document.activeElement as Element, { key: "ArrowLeft" });
+    expect(screen.getByRole("dialog", { name: "shot-1.png" })).toBeTruthy();
+  });
+
+  it("lets the zoomed image grow past the single preview's size caps", () => {
+    const rule = mediaCss.match(/\.cv-lightbox-frame img \{[^}]*\}/)?.[0];
+    expect(rule).toContain("max-width: none");
+    expect(rule).toContain("max-height: none");
   });
 
   it("says why an image that can't be read has none", async () => {

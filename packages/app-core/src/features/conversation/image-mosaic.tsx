@@ -25,7 +25,10 @@ export function ImageMosaic({ images }: { images: readonly MosaicImage[] }) {
         {images.slice(0, MOSAIC_TILES).map((image, i) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: two files may share a name; the list never reorders
           <div key={i} className="cv-mosaic-tile">
-            {image.tile(() => setOpen(i))}
+            {/* Under the "+N" button the thumbnail takes no focus: one tile, one tab stop. */}
+            <div className="cv-mosaic-shot" inert={more > 0 && i === MOSAIC_TILES - 1}>
+              {image.tile(() => setOpen(i))}
+            </div>
             {more > 0 && i === MOSAIC_TILES - 1 && (
               <button type="button" className="cv-mosaic-more" aria-label={t("moreImages", { n: more })} onClick={() => setOpen(i)}>
                 +{more}
