@@ -164,8 +164,8 @@ jobs:
           LIBRARIES: ${{ matrix.libraries }}
         run: |
           read -r -a libraries <<< "$LIBRARIES"
-          # libegl1 and libgl1 come with every desktop install, not with a server image.
-          .github/scripts/apt-install.sh xvfb openbox dbus xdotool imagemagick jq libegl1 libgl1 \
+          # The GL libraries come with every desktop install, not with a server image.
+          .github/scripts/apt-install.sh xvfb openbox dbus xdotool imagemagick jq libegl1 libgl1 libgles2 \
             "${libraries[@]}"
       - name: Download the published beta AppImage
         env:

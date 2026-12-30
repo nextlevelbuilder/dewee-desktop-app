@@ -47,6 +47,7 @@ use std::time::{Duration, Instant};
 pub(crate) const FIXTURE_ROLE: &str = "DEWEE_SELFTEST_FIXTURE";
 
 const RESOURCE: &str = "desktop:this-mac";
+const ANSWER_WITHIN: Duration = Duration::from_secs(20);
 const DESK_GRANT: &str = "selftest-desk";
 const CLIP_GRANT: &str = "selftest-clip";
 const DESK_ACTIONS: &[&str] = &[
@@ -297,7 +298,7 @@ pub(crate) fn fixture(kind: &str) -> ExitCode {
             Err(mpsc::TryRecvError::Disconnected) => return ExitCode::SUCCESS,
         };
         let mut busy = 0;
-        let answer = match command["cmd"].as_str() {
+        let mut answer = match command["cmd"].as_str() {
             Some("text") => json!({ "text": text.as_ref().map(|t| t.string().to_string()) }),
             Some("clear") => {
                 if let Some(text) = &text {
@@ -319,6 +320,7 @@ pub(crate) fn fixture(kind: &str) -> ExitCode {
             }
             _ => json!({ "error": "unknown command" }),
         };
+        answer["id"] = command["id"].clone();
         println!("{answer}");
         let _ = std::io::stdout().flush();
         if busy > 0 {
@@ -329,15 +331,19 @@ pub(crate) fn fixture(kind: &str) -> ExitCode {
 
 /// A fixture process, seen from the run.
 struct Fixture {
+    kind: &'static str,
     child: Child,
     input: ChildStdin,
     lines: mpsc::Receiver<String>,
     /// The window's id, as the provider names it.
     window: String,
+    /// The number of the last request. An answer to an earlier one is dropped, so a late
+    /// answer is never read as the current state.
+    asked: u64,
 }
 
 impl Fixture {
-    fn start(kind: &str) -> Result<Self, String> {
+    fn start(kind: &'static str) -> Result<Self, String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let mut child = Command::new(exe)
             .env(FIXTURE_ROLE, kind)
@@ -357,12 +363,14 @@ impl Fixture {
             }
         });
         let mut fixture = Self {
+            kind,
             child,
             input,
             lines,
             window: String::new(),
+            asked: 0,
         };
-        let ready = fixture.answer()?;
+        let ready = fixture.answer(Instant::now() + ANSWER_WITHIN)?;
         fixture.window = ready["window"]
             .as_i64()
             .ok_or_else(|| format!("the {kind} fixture did not start: {ready}"))?
@@ -370,18 +378,40 @@ impl Fixture {
         Ok(fixture)
     }
 
-    fn answer(&mut self) -> Result<Value, String> {
+    fn answer(&mut self, deadline: Instant) -> Result<Value, String> {
         let line = self
             .lines
-            .recv_timeout(Duration::from_secs(20))
-            .map_err(|e| format!("the fixture did not answer: {e}"))?;
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|e| format!("no answer: {e}"))?;
         serde_json::from_str(&line).map_err(|e| e.to_string())
     }
 
-    fn ask(&mut self, command: Value) -> Result<Value, String> {
-        writeln!(self.input, "{command}").map_err(|e| e.to_string())?;
-        self.input.flush().map_err(|e| e.to_string())?;
-        self.answer()
+    /// Sends `command` and returns its answer. A fixture that does not answer has its
+    /// stacks printed and is replaced, so that one hang fails one step and not all the
+    /// steps after it.
+    fn ask(&mut self, mut command: Value) -> Result<Value, String> {
+        self.asked += 1;
+        command["id"] = json!(self.asked);
+        let deadline = Instant::now() + ANSWER_WITHIN;
+        let answered = writeln!(self.input, "{command}")
+            .and_then(|()| self.input.flush())
+            .map_err(|e| e.to_string())
+            .and_then(|()| loop {
+                let answer = self.answer(deadline)?;
+                if answer["id"] == command["id"] {
+                    break Ok(answer);
+                }
+            });
+        answered.map_err(|e| {
+            let what = format!("the {} fixture, asked {}: {e}", self.kind, command["cmd"]);
+            eprintln!("parity: {what}");
+            sample(self.child.id());
+            match Self::start(self.kind) {
+                Ok(new) => *self = new,
+                Err(e) => eprintln!("parity: the fixture did not restart: {e}"),
+            }
+            what
+        })
     }
 
     fn text(&mut self) -> Result<String, String> {
@@ -474,6 +504,26 @@ fn summary(events: &[Ev]) -> String {
     format!("{} events: [{}]", events.len(), shown.join("; "))
 }
 
+/// Prints where the threads of a hung process are, as far as `sample` can tell.
+fn sample(pid: u32) {
+    let sampled = Command::new("/usr/bin/sample")
+        .args([&pid.to_string(), "1", "-mayDie"])
+        .output();
+    match sampled {
+        Ok(out) => {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let graph = text
+                .lines()
+                .skip_while(|line| !line.starts_with("Call graph:"))
+                .take(90);
+            for line in graph {
+                eprintln!("sample: {line}");
+            }
+        }
+        Err(e) => eprintln!("parity: sample did not run: {e}"),
+    }
+}
+
 // ---------------------------------------------------------------- the control session
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -486,6 +536,9 @@ enum Underway {
 struct Log {
     /// When each event that was not a release was posted.
     sent: Vec<Instant>,
+    /// Mouse button presses and releases posted.
+    presses: usize,
+    releases: usize,
     signal: Option<(Underway, mpsc::Sender<()>)>,
 }
 
@@ -567,6 +620,10 @@ impl Backend for Tap {
     fn post(&mut self, event: &InputEvent, to: Option<i32>) -> Result<(), ProviderError> {
         let posted = self.inner.post(event, to);
         let release = matches!(event, InputEvent::MouseUp { .. } | InputEvent::KeyUp { .. });
+        if let (Ok(()), Ok(mut log)) = (&posted, self.log.lock()) {
+            log.presses += usize::from(matches!(event, InputEvent::MouseDown { .. }));
+            log.releases += usize::from(matches!(event, InputEvent::MouseUp { .. }));
+        }
         if let (Ok(()), false, Ok(mut log)) = (&posted, release, self.log.lock()) {
             log.sent.push(Instant::now());
             let underway = match event {
@@ -790,7 +847,7 @@ fn pointer(
     let args = args(&shot, bounds);
     pad.take()?;
     s.act(&aimed(aim, &id), action, args)?;
-    pad.settled()
+    pad.settled().map_err(|e| format!("after the action: {e}"))
 }
 
 fn click_args(shot: &Shot, bounds: Bounds, at: (f64, f64), button: &str, count: u8) -> Value {
@@ -1342,8 +1399,18 @@ fn stop_trial(
     if scenario == Scenario::Dragging {
         let events = pad.settled()?;
         let count = |kind| events.iter().filter(|e| !e.view && e.kind == kind).count();
-        if count(LEFT_DOWN) != count(LEFT_UP) {
-            return Err(format!("button not released: {}", summary(&events)));
+        let (presses, releases) = s
+            .log
+            .lock()
+            .map(|log| (log.presses, log.releases))
+            .map_err(|e| e.to_string())?;
+        let heard = (count(LEFT_DOWN), count(LEFT_UP));
+        if presses != releases || heard != (presses, releases) {
+            return Err(format!(
+                "button not released: posted {presses} presses and {releases} releases, the pad \
+                 heard {heard:?}; {}",
+                summary(&events)
+            ));
         }
     }
     match result {
@@ -1469,8 +1536,12 @@ fn steps(report: &mut Report, slot: &HotkeySlot) -> Result<(), String> {
         );
     }
     if allowed.accessibility && allowed.screen_recording {
+        // A new session, and so a new grant, for each group: a grant lasts ten minutes.
         for aim in [Aim::Window, Aim::Screen] {
-            pointer_steps(report, &mut s, &mut pad, aim);
+            match Session::open(slot) {
+                Ok(mut s) => pointer_steps(report, &mut s, &mut pad, aim),
+                Err(e) => report.step("pointer actions", Outcome::Fail(e)),
+            }
         }
     } else {
         report.step(
@@ -1480,9 +1551,9 @@ fn steps(report: &mut Report, slot: &HotkeySlot) -> Result<(), String> {
     }
     if allowed.accessibility {
         for aim in [Aim::Window, Aim::Screen] {
-            key_steps(report, &mut s, &mut pad, aim);
+            key_steps(report, &mut Session::open(slot)?, &mut pad, aim);
         }
-        typing_steps(report, &mut s, &mut text);
+        typing_steps(report, &mut Session::open(slot)?, &mut text);
         drop(s);
         stop_steps(report, slot, &mut text, &mut pad);
     } else {
