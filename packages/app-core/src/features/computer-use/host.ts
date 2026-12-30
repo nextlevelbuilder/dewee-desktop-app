@@ -46,6 +46,17 @@ export type ComputerUseGrantFailed = "not-created" | "approve-again";
  */
 export type ComputerUseIndicator = "may-be-covered" | "not-shown";
 
+/** The times, in minutes, the person may keep the computer awake for (`keep_awake::CHOICES_MIN`). */
+export const KEEP_AWAKE_MINUTES = [30, 60, 120, 240] as const;
+export type KeepAwakeMinutes = (typeof KEEP_AWAKE_MINUTES)[number];
+export const KEEP_AWAKE_PRESET: KeepAwakeMinutes = 60;
+
+/**
+ * Why keeping awake ended without the person asking: the time ran out, the screen was locked,
+ * or this system would not be kept awake (or does not say when it is locked).
+ */
+export type ComputerUseKeepAwakeEnded = "expired" | "locked" | "unavailable";
+
 /** The system the host runs on, for the words that differ between them. */
 export type ComputerUsePlatform = "macos" | "linux" | "other";
 
@@ -84,6 +95,14 @@ export interface ComputerUseView {
   grantFailed?: ComputerUseGrantFailed;
   /** Left out when the native indicator is on screen, or no agent has access. */
   indicator?: ComputerUseIndicator;
+  /**
+   * The person's choice to keep the computer awake, for one session of access. `holding`: the
+   * system is held awake now, which is only while an agent holds access.
+   */
+  keepAwake?: { untilMs: number; holding: boolean };
+  keepAwakeEnded?: ComputerUseKeepAwakeEnded;
+  /** The person removed this computer in the app, which turned the opt-in off. */
+  removedHere?: boolean;
 }
 
 /** A macOS permission Computer Use needs. */
@@ -124,6 +143,11 @@ export interface ComputerUseHost {
   retry(): void;
   /** The person has read that an approval did not take effect. */
   dismissGrantFailed(): void;
+  /**
+   * Keeps the computer awake for that long while an agent holds access; null turns it off.
+   * Absent in hosts that cannot.
+   */
+  keepAwake?(minutes: KeepAwakeMinutes | null): void;
   /**
    * Where the macOS permissions stand; null where there is nothing to show (not macOS, or no
    * broker in this build). Never prompts. Absent in hosts without the steps.
@@ -178,6 +202,7 @@ const RELAYS: ReadonlySet<string> = new Set(["connecting", "attached", "offline"
 const GRANT_FAILED: ReadonlySet<string> = new Set<ComputerUseGrantFailed>(["not-created", "approve-again"]);
 
 const INDICATOR: ReadonlySet<string> = new Set<ComputerUseIndicator>(["may-be-covered", "not-shown"]);
+const KEEP_AWAKE_ENDED: ReadonlySet<string> = new Set<ComputerUseKeepAwakeEnded>(["expired", "locked", "unavailable"]);
 
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): v is string => typeof v === "string";
@@ -225,6 +250,13 @@ export function parseComputerUseView(raw: unknown): ComputerUseView | null {
   }
   if (str(raw.grantFailed) && GRANT_FAILED.has(raw.grantFailed)) view.grantFailed = raw.grantFailed as ComputerUseGrantFailed;
   if (str(raw.indicator) && INDICATOR.has(raw.indicator)) view.indicator = raw.indicator as ComputerUseIndicator;
+  if (isRec(raw.keepAwake) && typeof raw.keepAwake.untilMs === "number") {
+    view.keepAwake = { untilMs: raw.keepAwake.untilMs, holding: raw.keepAwake.holding === true };
+  }
+  if (str(raw.keepAwakeEnded) && KEEP_AWAKE_ENDED.has(raw.keepAwakeEnded)) {
+    view.keepAwakeEnded = raw.keepAwakeEnded as ComputerUseKeepAwakeEnded;
+  }
+  if (raw.removedHere === true) view.removedHere = true;
   return view;
 }
 

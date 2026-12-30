@@ -185,6 +185,10 @@ pub struct State {
     pub hold_stream: bool,
     pub refresh_calls: u32,
     pub revoked: Vec<String>,
+    /// Each Computer Use unenrolment asked: its route and its person.
+    pub unenrolled: Vec<(String, String)>,
+    /// The status an unenrolment answers.
+    pub unenroll_status: u16,
     pub stream_bodies: Vec<Value>,
     /// Each chat media upload: its content type and its body.
     pub uploads: Vec<(String, String)>,
@@ -353,6 +357,8 @@ impl FakeServer {
                 hold_stream: false,
                 refresh_calls: 0,
                 revoked: Vec::new(),
+                unenrolled: Vec::new(),
+                unenroll_status: 204,
                 stream_bodies: Vec::new(),
                 uploads: Vec::new(),
                 usage_queries: Vec::new(),
@@ -818,6 +824,17 @@ impl FakeServer {
                     ticket["ws_url"] = json!(url);
                 }
                 respond(stream, 200, &ticket).await
+            }
+            ("DELETE", Some(t)) if t.starts_with("computer/devices/") => {
+                let status = self.with(|s| {
+                    s.unenrolled.push((route.to_string(), user.clone()));
+                    s.unenroll_status
+                });
+                let answer = match status {
+                    404 => error("not_found", "Not found."),
+                    _ => error("internal", "Failed."),
+                };
+                respond(stream, status, &answer).await
             }
             // The DevBox reads. Neither takes a query.
             ("GET", Some("devboxes")) if query.is_empty() => {

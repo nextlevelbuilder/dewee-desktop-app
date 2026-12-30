@@ -4788,7 +4788,7 @@ async fn enrols_the_install_key_and_fetches_a_relay_key_for_that_device() {
     use super::fake_server::FAKE_DEVICE;
     use super::session::ComputerEnrollment;
     let h = Harness::new(Browser::Approve).await;
-    h.sign_in().await;
+    let account = h.sign_in().await;
     let enrollment = ComputerEnrollment {
         public_key: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
         platform: "macos",
@@ -4796,7 +4796,7 @@ async fn enrols_the_install_key_and_fetches_a_relay_key_for_that_device() {
     };
     let device = h
         .manager
-        .computer_enroll("ws_acme", &enrollment)
+        .computer_enroll(&account.id, "ws_acme", &enrollment)
         .await
         .unwrap();
     assert_eq!(device, FAKE_DEVICE);
@@ -4845,10 +4845,10 @@ const ENROLMENT: super::session::ComputerEnrollment<'static> = super::session::C
 async fn a_sign_in_granted_computer_use_keeps_it_across_a_refresh() {
     use super::fake_server::FAKE_DEVICE;
     let h = Harness::new(Browser::Approve).await;
-    h.sign_in().await;
+    let account = h.sign_in().await;
     let device = h
         .manager
-        .computer_enroll("ws_acme", &ENROLMENT)
+        .computer_enroll(&account.id, "ws_acme", &ENROLMENT)
         .await
         .unwrap();
     assert_eq!(device, FAKE_DEVICE);
@@ -4869,12 +4869,12 @@ async fn a_sign_in_without_computer_use_is_asked_to_sign_in_again_and_keeps_ever
     // it on later does not add it to that sign-in.
     let h = Harness::new(Browser::Approve).await;
     h.server.with(|s| s.computer_use_on = false);
-    h.sign_in().await;
+    let account = h.sign_in().await;
     h.server.with(|s| s.computer_use_on = true);
 
     let refused = h
         .manager
-        .computer_enroll("ws_acme", &ENROLMENT)
+        .computer_enroll(&account.id, "ws_acme", &ENROLMENT)
         .await
         .unwrap_err();
     assert_eq!(failure_of(&refused), GatewayFailure::SignInAgain);
@@ -4894,7 +4894,7 @@ async fn a_sign_in_without_computer_use_is_asked_to_sign_in_again_and_keeps_ever
     assert_eq!(h.server.with(|s| s.refresh_calls), 1);
     let refused = h
         .manager
-        .computer_enroll("ws_acme", &ENROLMENT)
+        .computer_enroll(&account.id, "ws_acme", &ENROLMENT)
         .await
         .unwrap_err();
     assert_eq!(failure_of(&refused), GatewayFailure::SignInAgain);
@@ -6613,4 +6613,174 @@ async fn a_pinned_server_the_system_now_refuses_is_named_untrusted_at_its_prefli
         "the browser did not open"
     );
     assert!(server.requests().is_empty(), "nothing reached it");
+}
+
+/// The host's record of enrolments, as the session uses it.
+#[derive(Default)]
+struct FakeRecord {
+    signing_out: Vec<super::session::Installation>,
+    said: Mutex<Vec<String>>,
+}
+
+impl super::session::ComputerInstallations for FakeRecord {
+    fn signing_out(&self, _account_id: &str) -> Vec<super::session::Installation> {
+        self.signing_out.clone()
+    }
+
+    fn unenrolled(&self, _account_id: &str, device_id: &str) {
+        self.said.lock().unwrap().push(format!("gone {device_id}"));
+    }
+
+    fn removing(&self, device_id: &str) {
+        self.said
+            .lock()
+            .unwrap()
+            .push(format!("removing {device_id}"));
+    }
+
+    fn removal_answered(&self, device_id: &str, removed: bool) {
+        self.said
+            .lock()
+            .unwrap()
+            .push(format!("answered {device_id} {removed}"));
+    }
+}
+
+fn installation(workspace_id: &str) -> super::session::Installation {
+    super::session::Installation {
+        workspace_id: workspace_id.into(),
+        device_id: super::fake_server::FAKE_DEVICE.into(),
+    }
+}
+
+fn keep_record(h: &Harness, signing_out: Vec<super::session::Installation>) -> Arc<FakeRecord> {
+    let record = Arc::new(FakeRecord {
+        signing_out,
+        ..FakeRecord::default()
+    });
+    h.manager.keep_installations(record.clone());
+    record
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sign_out_unenrols_this_computer_before_the_sign_in_is_revoked() {
+    use super::fake_server::FAKE_DEVICE;
+    let h = Harness::new(Browser::Approve).await;
+    let account = h.sign_in().await;
+    let record = keep_record(&h, vec![installation("ws_acme")]);
+    // The access token held has run out on the server: a new one is taken for this.
+    h.server.with(|s| s.expire_access_tokens());
+    h.manager.sign_out(&account.id).await.unwrap();
+    assert_eq!(
+        h.server.with(|s| s.unenrolled.clone()),
+        [(
+            format!("/api/client/v1/workspaces/ws_acme/computer/devices/{FAKE_DEVICE}"),
+            "lan".to_string()
+        )]
+    );
+    assert_eq!(
+        *record.said.lock().unwrap(),
+        [format!("gone {FAKE_DEVICE}")]
+    );
+    assert_eq!(h.server.with(|s| s.live_families()), 0);
+    assert_eq!(h.stored_tokens(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_unenrolment_stays_recorded_and_the_sign_out_still_holds() {
+    use super::fake_server::FAKE_DEVICE;
+    let h = Harness::new(Browser::Approve).await;
+    let account = h.sign_in().await;
+    let record = keep_record(&h, vec![installation("ws_acme")]);
+    h.server.with(|s| s.unenroll_status = 500);
+    h.manager.sign_out(&account.id).await.unwrap();
+    assert!(record.said.lock().unwrap().is_empty());
+    assert_eq!(h.manager.session(), SessionView::SIGNED_OUT);
+    assert_eq!(h.server.with(|s| s.live_families()), 0);
+
+    // One the server no longer has is done with.
+    let account = h.sign_in().await;
+    h.server.with(|s| s.unenroll_status = 404);
+    h.manager.sign_out(&account.id).await.unwrap();
+    assert_eq!(
+        *record.said.lock().unwrap(),
+        [format!("gone {FAKE_DEVICE}")]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unenrols_only_as_the_account_that_enrolled() {
+    let h = Harness::new(Browser::Approve).await;
+    let lan = h.sign_in().await;
+    h.server.with(|s| s.user = "minh".into());
+    let minh = h.sign_in().await;
+    let installation = installation("ws_acme");
+    let refused = h
+        .manager
+        .computer_unenroll(&lan.id, &installation)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "ACCOUNT_CHANGED");
+    assert!(h.server.with(|s| s.unenrolled.is_empty()), "nothing sent");
+    h.manager
+        .computer_unenroll(&minh.id, &installation)
+        .await
+        .unwrap();
+    assert_eq!(h.server.with(|s| s.unenrolled.len()), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_under_way_never_lends_its_token_to_the_account_being_left() {
+    let h = Harness::new(Browser::Approve).await;
+    let lan = h.sign_in().await;
+    h.server.with(|s| s.user = "minh".into());
+    let minh = h.sign_in().await;
+
+    // The switch holds the session while it reads the server check; `minh` is still shown.
+    h.server.with(|s| s.hold_meta = true);
+    let manager = h.manager.clone();
+    let target = lan.id.clone();
+    let switch = tokio::spawn(async move { manager.switch_to(&target).await });
+    h.server.arrived.notified().await;
+    let manager = h.manager.clone();
+    let left = minh.id.clone();
+    let unenrol = tokio::spawn(async move {
+        manager
+            .computer_unenroll(&left, &installation("ws_acme"))
+            .await
+    });
+    let manager = h.manager.clone();
+    let left = minh.id.clone();
+    let enrol =
+        tokio::spawn(async move { manager.computer_enroll(&left, "ws_acme", &ENROLMENT).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    h.server.proceed.notify_one();
+    switch.await.unwrap().unwrap();
+
+    assert_eq!(unenrol.await.unwrap().unwrap_err().code, "ACCOUNT_CHANGED");
+    assert_eq!(enrol.await.unwrap().unwrap_err().code, "ACCOUNT_CHANGED");
+    assert!(h.server.with(|s| s.unenrolled.is_empty()), "nothing sent");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_device_in_the_app_tells_the_record_before_and_after() {
+    use super::fake_server::FAKE_DEVICE;
+    use super::session::DeviceRevokeRequest;
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let record = keep_record(&h, Vec::new());
+    let request: DeviceRevokeRequest = serde_json::from_value(json!({
+        "workspaceId": "ws_acme",
+        "deviceId": FAKE_DEVICE,
+        "idempotencyKey": "3f2b1c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+    }))
+    .unwrap();
+    h.manager.device_revoke(&request).await.unwrap();
+    assert_eq!(
+        *record.said.lock().unwrap(),
+        [
+            format!("removing {FAKE_DEVICE}"),
+            format!("answered {FAKE_DEVICE} true")
+        ]
+    );
 }
