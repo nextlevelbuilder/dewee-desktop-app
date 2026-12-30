@@ -3,6 +3,7 @@
 
 use crate::backend::Desktop;
 use dewee_desktop_control::WindowId;
+use std::collections::HashMap;
 
 /// How far Windows' last input may lie ahead of the last one the hooks saw, in
 /// milliseconds, before the hooks count as gone.
@@ -33,6 +34,28 @@ pub fn desktop_state(
 /// from it. Tick counts wrap, so they are compared by their difference.
 pub fn hook_behind(last_input: u32, last_seen: u32) -> bool {
     (last_input.wrapping_sub(last_seen) as i32) > HOOK_TOLERANCE_MS
+}
+
+/// The processes of a WebView2 view, the embedded browser of Dewee Desktop and other apps.
+const WEBVIEW_PROCESS: &str = "msedgewebview2.exe";
+
+/// For a WebView2 process `pid`, the process that hosts it: the nearest one up its chain of
+/// parents that is not a WebView2 process itself. `None` for any other process.
+/// `processes` maps each running process to its parent and lower-cased executable name.
+pub fn webview_host(processes: &HashMap<i32, (i32, String)>, pid: i32) -> Option<i32> {
+    let (mut parent, name) = processes.get(&pid)?;
+    if name != WEBVIEW_PROCESS {
+        return None;
+    }
+    // The chain is short (a renderer, its browser process, the app); the bound ends a
+    // cycle that reused process ids could form.
+    for _ in 0..8 {
+        match processes.get(&parent) {
+            Some((next, name)) if name == WEBVIEW_PROCESS => parent = *next,
+            _ => break,
+        }
+    }
+    Some(parent)
 }
 
 /// The id of a window: its handle, and the process (with its start time, Unix seconds) that
@@ -87,6 +110,36 @@ mod tests {
         // Across the wrap of the tick count.
         assert!(hook_behind(500, u32::MAX - 100));
         assert!(!hook_behind(u32::MAX - 100, 500));
+    }
+
+    #[test]
+    fn a_webview_process_is_hosted_by_the_app_up_its_chain() {
+        let processes: HashMap<i32, (i32, String)> = [
+            (10, 1, "dewee-desktop.exe"),
+            (11, 10, "msedgewebview2.exe"),
+            (12, 11, "msedgewebview2.exe"),
+            (20, 10, "dewee-device-broker.exe"),
+            (21, 20, "notepad.exe"),
+            (30, 1, "teams.exe"),
+            (31, 30, "msedgewebview2.exe"),
+            // The host is gone.
+            (40, 99, "msedgewebview2.exe"),
+            // Reused ids forming a cycle.
+            (50, 51, "msedgewebview2.exe"),
+            (51, 50, "msedgewebview2.exe"),
+        ]
+        .into_iter()
+        .map(|(pid, parent, name)| (pid, (parent, name.to_owned())))
+        .collect();
+        assert_eq!(webview_host(&processes, 11), Some(10));
+        assert_eq!(webview_host(&processes, 12), Some(10));
+        assert_eq!(webview_host(&processes, 31), Some(30));
+        assert_eq!(webview_host(&processes, 40), Some(99));
+        assert!(webview_host(&processes, 50).is_some());
+        // Not a WebView2 process: also a program the broker started for an agent.
+        for pid in [10, 20, 21, 30, 77] {
+            assert_eq!(webview_host(&processes, pid), None, "{pid}");
+        }
     }
 
     #[test]

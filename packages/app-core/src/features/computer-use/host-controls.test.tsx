@@ -122,6 +122,16 @@ describe("the Computer Use setting", () => {
     expect(screen.getByRole("status").textContent).toContain("sign in again to use Computer Use");
   });
 
+  it("names the Windows stop keys and why the screen cannot be reached there", () => {
+    const bar = mount(<ComputerUseBar host={new TestHost({ ...RUNNING, platform: "windows" })} />, {});
+    expect(bar.container.textContent).toContain("Stop from any app with the stop shortcut (default: Ctrl+Alt+Shift+.)");
+    bar.unmount();
+    mount(<ComputerUseSection />, {
+      host: new TestHost({ platform: "windows", optIn: true, status: "unavailable", unavailable: "provider-unavailable" }),
+    });
+    expect(screen.getByRole("status").textContent).toContain("Unlock this computer, then try again");
+  });
+
   it("says why the screen cannot be reached in each system's words", () => {
     const linux = mount(<ComputerUseSection />, {
       host: new TestHost({ platform: "linux", optIn: true, status: "unavailable", unavailable: "provider-unavailable" }),
@@ -759,6 +769,14 @@ describe("keeping the computer awake", () => {
     expect(screen.getByRole("button", { name: /^Stop/ })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Let it sleep" }));
     expect(host.keepAwake).toHaveBeenLastCalledWith(null);
+  });
+
+  it("does not promise an unlocked computer on Windows, where a lock can still happen", () => {
+    const host = new TestHost({ ...RUNNING, platform: "windows", keepAwake: { untilMs: HELD.expiresAtMs, holding: true } });
+    mount(<ComputerUseSection />, { host });
+    expect(screen.getByText(/can still lock it/)).toBeTruthy();
+    expect(screen.getByText(/Keeping this computer awake until/)).toBeTruthy();
+    expect(screen.queryByText(/unlocked/)).toBeNull();
   });
 
   it("says why it ended, in Vietnamese too", () => {

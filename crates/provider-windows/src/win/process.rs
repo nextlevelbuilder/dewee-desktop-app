@@ -5,6 +5,7 @@ use crate::program::may_start;
 use dewee_desktop_control::{AppId, ProviderError};
 use dewee_provider_shared::is_unbundled;
 use std::collections::HashMap;
+use std::ffi::c_void;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -12,19 +13,20 @@ use windows::core::{Owned, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{ERROR_SUCCESS, FILETIME, HANDLE};
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenElevationType,
-    TokenElevationTypeFull, TokenIntegrityLevel, TOKEN_ELEVATION_TYPE, TOKEN_INFORMATION_CLASS,
-    TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+    TokenElevationTypeFull, TokenIntegrityLevel, TOKEN_DUPLICATE, TOKEN_ELEVATION_TYPE,
+    TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
+use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows::Win32::System::Registry::{
     RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
 };
 use windows::Win32::System::SystemInformation::{GetSystemDirectoryW, GetWindowsDirectoryW};
 use windows::Win32::System::Threading::{
     CreateProcessW, GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken,
-    CREATE_NEW_CONSOLE, CREATE_NEW_PROCESS_GROUP, PROCESS_INFORMATION,
+    CREATE_NEW_CONSOLE, CREATE_NEW_PROCESS_GROUP, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION,
     PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
 };
 
@@ -227,9 +229,80 @@ fn header(path: &Path) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// Starts the app, when [`may_start`] says it is one. `CreateProcessW` refuses a program that needs elevation instead of
-/// showing a UAC prompt, and passes on none of this process's handles, so the host's pipes
-/// stay the broker's alone.
+/// The environment Windows gives the person's own programs, built from their profile and
+/// taking nothing from this process's.
+struct Environment(*mut c_void);
+
+impl Environment {
+    fn of_the_person() -> Option<Self> {
+        let mut token = HANDLE::default();
+        // SAFETY: `token` is a writable place for the handle, owned and closed below; the
+        // pseudo-handle of the calling process needs no closing.
+        unsafe {
+            OpenProcessToken(
+                GetCurrentProcess(),
+                TOKEN_QUERY | TOKEN_DUPLICATE,
+                &mut token,
+            )
+        }
+        .ok()?;
+        // SAFETY: a handle this function owns.
+        let token = unsafe { Owned::new(token) };
+        let mut block = std::ptr::null_mut();
+        // SAFETY: `block` is a writable place for the block's address, and the token is
+        // open with the rights the call asks for.
+        unsafe { CreateEnvironmentBlock(&mut block, Some(*token), false) }.ok()?;
+        (!block.is_null()).then_some(Self(block))
+    }
+}
+
+impl Drop for Environment {
+    fn drop(&mut self) {
+        // SAFETY: a block CreateEnvironmentBlock made, destroyed once.
+        let _ = unsafe { DestroyEnvironmentBlock(self.0) };
+    }
+}
+
+/// Starts the program at `path` with `arguments` after its quoted name, in `folder`, with
+/// the person's own environment and none of this process's handles.
+fn launch(path: &str, arguments: &str, folder: &str) -> Option<Owned<HANDLE>> {
+    // Never this process's environment instead: an app an agent opened, such as a shell,
+    // would show it to the agent.
+    let environment = Environment::of_the_person()?;
+    let program = wide(path);
+    let mut command = wide(&format!("\"{path}\"{arguments}"));
+    let folder = wide(folder);
+    let startup = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut started = PROCESS_INFORMATION::default();
+    // SAFETY: every string is NUL-terminated and lives through the call, the command line
+    // is writable as CreateProcessW requires, the environment block is UTF-16 as the flag
+    // says and lives through the call, and the structures are initialised.
+    unsafe {
+        CreateProcessW(
+            PCWSTR(program.as_ptr()),
+            Some(PWSTR(command.as_mut_ptr())),
+            None,
+            None,
+            false,
+            CREATE_NEW_CONSOLE | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT,
+            Some(environment.0),
+            PCWSTR(folder.as_ptr()),
+            &startup,
+            &mut started,
+        )
+    }
+    .ok()?;
+    // SAFETY: the two handles of the new process, owned here and closed on drop.
+    let (process, _thread) = unsafe { (Owned::new(started.hProcess), Owned::new(started.hThread)) };
+    Some(process)
+}
+
+/// Starts the app, when [`may_start`] says it is one. `CreateProcessW` refuses a program that
+/// needs elevation instead of showing a UAC prompt, and passes on none of this process's
+/// handles, so the host's pipes stay the broker's alone.
 pub(super) fn open_app(app: &AppId) -> Result<(), ProviderError> {
     if is_unbundled(app) {
         return Err(ProviderError::TargetGone);
@@ -238,34 +311,47 @@ pub(super) fn open_app(app: &AppId) -> Result<(), ProviderError> {
     if !header(&path).is_some_and(|h| may_start(app.as_str(), &h)) {
         return Err(ProviderError::TargetGone);
     }
-    let folder = path.parent().ok_or(ProviderError::TargetGone)?;
+    let folder = path
+        .parent()
+        .and_then(Path::to_str)
+        .ok_or(ProviderError::TargetGone)?;
     let path = path.to_str().ok_or(ProviderError::TargetGone)?;
-    let program = wide(path);
-    let mut command = wide(&format!("\"{path}\""));
-    let folder = wide(folder.to_str().ok_or(ProviderError::TargetGone)?);
-    let startup = STARTUPINFOW {
-        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
-        ..Default::default()
-    };
-    let mut started = PROCESS_INFORMATION::default();
-    // SAFETY: every string is NUL-terminated and lives through the call, the command line
-    // is writable as CreateProcessW requires, and the structures are initialised.
-    unsafe {
-        CreateProcessW(
-            PCWSTR(program.as_ptr()),
-            Some(PWSTR(command.as_mut_ptr())),
-            None,
-            None,
-            false,
-            CREATE_NEW_CONSOLE | CREATE_NEW_PROCESS_GROUP,
-            None,
-            PCWSTR(folder.as_ptr()),
-            &startup,
-            &mut started,
+    launch(path, "", folder)
+        .map(drop)
+        .ok_or(ProviderError::TargetGone)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::WAIT_OBJECT_0;
+    use windows::Win32::System::Threading::WaitForSingleObject;
+
+    #[test]
+    fn a_started_program_gets_the_persons_environment_not_this_process_s() {
+        const MARKER: &str = "DEWEE_TEST_BROKER_ONLY";
+        std::env::set_var(MARKER, "not for the app");
+        let folder = std::env::temp_dir().join(format!("dewee-env-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let shell = system_folders()[0].join("cmd.exe");
+        let folder_text = folder.to_str().unwrap();
+        let process = launch(
+            shell.to_str().unwrap(),
+            " /d /c set > environment.txt",
+            folder_text,
         )
+        .expect("cmd.exe starts");
+        // SAFETY: a process handle this test owns.
+        let ended = unsafe { WaitForSingleObject(*process, 30_000) };
+        assert_eq!(ended, WAIT_OBJECT_0);
+        let written = std::fs::read(folder.join("environment.txt")).unwrap();
+        let written = String::from_utf8_lossy(&written).to_ascii_uppercase();
+        std::env::remove_var(MARKER);
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(!written.contains(MARKER), "{written}");
+        // The person's own variables are there.
+        for name in ["USERPROFILE=", "SYSTEMROOT=", "PATH="] {
+            assert!(written.contains(name), "{name} missing: {written}");
+        }
     }
-    .map_err(|_| ProviderError::TargetGone)?;
-    // SAFETY: the two handles of the new process, owned here and closed on drop.
-    drop(unsafe { (Owned::new(started.hProcess), Owned::new(started.hThread)) });
-    Ok(())
 }

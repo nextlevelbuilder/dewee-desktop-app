@@ -231,6 +231,18 @@ jobs:
         run: |
           xvfb-run -a -s "-screen 0 1100x700x24 -maxclients 256" sh -c 'openbox & exec cargo test --lib -- --ignored --exact computer_use::native_indicator::imp::tests::on_a_real_x11_display' | tee "$RUNNER_TEMP/indicator.log"
           grep -q 'test result: ok\. 1 passed' "$RUNNER_TEMP/indicator.log"
+      # The Windows indicator and consent prompt draw real windows and dialogs on the
+      # runner's desktop, one after the other. Fails unless exactly these two tests ran.
+      - name: Access indicator and consent prompt on a Windows desktop
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        run: |
+          set -o pipefail
+          cargo test --lib -- --ignored --test-threads=1 --exact \
+            computer_use::native_indicator::imp::tests::on_a_real_windows_desktop \
+            computer_use::native_prompt::imp::tests::on_a_real_windows_desktop \
+            | tee "$RUNNER_TEMP/computer-use-host.log"
+          grep -q 'test result: ok\. 2 passed' "$RUNNER_TEMP/computer-use-host.log"
       # Certificate pinning is off in release builds until its security review passes;
       # build, lint and test it on every system so the switch never rots.
       - name: cargo clippy and test (tls-pinning)
@@ -465,6 +477,9 @@ jobs:
           # image cross-builds both triples.
           - os: macos-15-intel
             triples: aarch64-apple-darwin x86_64-apple-darwin
+          # The release bundles it on Windows for the beta identity only.
+          - os: windows-latest
+            triples: ""
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -493,27 +508,33 @@ jobs:
           set -euo pipefail
           HOST=$(rustc -vV | sed -n 's/^host: //p')
           PLATFORM=linux
-          [ "${RUNNER_OS}" = macOS ] && PLATFORM=macos
+          EXE=""
+          if [ "${RUNNER_OS}" = macOS ]; then PLATFORM=macos; fi
+          if [ "${RUNNER_OS}" = Windows ]; then PLATFORM=windows; EXE=.exe; fi
           DIR=$(mktemp -d)
           trap 'rm -rf "$DIR"' EXIT
-          HELLO="{\"type\":\"hello\",\"build\":\"ci-check\",\"platform\":\"$PLATFORM\",\"data_dir\":\"$DIR\",\"server_switch_on\":true,\"device_opt_in\":true}"
+          DATA_DIR="$DIR"
+          # The broker is a Windows program; give it a path Windows reads.
+          if [ "$PLATFORM" = windows ]; then DATA_DIR=$(cygpath -m "$DIR"); fi
+          HELLO="{\"type\":\"hello\",\"build\":\"ci-check\",\"platform\":\"$PLATFORM\",\"data_dir\":\"$DATA_DIR\",\"server_switch_on\":true,\"device_opt_in\":true}"
           # Stable must always refuse with capability_off even when both switches are on.
           set +e
-          STABLE_OUT=$(printf '%s\n{"type":"shutdown"}\n' "$HELLO" | "apps/desktop/src-tauri/binaries/dewee-device-broker-$HOST")
+          STABLE_OUT=$(printf '%s\n{"type":"shutdown"}\n' "$HELLO" | "apps/desktop/src-tauri/binaries/dewee-device-broker-$HOST$EXE")
           STABLE_RC=$?
           set -e
           echo "stable ($STABLE_RC): $STABLE_OUT"
           [ "$STABLE_RC" -eq 1 ]
           echo "$STABLE_OUT" | jq -e '.type == "error" and .code == "capability_off"' >/dev/null
-          # Beta must pass the staging-build gate (ready on macOS; ready or provider_unavailable
-          # on headless Linux without a display session, never capability_off).
+          # Beta must pass the staging-build gate (ready on macOS and Windows; ready or
+          # provider_unavailable on headless Linux without a display session, never
+          # capability_off).
           set +e
-          BETA_OUT=$(printf '%s\n{"type":"shutdown"}\n' "$HELLO" | "apps/desktop/src-tauri/binaries/dewee-device-broker-beta-$HOST")
+          BETA_OUT=$(printf '%s\n{"type":"shutdown"}\n' "$HELLO" | "apps/desktop/src-tauri/binaries/dewee-device-broker-beta-$HOST$EXE")
           BETA_RC=$?
           set -e
           echo "beta ($BETA_RC): $BETA_OUT"
           FIRST_LINE=$(printf '%s\n' "$BETA_OUT" | head -n 1)
-          if [ "$PLATFORM" = macos ]; then
+          if [ "$PLATFORM" != linux ]; then
             [ "$BETA_RC" -eq 0 ]
             echo "$FIRST_LINE" | jq -e '.type == "ready"' >/dev/null
           else

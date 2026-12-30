@@ -58,7 +58,7 @@ export const KEEP_AWAKE_PRESET: KeepAwakeMinutes = 60;
 export type ComputerUseKeepAwakeEnded = "expired" | "locked" | "unavailable";
 
 /** The system the host runs on, for the words that differ between them. */
-export type ComputerUsePlatform = "macos" | "linux" | "other";
+export type ComputerUsePlatform = "macos" | "linux" | "windows" | "other";
 
 /** The strongest access an agent holds now, and how many permissions are live beside it. */
 export interface ComputerUseGrant {
@@ -202,7 +202,7 @@ const NOT_CONNECTED: ReadonlySet<string> = new Set<ComputerUseNotConnected>([
   "server-unavailable",
   "server-refused",
 ]);
-const PLATFORMS: ReadonlySet<string> = new Set<ComputerUsePlatform>(["macos", "linux", "other"]);
+const PLATFORMS: ReadonlySet<string> = new Set<ComputerUsePlatform>(["macos", "linux", "windows", "other"]);
 const SWITCHES: ReadonlySet<string> = new Set(["unknown", "on", "off", "unconfirmed"]);
 const RELAYS: ReadonlySet<string> = new Set(["connecting", "attached", "offline"]);
 const GRANT_FAILED: ReadonlySet<string> = new Set<ComputerUseGrantFailed>(["not-created", "approve-again"]);

@@ -3,7 +3,7 @@
 
 use super::{input, monitor, process};
 use crate::backend::{InputEvent, Target};
-use crate::state::{parse_window_id, window_id};
+use crate::state::{parse_window_id, webview_host, window_id};
 use dewee_desktop_control::{AppId, AppInfo, Bounds, OsPoint, ProviderError, WindowId, WindowInfo};
 use dewee_provider_shared::{app_id, is_unbundled};
 use std::cell::RefCell;
@@ -294,6 +294,7 @@ impl Shell {
         } else {
             app_process(owner)?
         };
+        let owner_pid = webview_host(&self.processes, owner_pid).unwrap_or(owner_pid);
         let identity = self.identity(pid);
         let id = identity
             .as_ref()

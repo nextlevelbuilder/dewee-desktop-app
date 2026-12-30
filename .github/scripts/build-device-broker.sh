@@ -13,8 +13,8 @@
 #   `stable` compiles without `staging-build` so every command fails closed with
 #   `capability_off`.
 # - Each triple is built with --target and placed as
-#   apps/desktop/src-tauri/binaries/<name>-<triple>. Without a triple, the Rust host's own
-#   target is built.
+#   apps/desktop/src-tauri/binaries/<name>-<triple>, with `.exe` for a Windows triple.
+#   Without a triple, the Rust host's own target is built.
 # - Given both aarch64-apple-darwin and x86_64-apple-darwin, the two are also joined with
 #   lipo into <name>-universal-apple-darwin. A universal Tauri build needs all three: the
 #   host's build script copies the per-arch file for each arch, and the bundler takes the
@@ -88,6 +88,8 @@ for triple in "$@"; do
       ;;
   esac
   (cd "$CRATES" && cargo rustc --release --locked -p "$PACKAGE" --bin "$BIN" ${FEATURES[@]+"${FEATURES[@]}"} --target "$triple" ${link[@]+"${link[@]}"})
+  ext=""
+  case "$triple" in *-windows-*) ext=.exe ;; esac
   case "$triple" in
     *-linux-gnu)
       # A version the loader only warns about when missing is marked WEAK and left out.
@@ -98,7 +100,7 @@ for triple in "$@"; do
       fi
       ;;
   esac
-  cp "$CRATES/target/$triple/release/$BIN" "$DEST/$NAME-$triple"
+  cp "$CRATES/target/$triple/release/$BIN$ext" "$DEST/$NAME-$triple$ext"
   case "$triple" in
     aarch64-apple-darwin) arm="$DEST/$NAME-$triple" ;;
     x86_64-apple-darwin) intel="$DEST/$NAME-$triple" ;;

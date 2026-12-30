@@ -4,7 +4,8 @@
 //!
 //! It comes back when it was minimised, hidden or covered. The broker refuses an agent's
 //! clicks on it and keys into it like those on any window of Dewee's, where the system lets
-//! it tell (X11 and macOS). An agent can still open a window that looks like it.
+//! it tell (X11, macOS and Windows). An agent can still open a window that looks like it.
+//! The Windows window is in `native_indicator_windows.rs`.
 
 use tauri::AppHandle;
 
@@ -1384,8 +1385,12 @@ mod imp {
     }
 }
 
+#[cfg(windows)]
+#[path = "native_indicator_windows.rs"]
+mod imp;
+
 /// No broker runs here, so no agent ever holds access to show.
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 mod imp {
     use super::super::indicator::{Events, Words};
 

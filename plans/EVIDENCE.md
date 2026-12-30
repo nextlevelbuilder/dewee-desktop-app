@@ -121,3 +121,11 @@ Refs #12, #547. 2026-12-30, Linux container: **no physical device**, and no gate
 - End to end: [`tests/e2e/computer-use-gateway`](../tests/e2e/computer-use-gateway/README.md), 20 of 20 checks on Xvfb (X11) against a Gateway built from nextlevelbuilder/dewee#5481, including a denied capability refused and an `ask` action typed only after the device's approval; and 20 of 20 against the upstream `dev` Gateway without it, where the policy check reports that there is none.
 - Not covered: the native consent and approval dialogs (the harness answers over the broker's IPC), whether focus returns to the target window after a native approval, Wayland, macOS, Windows, and any real desktop.
 
+
+## Computer Use: Windows broker, host and beta packaging (CI/VM only)
+
+Refs #12. Container and hosted-runner evidence only: **no physical Windows computer**, and no gate or slice status above changes.
+
+- In a Linux x86_64 container, 2026-12-30: provider and broker tests, the desktop host's Computer Use and sign-in tests (one test of the local-connection check fails in the container and touches no changed code), the Computer Use UI tests and typecheck, and `cargo clippy` for Linux and, cross-compiled, for `x86_64-pc-windows-gnu`. Nothing for Windows was run there.
+- On a hosted `windows-latest` virtual machine, by the pull request's checks: the broker answers `ready`, keeps its install key across a restart, on this computer only, and stops on its hotkey (`computer-use-windows.yml`), the provider's self-test runs, and the access indicator and the consent dialog are drawn, pressed and closed by their tests, the indicator's Stop taking the keyboard focus (`ci.yml`). Read the run of the merged commit for the result.
+- **NOT TESTED**: the packaged beta installer, the desktop app driving the broker against a Gateway on Windows, the lock screen, UAC and elevated windows, multiple or scaled displays, a screen saver or inactivity lock during keep-awake, and a person's mouse or keyboard taking over.

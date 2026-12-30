@@ -519,8 +519,8 @@ fn an_oversized_grant_request_is_refused() {
 
 /// The built broker binary, spawned as the host spawns it, with no desktop session in
 /// its environment so nothing can ask the person anything. In a beta build (the
-/// `staging-build` feature) `hello` gets `ready` on macOS (then `shutdown` ends it
-/// cleanly) and `provider_unavailable` on Linux without a session; in any other build it
+/// `staging-build` feature) `hello` gets `ready` on macOS and Windows (then `shutdown` ends
+/// it cleanly) and `provider_unavailable` on Linux without a session; in any other build it
 /// gets `capability_off`. Other platforms get `unsupported_platform`. A switch that is
 /// off gets `capability_off`.
 #[test]
@@ -561,14 +561,14 @@ fn the_binary_speaks_the_contract() {
     let shutdown = json!({"type": "shutdown"});
 
     let staging = cfg!(feature = "staging-build");
-    let supported = cfg!(any(target_os = "macos", target_os = "linux"));
+    let supported = cfg!(any(target_os = "macos", target_os = "linux", windows));
     let (ok, lines) = run(&format!("{}\n{shutdown}\n", hello(true)));
     if supported && !staging {
         // Not a beta build: nothing starts.
         assert!(!ok);
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert_eq!(lines[0]["code"], "capability_off");
-    } else if cfg!(target_os = "macos") {
+    } else if cfg!(any(target_os = "macos", windows)) {
         assert!(ok, "{lines:?}");
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert_eq!(lines[0]["type"], "ready");

@@ -8,7 +8,9 @@ import { computerUseMessages } from "./messages";
 /**
  * Keeping the computer awake while an agent works: the person's choice for one session of
  * access, off until they make it. The host holds the computer awake and ends the choice; this
- * only asks and says where it stands, with what it costs (the computer stays unlocked).
+ * only asks and says where it stands, with what it costs (the computer stays unlocked). On
+ * Windows the hold cannot stop a screen saver or an organisation's lock, so the words there
+ * do not promise an unlocked computer.
  */
 
 interface Props {
@@ -21,6 +23,15 @@ function offered({ host, view }: Props): boolean {
   return host.keepAwake !== undefined && view.status === "running" && view.optIn && !view.stopped;
 }
 
+const WORDS = {
+  windows: { hint: "keepAwakeHint.windows", holding: "keepAwakeHolding.windows" },
+  other: { hint: "keepAwakeHint", holding: "keepAwakeHolding" },
+} as const;
+
+function words(view: ComputerUseView) {
+  return WORDS[view.platform === "windows" ? "windows" : "other"];
+}
+
 function useKeepAwakeLines(view: ComputerUseView) {
   const t = useT(computerUseMessages);
   const locale = useLocale();
@@ -28,7 +39,7 @@ function useKeepAwakeLines(view: ComputerUseView) {
   return {
     t,
     line: chosen
-      ? t(chosen.holding ? "keepAwakeHolding" : "keepAwakeWaiting", { time: formatDateTime(new Date(chosen.untilMs), locale) })
+      ? t(chosen.holding ? words(view).holding : "keepAwakeWaiting", { time: formatDateTime(new Date(chosen.untilMs), locale) })
       : null,
     ended: !chosen && view.keepAwakeEnded ? t(`keepAwakeEnded.${view.keepAwakeEnded}`) : null,
   };
@@ -46,7 +57,7 @@ export function KeepAwakeSetting({ host, view }: Props) {
         {t("keepAwake")}
       </span>
       <span id={`${id}-hint`} className="small muted">
-        {t("keepAwakeHint")}
+        {t(words(view).hint)}
       </span>
       <div className="row wrap s13" style={{ gap: 8 }}>
         {view.keepAwake ? (
@@ -106,7 +117,7 @@ export function KeepAwakeBarButton({ host, view }: Props) {
           {t("keepAwakeStop")}
         </Button>
       ) : (
-        <Button small title={t("keepAwakeHint")} onClick={() => host.keepAwake?.(KEEP_AWAKE_PRESET)}>
+        <Button small title={t(words(view).hint)} onClick={() => host.keepAwake?.(KEEP_AWAKE_PRESET)}>
           {t("keepAwakeStart")} · {t(`keepAwake.${KEEP_AWAKE_PRESET}`)}
         </Button>
       )}

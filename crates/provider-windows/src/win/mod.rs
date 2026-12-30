@@ -9,6 +9,7 @@
 
 mod capture;
 mod clipboard;
+mod credential;
 mod desktop;
 #[cfg(feature = "selftest")]
 mod fixture;
@@ -19,6 +20,7 @@ mod password;
 mod process;
 mod shell;
 
+pub use credential::keep_credential_on_this_computer;
 #[cfg(feature = "selftest")]
 pub use fixture::{act_as_person, close_window, key_is_down, run_until, FixtureWindow};
 pub use hotkey::{HotkeyError, StopHotkey, STOP_HOTKEY};
@@ -315,6 +317,10 @@ impl Backend for System {
 
     fn password_focused(&self) -> Option<bool> {
         password::focused()
+    }
+
+    fn focused_element(&self) -> Option<u64> {
+        password::focused_element()
     }
 
     fn cursor(&self) -> Option<OsPoint> {

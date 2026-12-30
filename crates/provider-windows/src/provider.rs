@@ -31,17 +31,24 @@ const PIECE_PAUSE_MS: u64 = 5;
 /// Pause after Tab or Enter, which move the focus: the next check must see where it went,
 /// or the text after a user name could be typed into the password field that follows.
 const FOCUS_SETTLE_MS: u64 = 100;
+/// The longest a Tab or Enter within a typed text is given to move the keyboard focus.
+/// Some programs, browsers among them, report the new field late, and until then the field
+/// left behind would be the one checked.
+const FOCUS_MOVE_LIMIT_MS: u64 = 1_000;
+/// Pause between two asks where the focus is.
+const FOCUS_POLL_MS: u64 = 25;
 
 /// The Windows provider: GDI and `PrintWindow` captures, `SendInput`, window focus and the
 /// clipboard. Reach it only through `ControlSession`.
 ///
-/// Before every key event, typed piece and pointer event it checks that the desktop is the
-/// person's own and unlocked, that no permission prompt is up, and that the window with
-/// keyboard focus (or under the point) is allowed by the command's [`FocusConstraint`], is
-/// not Dewee Desktop's and is not elevated; before keys and text also that no password
-/// field has focus. After the first event of an action it also ends the action on a stop
-/// of the lane given to [`WinProvider::interrupt_on`] and when the person used the mouse or
-/// keyboard. Whatever ends an action, every key and button it pressed is released.
+/// Before every key event, typed piece and pointer event it checks for a stop of the lane
+/// given to [`WinProvider::interrupt_on`], that the person has not used the mouse or
+/// keyboard since the action began, that the desktop is the person's own and unlocked, that
+/// no permission prompt is up, and that the window with keyboard focus (or under the point)
+/// is allowed by the command's [`FocusConstraint`], is not Dewee Desktop's and is not
+/// elevated; before keys and text also that no password field has focus. A person who acts
+/// before the first event ends the action as [`ProviderError::TakenOver`] with nothing
+/// sent. Whatever ends an action, every key and button it pressed is released.
 #[derive(Debug)]
 pub struct WinProvider<B: Backend> {
     backend: B,
@@ -98,15 +105,20 @@ impl<B: Backend> WinProvider<B> {
     }
 
     /// The person used the mouse or keyboard since the action began, or the watch for that
-    /// was lost. Only asked once input was sent: before that, the session has just checked.
+    /// was lost.
     fn taken_over(&self, progress: &Progress) -> bool {
-        progress.started
-            && progress.mark.is_some()
-            && self.backend.human_input_mark() != progress.mark
+        progress.mark.is_some() && self.backend.human_input_mark() != progress.mark
     }
 
-    fn halted(&self, progress: &Progress) -> bool {
-        progress.started && (self.interrupted() || self.taken_over(progress))
+    /// No stop of the lane, and the person has not taken over, also before the first event.
+    fn may_go_on(&mut self, progress: &Progress) -> Result<(), ProviderError> {
+        if self.interrupted() {
+            return Err(self.refusal(ProviderError::TargetGone, progress));
+        }
+        if self.taken_over(progress) {
+            return Err(self.refusal(ProviderError::TakenOver, progress));
+        }
+        Ok(())
     }
 
     /// Releases everything held and gives the error for `reason`: once input was sent, the
@@ -171,11 +183,9 @@ impl<B: Backend> WinProvider<B> {
         focus: &FocusConstraint,
         progress: &Progress,
     ) -> Result<(), ProviderError> {
+        self.may_go_on(progress)?;
         if let Err(reason) = self.key_check(focus) {
             return Err(self.refusal(reason, progress));
-        }
-        if self.halted(progress) {
-            return Err(self.refusal(ProviderError::TargetGone, progress));
         }
         Ok(())
     }
@@ -201,11 +211,9 @@ impl<B: Backend> WinProvider<B> {
         at: OsPoint,
         progress: &Progress,
     ) -> Result<(), ProviderError> {
+        self.may_go_on(progress)?;
         if let Err(reason) = self.point_check(focus, at) {
             return Err(self.refusal(reason, progress));
-        }
-        if self.halted(progress) {
-            return Err(self.refusal(ProviderError::TargetGone, progress));
         }
         Ok(())
     }
@@ -300,28 +308,54 @@ impl<B: Backend> WinProvider<B> {
 
     fn type_text(&mut self, text: &str, focus: &FocusConstraint) -> Result<(), ProviderError> {
         let mut progress = self.start(focus)?;
-        let mut pause = 0;
+        // The Tab or Enter just sent, and the element it was sent to.
+        let mut moving = None;
+        let mut stayed = Vec::new();
         for piece in typing_pieces(text) {
-            if pause > 0 {
-                self.backend.sleep_ms(pause);
+            match moving.take() {
+                Some((vk, from)) => self.settle_focus(vk, from, &mut stayed),
+                None if progress.started => self.backend.sleep_ms(PIECE_PAUSE_MS),
+                None => {}
             }
             self.guard_text(focus, &progress)?;
-            pause = match piece {
+            match piece {
                 Piece::Key(vk) => {
+                    let from = self.backend.focused_element();
                     self.tap(vk, false, &mut progress)?;
-                    FOCUS_SETTLE_MS
+                    moving = Some((vk, from));
                 }
                 Piece::Text(text) => {
                     self.post(InputEvent::Unicode { text }, &mut progress)?;
-                    PIECE_PAUSE_MS
                 }
-            };
+            }
         }
         // The next command's checks must see where a last Tab or Enter went.
-        if pause == FOCUS_SETTLE_MS {
-            self.backend.sleep_ms(pause);
+        if moving.is_some() {
+            self.backend.sleep_ms(FOCUS_SETTLE_MS);
         }
         Ok(())
+    }
+
+    /// After the key `vk` was sent to the element `from`: waits until the focus is seen to
+    /// leave it, so that the next check is of where it went. Where it stays, as in an
+    /// editor, the wait runs out once and `stayed` spares it for the rest of the action.
+    fn settle_focus(&mut self, vk: u16, from: Option<u64>, stayed: &mut Vec<(u16, u64)>) {
+        self.backend.sleep_ms(FOCUS_SETTLE_MS);
+        let Some(from) = from else {
+            return;
+        };
+        if stayed.contains(&(vk, from)) {
+            return;
+        }
+        let mut waited = FOCUS_SETTLE_MS;
+        while self.backend.focused_element() == Some(from) && !self.interrupted() {
+            if waited >= FOCUS_MOVE_LIMIT_MS {
+                stayed.push((vk, from));
+                return;
+            }
+            self.backend.sleep_ms(FOCUS_POLL_MS);
+            waited += FOCUS_POLL_MS;
+        }
     }
 
     fn key_press(
@@ -847,10 +881,13 @@ impl<B: Backend> Drag for Dragging<'_, B> {
         self.provider.backend.sleep_ms(DRAG_STEP_MS);
     }
 
-    /// A stop, or the person taking the mouse: either way the button is released where the
-    /// pointer is, never moved against their hand.
     fn stopped(&self) -> bool {
-        self.provider.interrupted() || self.provider.taken_over(&self.progress)
+        self.provider.interrupted()
+    }
+
+    /// The button is then released where the pointer is, never moved against their hand.
+    fn taken_over(&mut self) -> bool {
+        self.provider.taken_over(&self.progress)
     }
 
     fn may_continue(&mut self) -> Result<(), ProviderError> {

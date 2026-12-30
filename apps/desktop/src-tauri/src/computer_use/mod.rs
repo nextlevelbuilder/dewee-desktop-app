@@ -94,7 +94,9 @@ impl ComputerInstallations for Record {
 /// Computer Use shows as not in this build.
 pub fn init(app: &AppHandle, session: Option<Arc<SessionManager>>) -> ComputerUse {
     let identifier = app.config().identifier.clone();
-    let app_data = app.path().app_data_dir().ok();
+    // The opt-in, the enrolments and the broker's grant journal belong to this computer:
+    // on Windows the roaming folder would carry consent given here to another one.
+    let app_data = app.path().app_local_data_dir().ok();
     let program = std::env::current_exe()
         .ok()
         .and_then(|exe| sidecar_path(&exe, &identifier))

@@ -2,8 +2,9 @@
 //! the host's messages from stdin and answers on stdout, one JSON object per line, and
 //! ends on `shutdown`, at the end of stdin or on a refused line, releasing held input.
 //!
-//! macOS runs the macOS provider and Linux the Linux provider (X11, or Wayland through the
-//! desktop portal); any other OS answers with an `unsupported_platform` error and ends.
+//! macOS runs the macOS provider, Linux the Linux provider (X11, or Wayland through the
+//! desktop portal) and Windows the Windows provider; any other OS answers with an
+//! `unsupported_platform` error and ends.
 
 use std::process::ExitCode;
 
@@ -11,7 +12,7 @@ fn main() -> ExitCode {
     platform::main()
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod common {
     use dewee_desktop_control::Clock;
     use dewee_device_host::broker::StopSwitch;
@@ -308,7 +309,156 @@ mod platform {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(windows)]
+mod platform {
+    use super::common::{code, events, options};
+    use dewee_desktop_control::{
+        ActionOutput, DesktopAction, DesktopProvider, DisplayInfo, FocusConstraint, Frame, OsPoint,
+        ProviderError, ProviderInfo,
+    };
+    use dewee_device_broker::TargetState;
+    use dewee_device_host::host::{run, HostOptions, ProviderSetup};
+    use dewee_device_host::install_key::{KeyringStore, SecretStore, SecretStoreError};
+    use dewee_device_protocol::TargetId;
+    use dewee_provider_windows::{win, SystemProvider, WinProvider};
+    use std::io;
+    use std::process::ExitCode;
+    use zeroize::Zeroizing;
+
+    /// The Credential Manager, with every entry kept on this computer: the library writes
+    /// entries that follow a roaming profile to the person's other computers.
+    struct LocalCredentials {
+        store: KeyringStore,
+        service: String,
+    }
+
+    impl LocalCredentials {
+        fn keep_here(&self, entry: &str) -> Result<(), SecretStoreError> {
+            // The library's name for the entry: the user, then the service.
+            win::keep_credential_on_this_computer(&format!("{entry}.{}", self.service))
+                .then_some(())
+                .ok_or(SecretStoreError("secure store write failed"))
+        }
+    }
+
+    impl SecretStore for LocalCredentials {
+        fn get(&self, entry: &str) -> Result<Option<Zeroizing<String>>, SecretStoreError> {
+            let found = self.store.get(entry)?;
+            if found.is_some() {
+                self.keep_here(entry)?;
+            }
+            Ok(found)
+        }
+
+        fn set(&self, entry: &str, secret: &str) -> Result<(), SecretStoreError> {
+            self.store.set(entry, secret)?;
+            self.keep_here(entry)
+        }
+    }
+
+    /// The provider with its stop hotkey, which stays registered as long as the provider
+    /// does: the provider sends input only while it is.
+    struct WindowsDesktop {
+        // Dropped first, releasing what it holds.
+        provider: SystemProvider,
+        _hotkey: Option<win::StopHotkey>,
+    }
+
+    impl DesktopProvider for WindowsDesktop {
+        fn info(&self) -> ProviderInfo {
+            self.provider.info()
+        }
+
+        fn preflight(&mut self, action: &DesktopAction) -> Result<(), ProviderError> {
+            self.provider.preflight(action)
+        }
+
+        fn perform(
+            &mut self,
+            action: &DesktopAction,
+            points: &[OsPoint],
+            focus: &FocusConstraint,
+        ) -> Result<ActionOutput, ProviderError> {
+            self.provider.perform(action, points, focus)
+        }
+
+        fn recapture(
+            &mut self,
+            action: &DesktopAction,
+            max_width: u32,
+            quality: u8,
+        ) -> Result<Frame, ProviderError> {
+            self.provider.recapture(action, max_width, quality)
+        }
+
+        fn release_all(&mut self) {
+            self.provider.release_all()
+        }
+
+        fn ms_since_human_input(&mut self) -> Option<u64> {
+            self.provider.ms_since_human_input()
+        }
+
+        fn resolve(&self, target: &TargetId) -> TargetState {
+            self.provider.resolve(target)
+        }
+
+        fn display_generation(&self) -> u64 {
+            self.provider.display_generation()
+        }
+
+        fn displays(&self) -> Vec<DisplayInfo> {
+            self.provider.displays()
+        }
+    }
+
+    /// Built only once `hello` passed every check, so the input hooks and the hotkey exist
+    /// only while Computer Use is on.
+    fn provider(setup: ProviderSetup<'_>) -> Result<WindowsDesktop, String> {
+        let system = win::System::new();
+        let switch = setup.switch.clone();
+        let hotkey = match system.register_stop_hotkey(move || switch.trip()) {
+            Ok(hotkey) => Some(hotkey),
+            Err(e) => {
+                // Another program holds it: the provider then refuses all input, and the
+                // host's own stop button and shortcut still stop the broker.
+                eprintln!("dewee-device-broker: {e}");
+                None
+            }
+        };
+        Ok(WindowsDesktop {
+            provider: WinProvider::new(system).interrupt_on(setup.switch.interrupt_lane()),
+            _hotkey: hotkey,
+        })
+    }
+
+    pub fn main() -> ExitCode {
+        let (events, switch, relay) = match events() {
+            Ok(started) => started,
+            Err(e) => {
+                eprintln!("dewee-device-broker: stdin reader: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        code(run(
+            &events,
+            io::stdout(),
+            switch,
+            HostOptions {
+                secrets: Box::new(|build| {
+                    Box::new(LocalCredentials {
+                        store: KeyringStore::new(build),
+                        service: build.to_owned(),
+                    })
+                }),
+                ..options("windows", relay)
+            },
+            provider,
+        ))
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 mod platform {
     use dewee_device_host::ipc::{write_message, BrokerMessage, ErrorCode};
     use std::io;
