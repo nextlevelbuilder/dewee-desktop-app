@@ -201,6 +201,9 @@ pub trait Backend {
     /// The window that receives a pointer event at `at` (a click-through overlay is not
     /// it), or `None` when no window does.
     fn window_at(&self, at: OsPoint) -> Option<Target>;
+    /// The wheel goes to the window under the pointer. When it does not (the person turned
+    /// "scroll inactive windows" off), it goes to the window with keyboard focus.
+    fn wheel_follows_pointer(&self) -> bool;
     /// The element with keyboard focus is a password field; `None` when it cannot be told,
     /// which counts as one.
     fn password_focused(&self) -> Option<bool>;

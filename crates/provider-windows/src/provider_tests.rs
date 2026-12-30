@@ -52,6 +52,7 @@ struct TestBackend {
     owned_by: Option<i32>,
     password: Option<bool>,
     focus_unreadable: bool,
+    wheel_to_focus: bool,
     mark: Option<u64>,
     captures: Vec<CaptureRequest>,
     clipboard: Option<String>,
@@ -112,6 +113,7 @@ impl TestBackend {
             owned_by: None,
             password: Some(false),
             focus_unreadable: false,
+            wheel_to_focus: false,
             mark: Some(0),
             captures: Vec::new(),
             clipboard: None,
@@ -183,6 +185,9 @@ impl Backend for TestBackend {
     fn window_at(&self, at: OsPoint) -> Option<Target> {
         let w = dewee_desktop_control::topmost_window_at(&self.windows, at)?;
         Some(self.target(w))
+    }
+    fn wheel_follows_pointer(&self) -> bool {
+        !self.wheel_to_focus
     }
     fn password_focused(&self) -> Option<bool> {
         self.password
@@ -548,6 +553,62 @@ fn deweys_own_windows_and_their_popups_get_no_input() {
         Err(ProviderError::OwnWindow)
     );
     assert!(p.backend.sent.is_empty());
+}
+
+#[test]
+fn a_wheel_that_follows_the_focus_is_sent_only_when_the_focused_window_is_allowed() {
+    let scroll = DesktopAction::PointerScroll {
+        capture: CaptureId::new("c1").unwrap(),
+        at: PixelPoint { x: 0, y: 0 },
+        dx: 0,
+        dy: 1,
+    };
+    let wheel = |p: &WinProvider<TestBackend>| {
+        p.backend
+            .sent
+            .iter()
+            .filter(|e| matches!(e, InputEvent::Scroll { .. }))
+            .count()
+    };
+    // The pointer is over the allowed window while another has the keyboard focus.
+    let elsewhere = |b: &mut TestBackend| b.focused = Some(1);
+    let mut p = provider_with(elsewhere);
+    p.perform(&scroll, &[IN_EDITOR], &editor()).unwrap();
+    assert_eq!(wheel(&p), 1);
+    let mut p = provider_with(|b| {
+        elsewhere(b);
+        b.wheel_to_focus = true;
+    });
+    assert_eq!(
+        p.perform(&scroll, &[IN_EDITOR], &editor()),
+        Err(ProviderError::FailedAfterStart)
+    );
+    assert_eq!(wheel(&p), 0);
+    // Dewee's own window has the focus: nothing scrolls in it from anywhere.
+    let mut p =
+        provider_with(|b| b.wheel_to_focus = true).own_processes(OwnProcesses::new(&[EDITOR_PID]));
+    assert_eq!(
+        p.perform(&scroll, &[IN_OTHER], &FocusConstraint::Device),
+        // The pointer already moved, so the outcome is unknown.
+        Err(ProviderError::FailedAfterStart)
+    );
+    assert_eq!(wheel(&p), 0);
+}
+
+#[test]
+fn a_running_app_is_found_whatever_the_case_of_its_name() {
+    let mut p = provider();
+    let shouted = AppId::new("Editor.EXE").unwrap();
+    p.perform(
+        &DesktopAction::OpenApp {
+            app: shouted.clone(),
+        },
+        &[],
+        &FocusConstraint::Device,
+    )
+    .unwrap();
+    assert!(p.backend.opened.is_empty());
+    assert_eq!(p.backend.raised.len(), 1);
 }
 
 #[test]

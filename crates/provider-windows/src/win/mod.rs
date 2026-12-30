@@ -40,7 +40,10 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, MONITORINFOF_PRIMARY};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetCursorPos, SystemParametersInfoW, MONITORINFOF_PRIMARY, MOUSEWHEEL_ROUTING_MOUSE_POS,
+    SPI_GETMOUSEWHEELROUTING, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+};
 
 /// Makes the calling thread per-monitor DPI aware, so Windows neither scales nor rounds the
 /// coordinates it is given and gives back.
@@ -293,6 +296,21 @@ impl Backend for System {
     fn window_at(&self, at: OsPoint) -> Option<Target> {
         dpi_aware();
         shell::Shell::new(self.integrity).window_at(at)
+    }
+
+    fn wheel_follows_pointer(&self) -> bool {
+        let mut routing = 0u32;
+        // SAFETY: for SPI_GETMOUSEWHEELROUTING the pointer is a writable DWORD.
+        let asked = unsafe {
+            SystemParametersInfoW(
+                SPI_GETMOUSEWHEELROUTING,
+                0,
+                Some((std::ptr::addr_of_mut!(routing)).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+        };
+        // When it cannot be told, the focused window is checked as well.
+        asked.is_ok() && routing == MOUSEWHEEL_ROUTING_MOUSE_POS
     }
 
     fn password_focused(&self) -> Option<bool> {

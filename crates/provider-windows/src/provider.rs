@@ -406,6 +406,11 @@ impl<B: Backend> WinProvider<B> {
         self.guard_point(focus, at, &progress)?;
         self.post(InputEvent::MouseMove { at }, &mut progress)?;
         if let Some((dx, dy)) = scroll {
+            // With "scroll inactive windows" off the wheel reaches the focused window, so
+            // that window must be allowed too.
+            if !self.backend.wheel_follows_pointer() {
+                self.guard_keys(focus, &progress)?;
+            }
             self.guard_point(focus, at, &progress)?;
             self.post(InputEvent::Scroll { dx, dy }, &mut progress)?;
         }
@@ -454,7 +459,7 @@ impl<B: Backend> WinProvider<B> {
             .backend
             .windows()
             .into_iter()
-            .find(|w| w.app == *app)
+            .find(|w| same_app(&w.app, app))
             .ok_or(ProviderError::TargetGone)?;
         self.may_focus(&window)?;
         self.backend.raise_window(&window.id)
@@ -508,6 +513,12 @@ impl<B: Backend> WinProvider<B> {
             cursor,
         })
     }
+}
+
+/// An app id is an executable's file name, which Windows compares without regard to case.
+/// For finding a running app only: the focus constraint still matches ids exactly.
+fn same_app(a: &AppId, b: &AppId) -> bool {
+    a.as_str().eq_ignore_ascii_case(b.as_str())
 }
 
 /// Whether `focus` allows input into `target`, or, for `None`, where no window is. A window
@@ -694,7 +705,7 @@ impl<B: Backend> DesktopProvider for WinProvider<B> {
                     return Err(ProviderError::TargetGone);
                 }
                 // A running app is brought forward, not started a second time.
-                if self.backend.windows().iter().any(|w| w.app == *app) {
+                if self.backend.windows().iter().any(|w| same_app(&w.app, app)) {
                     self.focus_app(app)?;
                 } else {
                     self.surface()?;
