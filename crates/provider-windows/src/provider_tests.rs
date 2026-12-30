@@ -51,6 +51,8 @@ struct TestBackend {
     /// The process of the window that owns each listed window, by pid of the window.
     owned_by: Option<i32>,
     password: Option<bool>,
+    /// A Tab moves the focus into a password field, reported only this much waiting later.
+    tab_reported_after_ms: Option<u64>,
     focus_unreadable: bool,
     wheel_to_focus: bool,
     mark: Option<u64>,
@@ -115,6 +117,7 @@ impl TestBackend {
             elevated: Vec::new(),
             owned_by: None,
             password: Some(false),
+            tab_reported_after_ms: None,
             focus_unreadable: false,
             wheel_to_focus: false,
             mark: Some(0),
@@ -195,7 +198,13 @@ impl Backend for TestBackend {
         !self.wheel_to_focus
     }
     fn password_focused(&self) -> Option<bool> {
+        if self.tab_reported() {
+            return Some(true);
+        }
         self.password
+    }
+    fn focused_element(&self) -> Option<u64> {
+        Some(if self.tab_reported() { 2 } else { 1 })
     }
     fn cursor(&self) -> Option<OsPoint> {
         None
@@ -260,6 +269,29 @@ impl Backend for TestBackend {
     fn sleep_ms(&mut self, ms: u64) {
         self.slept.set(self.slept.get() + ms);
         self.sleeps.push((self.sent.len(), ms));
+    }
+}
+
+impl TestBackend {
+    /// Whether the focus move of a sent Tab shows by now.
+    fn tab_reported(&self) -> bool {
+        let Some(after) = self.tab_reported_after_ms else {
+            return false;
+        };
+        let Some(sent) = self
+            .sent
+            .iter()
+            .position(|e| matches!(e, InputEvent::KeyUp { vk: keys::TAB, .. }))
+        else {
+            return false;
+        };
+        let waited: u64 = self
+            .sleeps
+            .iter()
+            .filter(|(events, _)| *events > sent)
+            .map(|(_, ms)| ms)
+            .sum();
+        waited >= after
     }
 }
 
@@ -367,6 +399,25 @@ fn vietnamese_is_typed_as_given_in_bounded_pieces() {
         [Piece::Text("b".repeat(19)), Piece::Text("\u{1F600}".into())]
     );
     assert!(all_released(&p));
+}
+
+#[test]
+fn a_focus_move_reported_late_still_keeps_text_out_of_a_password_field() {
+    let mut p = provider_with(|b| b.tab_reported_after_ms = Some(600));
+    assert_eq!(
+        p.perform(&type_text("user\tsecret"), &[], &FocusConstraint::Device),
+        Err(ProviderError::FailedAfterStart)
+    );
+    assert_eq!(typed(&p), "user\t");
+}
+
+#[test]
+fn where_tab_keeps_the_focus_only_the_first_one_waits_it_out() {
+    let mut p = provider();
+    p.perform(&type_text("a\tb\tc\td"), &[], &FocusConstraint::Device)
+        .unwrap();
+    assert_eq!(typed(&p), "a\tb\tc\td");
+    assert!(p.backend.slept.get() < FOCUS_MOVE_LIMIT_MS + 3 * FOCUS_SETTLE_MS + 100);
 }
 
 #[test]

@@ -208,6 +208,9 @@ pub trait Backend {
     /// The element with keyboard focus is a password field; `None` when it cannot be told,
     /// which counts as one.
     fn password_focused(&self) -> Option<bool>;
+    /// Which element has keyboard focus, as a value that changes when the focus moves to
+    /// another one; `None` when it cannot be told.
+    fn focused_element(&self) -> Option<u64>;
     /// The pointer.
     fn cursor(&self) -> Option<OsPoint>;
     /// How reliably the person's input is noticed now.

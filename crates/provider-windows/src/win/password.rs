@@ -2,8 +2,13 @@
 //! the Win32 edit control's password style for programs UI Automation misreads.
 
 use std::cell::OnceCell;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+};
+use windows::Win32::System::Ole::{
+    SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound,
+    SafeArrayUnaccessData,
 };
 use windows::Win32::UI::Accessibility::{CUIAutomation8, IUIAutomation2};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -65,5 +70,43 @@ pub(super) fn focused() -> Option<bool> {
         // of an element it cannot give.
         let password = unsafe { automation.GetFocusedElement().ok()?.CurrentIsPassword() };
         password.ok().map(|p| p.as_bool())
+    })
+}
+
+/// The UI Automation runtime id of the focused element, hashed; `None` when UI Automation
+/// cannot say.
+pub(super) fn focused_element() -> Option<u64> {
+    AUTOMATION.with(|cell| {
+        let automation = cell.get_or_init(automation).as_ref()?;
+        // SAFETY: calls on a live COM object of this thread; each returns an error instead
+        // of an element or id it cannot give.
+        let array = unsafe { automation.GetFocusedElement().ok()?.GetRuntimeId() }.ok()?;
+        if array.is_null() {
+            return None;
+        }
+        // SAFETY: a runtime id is a one-dimensional array of 32-bit integers that the
+        // caller owns: its bounds are read, its data only between access and unaccess,
+        // and it is destroyed once.
+        unsafe {
+            let count = SafeArrayGetLBound(array, 1)
+                .and_then(|low| SafeArrayGetUBound(array, 1).map(|high| high - low + 1));
+            let mut data = std::ptr::null_mut();
+            let id = match (count, SafeArrayAccessData(array, &mut data)) {
+                (Ok(count), Ok(())) => {
+                    let mut hasher = DefaultHasher::new();
+                    let count = usize::try_from(count).unwrap_or(0);
+                    std::slice::from_raw_parts(data.cast::<i32>(), count).hash(&mut hasher);
+                    let _ = SafeArrayUnaccessData(array);
+                    (count > 0).then(|| hasher.finish())
+                }
+                (Err(_), Ok(())) => {
+                    let _ = SafeArrayUnaccessData(array);
+                    None
+                }
+                (_, Err(_)) => None,
+            };
+            let _ = SafeArrayDestroy(array);
+            id
+        }
     })
 }

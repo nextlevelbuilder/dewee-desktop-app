@@ -319,6 +319,10 @@ impl Backend for System {
         password::focused()
     }
 
+    fn focused_element(&self) -> Option<u64> {
+        password::focused_element()
+    }
+
     fn cursor(&self) -> Option<OsPoint> {
         dpi_aware();
         let mut p = POINT::default();
