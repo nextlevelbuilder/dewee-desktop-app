@@ -39,6 +39,10 @@ struct TestBackend {
     focus_moves: Option<(usize, WindowId)>,
     /// After this many posted events, this lane stops, once.
     stop_after: Option<(usize, Arc<StopLane>)>,
+    /// From this many posted events on, the person has used the mouse just now.
+    person_after: Option<usize>,
+    /// From this many posted events on, the watch for the person's input has ended.
+    watch_ends_after: Option<usize>,
     /// Posts fail from this many posted events on.
     fail_from: Option<usize>,
     /// The post after this many posted events fails, once.
@@ -195,7 +199,16 @@ impl Backend for TestBackend {
         }
     }
     fn seconds_since_human_input(&self) -> Option<f64> {
-        Some(1.5)
+        let sent = self.posted.len();
+        if self.watch_ends_after.is_some_and(|n| sent >= n) {
+            None
+        } else if self.person_after.is_some_and(|n| sent >= n) {
+            // After the action began, however coarse the clock.
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            Some(0.0)
+        } else {
+            Some(1.5)
+        }
     }
     fn capture(&mut self, request: &CaptureRequest) -> Result<Vec<u8>, ProviderError> {
         self.captures.push(request.clone());
@@ -630,6 +643,19 @@ fn a_prompt_during_a_drag_drops_back_where_it_started() {
 }
 
 #[test]
+fn a_stop_that_lands_before_the_first_event_sends_nothing() {
+    for action in [type_text("abc"), drag_action()] {
+        let lane = Arc::new(StopLane::new());
+        let mut p = MacProvider::new(TestBackend::new()).interrupt_on(Arc::clone(&lane));
+        lane.pause();
+        let to = OsPoint { x: 300.0, y: 300.0 };
+        let r = p.perform(&action, &[IN_FIXTURE, to], &on_app(FIXTURE));
+        assert_eq!(r, Err(ProviderError::TargetGone));
+        assert!(p.backend.posted.is_empty());
+    }
+}
+
+#[test]
 fn a_stop_ends_typing_between_two_pieces_and_releases_the_button_of_a_drag() {
     let lane = Arc::new(StopLane::new());
     let mut p = MacProvider::new(TestBackend::new()).interrupt_on(Arc::clone(&lane));
@@ -657,6 +683,59 @@ fn a_stop_ends_typing_between_two_pieces_and_releases_the_button_of_a_drag() {
             ..
         })
     ));
+    assert!(held_nothing(&p));
+}
+
+#[test]
+fn the_person_taking_over_ends_typing_between_two_pieces() {
+    let mut p = provider();
+    p.backend.person_after = Some(1);
+    let r = p.perform(&type_text(&"a".repeat(45)), &[], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    assert_eq!(p.backend.posted.len(), 1, "{:?}", p.backend.posted);
+    assert!(held_nothing(&p));
+}
+
+#[test]
+fn input_the_person_made_first_sends_nothing() {
+    let actions = [
+        (type_text("hello"), vec![]),
+        (click(Button::Left, 1, vec![]), vec![IN_FIXTURE]),
+        (drag_action(), vec![IN_FIXTURE, IN_FIXTURE]),
+    ];
+    for (action, points) in actions {
+        let mut p = provider();
+        p.backend.person_after = Some(0);
+        let r = p.perform(&action, &points, &on_app(FIXTURE));
+        assert_eq!(r, Err(ProviderError::TakenOver), "{action:?}");
+        assert!(p.backend.posted.is_empty(), "{action:?}");
+    }
+}
+
+#[test]
+fn the_person_taking_over_a_drag_releases_without_moving_back() {
+    let mut p = provider();
+    // The move, the press and two steps go out; then the person moves the mouse.
+    p.backend.person_after = Some(4);
+    let to = OsPoint { x: 300.0, y: 300.0 };
+    let r = p.perform(&drag_action(), &[IN_FIXTURE, to], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    let posted = &p.backend.posted;
+    assert_eq!(posted.len(), 5, "{posted:?}");
+    let InputEvent::MouseDrag { at: reached } = posted[3] else {
+        panic!("not a drag step: {posted:?}");
+    };
+    assert_eq!(released_at(&p), reached);
+    assert!(held_nothing(&p));
+}
+
+#[test]
+fn a_watch_that_ends_during_an_action_ends_it_like_the_person() {
+    let mut p = provider();
+    p.backend.watch_ends_after = Some(1);
+    let r = p.perform(&type_text(&"a".repeat(45)), &[], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    assert_eq!(p.backend.posted.len(), 1);
     assert!(held_nothing(&p));
 }
 

@@ -18,7 +18,7 @@ tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 # One app process at a time: refresh tokens rotate, and two processes refreshing the
 # same stored token would end the sign-in.
-tauri-plugin-single-instance = "2"
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
@@ -47,6 +47,9 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "sync-s
 getrandom = "0.3"
 sha2 = "0.11"
 base64 = "0.23"
+# Encrypts the composer drafts kept across restarts (src/drafts.rs); already in the tree
+# through rustls.
+aws-lc-rs = "1"
 # Used from Rust only, to say why a build cannot start; the WebView gets no dialog
 # permission.
 tauri-plugin-dialog = "2"
@@ -60,6 +63,7 @@ rustls = { version = "0.23", default-features = false, features = ["std", "tls12
 rustls-platform-verifier = "0.7"
 rustls-webpki = { version = "0.103", default-features = false, features = ["std"] }
 x509-cert = { version = "0.3", default-features = false, features = ["std"] }
+tauri-plugin-deep-link = "2"
 
 # Linux: the sign-in listener compares each connection's owner with this process's
 # effective uid.

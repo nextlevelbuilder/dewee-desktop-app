@@ -1249,6 +1249,59 @@ fn an_input_that_failed_after_it_began_can_be_taken_over_too() {
 }
 
 #[test]
+fn a_person_who_acts_while_an_input_runs_takes_over() {
+    // What the person does during the input, how it fails if it does, and what it answers.
+    let during: [(Option<u64>, Option<ProviderError>, Option<RunError>); 4] = [
+        (Some(0), None, None),
+        (None, None, None),
+        (
+            Some(0),
+            Some(ProviderError::FailedAfterStart),
+            Some(RunError::OutcomeUnknown),
+        ),
+        (
+            Some(0),
+            Some(ProviderError::TakenOver),
+            Some(RunError::Refused(FailureCode::TakenOver)),
+        ),
+    ];
+    for (idle, fails, answers) in during {
+        let env = Env::new();
+        let mut s = session();
+        s.provider_mut_for_tests().idle_during_input = Some(idle);
+        s.provider_mut_for_tests().input_error = fails;
+        let (clock, _) = counting_clock(|n| NOW + n);
+        let r = env.run_received(
+            &mut s,
+            &key(&["ctrl", "s"]),
+            &clock.receive(),
+            &env.policy,
+            None,
+        );
+        assert_eq!(r.err(), answers);
+        assert_eq!(env.store.device_lane().state(), LaneState::Paused);
+        assert!(s.provider().held.is_empty());
+    }
+}
+
+#[test]
+fn an_input_the_person_left_alone_pauses_nothing() {
+    let env = Env::new();
+    let mut s = session();
+    s.provider_mut_for_tests().idle_during_input = Some(Some(60_000));
+    let (clock, _) = counting_clock(|n| NOW + n);
+    env.run_received(
+        &mut s,
+        &key(&["ctrl", "s"]),
+        &clock.receive(),
+        &env.policy,
+        None,
+    )
+    .unwrap();
+    assert_eq!(env.store.device_lane().state(), LaneState::Running);
+}
+
+#[test]
 fn what_the_person_does_while_handing_over_takes_nothing_over() {
     let env = Env::new();
     let mut s = session();

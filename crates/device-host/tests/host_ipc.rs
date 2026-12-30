@@ -837,3 +837,83 @@ fn a_shutdown_leaves_the_device_running_for_the_next_launch() {
     assert_eq!(state["type"], "state");
     assert_eq!(state["stopped"], false);
 }
+
+/// The last `state` the host was told.
+fn last_state(out: &Output) -> Value {
+    out.lines()
+        .into_iter()
+        .rfind(|l| l["type"] == "state")
+        .expect("a state")
+}
+
+#[test]
+fn a_pause_and_a_grant_stop_do_not_wait_for_the_action_that_is_running() {
+    let read = |line: Value| read_first(open_input(&line.to_string())).1;
+    assert_eq!(read(json!({"type": "pause"})), LaneState::Paused);
+    // A stop of a grant that runs nothing cuts nothing short.
+    let stop = json!({"type": "stop", "scope": "grant", "grant_id": "g-1"});
+    assert_eq!(read(stop), LaneState::Running);
+}
+
+#[test]
+fn the_host_pauses_resumes_and_stops_one_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let (out, now) = (Output::default(), Arc::new(AtomicU64::new(NOW)));
+    let mut host = host_with_grant(dir.path(), &out, &StopSwitch::new(|| {}), &now);
+    assert_eq!(host.handle(line(SHOWN)), Flow::Continue);
+
+    assert_eq!(host.handle(line(r#"{"type":"pause"}"#)), Flow::Continue);
+    let state = last_state(&out);
+    assert_eq!(state["paused"], true);
+    assert_eq!(state["paused_by"], "person");
+    assert_eq!(state["grants"][0]["grant_id"], "g-1");
+    assert_eq!(displays(&mut host, "c-1", NOW)["code"], "paused");
+
+    assert_eq!(host.handle(line(r#"{"type":"resume"}"#)), Flow::Continue);
+    assert!(last_state(&out).get("paused_by").is_none());
+    assert_eq!(displays(&mut host, "c-2", NOW)["status"], "succeeded");
+
+    let stop = r#"{"type":"stop","scope":"grant","grant_id":"g-1"}"#;
+    assert_eq!(host.handle(line(stop)), Flow::Continue);
+    let state = last_state(&out);
+    assert_eq!(state["stopped"], false);
+    assert!(state.get("grants").is_none() && state.get("active_grant").is_none());
+    assert_eq!(displays(&mut host, "c-3", NOW)["code"], "grant_revoked");
+}
+
+/// The reader pauses ahead of the queue, so a resume still waiting there is older than the
+/// pause and does nothing.
+#[test]
+fn a_resume_queued_before_a_pause_does_not_undo_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (out, now) = (Output::default(), Arc::new(AtomicU64::new(NOW)));
+    let switch = StopSwitch::new(|| {});
+    let mut host = host_with_grant(dir.path(), &out, &switch, &now);
+    assert_eq!(host.handle(line(SHOWN)), Flow::Continue);
+    assert_eq!(host.handle(line(r#"{"type":"pause"}"#)), Flow::Continue);
+
+    let (tx, rx) = mpsc::channel();
+    spawn_reader(open_input(r#"{"type":"pause"}"#), tx, switch.clone()).unwrap();
+    let pause = rx.recv().unwrap();
+    assert_eq!(host.handle(line(r#"{"type":"resume"}"#)), Flow::Continue);
+    assert_eq!(displays(&mut host, "c-1", NOW)["code"], "paused");
+    assert_eq!(switch.interrupt_lane().state(), LaneState::Paused);
+
+    assert_eq!(host.handle(pause), Flow::Continue);
+    assert_eq!(host.handle(line(r#"{"type":"resume"}"#)), Flow::Continue);
+    assert_eq!(displays(&mut host, "c-2", NOW)["status"], "succeeded");
+}
+
+#[test]
+fn new_pins_replace_those_connect_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let (out, now) = (Output::default(), Arc::new(AtomicU64::new(NOW)));
+    let mut host = host_with_grant(dir.path(), &out, &StopSwitch::new(|| {}), &now);
+    assert!(host.connect_params().unwrap().pins.is_empty());
+    let pins = json!({"type": "pins", "pins": [format!("sha256/{}", "A".repeat(43) + "=")]});
+    assert_eq!(host.handle(line(&pins.to_string())), Flow::Continue);
+    assert_eq!(host.connect_params().unwrap().pins.len(), 1);
+    let none = r#"{"type":"pins","pins":[]}"#;
+    assert_eq!(host.handle(line(none)), Flow::Continue);
+    assert!(host.connect_params().unwrap().pins.is_empty());
+}

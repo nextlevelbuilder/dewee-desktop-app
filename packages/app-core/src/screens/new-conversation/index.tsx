@@ -2,6 +2,7 @@ import { Icon } from "@dewee/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router";
+import { DraftNotSaved } from "../../features/conversation/draft-not-saved";
 import { adoptDraft, onDraftsDiscarded, peekDraft, writeDraft } from "../../features/conversation/drafts";
 import { sendFailure } from "../../features/conversation/errors";
 import { noteFirstRun, startedRun } from "../../features/conversation/followed-run";
@@ -236,6 +237,7 @@ export default function NewConversationScreen() {
                   }}
                 />
               </label>
+              <DraftNotSaved draftKey={verified} text={text} />
               <span id={ids.hint} className="small muted">
                 {t("hint")}
               </span>

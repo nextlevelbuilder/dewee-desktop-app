@@ -2,16 +2,16 @@
 //! resume, and refusals.
 
 use dewee_desktop_control::{
-    Clock, Enablement, FakeProvider, GrantCreate, LiveTakeover, TakeoverSupport,
+    Clock, Enablement, FakeProvider, GrantCreate, Hook, LiveTakeover, TakeoverSupport,
 };
 use dewee_device_broker::{
-    FileJournal, GovernanceMode, Grant, Policy, PolicyLayer, Risk, StoreJournal,
+    FileJournal, GovernanceMode, Grant, LaneState, Policy, PolicyLayer, Risk, StoreJournal,
 };
 use dewee_device_host::broker::{
     Broker, CommandInputs, Connection, ConsentAnswerError, Inbound, StopSwitch,
     CONSENT_REQUEST_TTL_MS, MAX_HELD_GRANTS,
 };
-use dewee_device_host::ipc::{Answer, ConsentAnswer, ShownAccess};
+use dewee_device_host::ipc::{Answer, ConsentAnswer, PausedBy, ShownAccess};
 use dewee_device_protocol::{
     Access, DeviceId, FailureCode, GrantId, OutgoingMessage, PrincipalId, RequestId, ResourceRef,
     TenantId,
@@ -1298,5 +1298,163 @@ fn a_grant_from_an_earlier_policy_epoch_stays_hidden_after_the_socket_drops() {
         assert_eq!(shown.grant_id.as_str(), observe);
         assert_eq!(shown.agent_name.as_deref(), Some(NOTES.1));
         assert_eq!((shown.live_grants, shown.live_agents), (1, 1));
+    }
+}
+
+#[test]
+fn a_pause_refuses_everything_until_resume_and_keeps_the_grants() {
+    let mut env = Env::new(ON);
+    let grant = env.consented_grant("req-1");
+    env.broker.pause();
+    assert!(env.broker.is_paused() && !env.broker.is_stopped());
+    assert_eq!(env.broker.paused_by(), Some(PausedBy::Person));
+    assert_eq!(env.broker.live_grant_list().len(), 1);
+    assert_ne!(env.switch.interrupt_lane().state(), LaneState::Running);
+    let refused = env.run(&grant, "displays.list");
+    assert_eq!(failure(&refused).as_deref(), Some("paused"));
+    // A second pause changes nothing.
+    env.broker.pause();
+    env.broker.resume().unwrap();
+    assert_eq!(env.broker.paused_by(), None);
+    assert_eq!(env.switch.interrupt_lane().state(), LaneState::Running);
+    assert!(failure(&env.run(&grant, "displays.list")).is_none());
+}
+
+#[test]
+fn a_pause_is_kept_across_a_restart_without_its_cause() {
+    let mut env = Env::new(ON);
+    env.broker.pause();
+    // A new process has a new switch.
+    env.switch = StopSwitch::new(|| {});
+    env.reopen(FakeProvider::default());
+    assert!(env.broker.is_paused());
+    assert_eq!(env.broker.paused_by(), None);
+}
+
+#[test]
+fn a_takeover_stays_a_takeover_when_the_person_then_pauses() {
+    let (mut env, person) = Person::at_a_broker(TakeoverSupport::Reliable);
+    let grant = env.consented_grant("req-1");
+    taken_over(&mut env, &person, &grant);
+    assert_eq!(env.broker.paused_by(), Some(PausedBy::Takeover));
+    env.broker.pause();
+    assert_eq!(env.broker.paused_by(), Some(PausedBy::Takeover));
+    env.broker.resume().unwrap();
+    env.broker.pause();
+    assert_eq!(env.broker.paused_by(), Some(PausedBy::Person));
+}
+
+#[test]
+fn stopping_one_grant_leaves_the_others_working() {
+    let mut env = Env::new(ON);
+    let control = env.desktop_grant(BILLING, "control", 600);
+    let observe = env.desktop_grant(NOTES, "observe", 600);
+    let listed: Vec<String> = env
+        .broker
+        .live_grant_list()
+        .iter()
+        .map(|g| g.grant_id.as_str().to_owned())
+        .collect();
+    assert_eq!(
+        listed,
+        [control.clone(), observe.clone()],
+        "strongest first"
+    );
+
+    let id = GrantId::new(control.as_str()).unwrap();
+    assert!(env.broker.stop_grant(&id).is_empty());
+    assert_eq!(env.broker.live_grant_list().len(), 1);
+    assert!(!env.broker.is_paused() && !env.broker.is_stopped());
+    assert_eq!(
+        type_hi(&mut env, &control).as_deref(),
+        Some("grant_revoked")
+    );
+    let mut command: Value =
+        serde_json::from_slice(&env.command_bytes(&observe, "displays.list", json!({}))).unwrap();
+    command["agent_id"] = json!(NOTES.0);
+    command["mode"]["access"] = json!("observe");
+    let allowed = env.run_bytes(command.to_string().as_bytes());
+    assert!(failure(&allowed).is_none(), "{:?}", value(&allowed));
+}
+
+#[test]
+fn a_grant_stopped_while_its_command_waits_never_runs_it() {
+    let mut env = Env::new(ON);
+    let grant = env.consented_grant("req-1");
+    let switch = env.switch.clone();
+    let id = GrantId::new(grant.as_str()).unwrap();
+    std::thread::spawn(move || switch.stop_grant(&id))
+        .join()
+        .unwrap();
+    assert_eq!(type_hi(&mut env, &grant).as_deref(), Some("grant_revoked"));
+    assert!(env.broker.session().provider().performed.is_empty());
+    assert_eq!(env.switch.interrupt_lane().state(), LaneState::Running);
+}
+
+/// What [`during_typing`] saw: the interrupt lane while the action ran and after it.
+fn during_typing(
+    act: impl FnOnce(&StopSwitch, &GrantId) + Send + 'static,
+) -> (Env, String, LaneState, LaneState) {
+    type Target = Arc<Mutex<Option<(StopSwitch, GrantId)>>>;
+    let target: Target = Arc::default();
+    let seen = Arc::new(Mutex::new(LaneState::Running));
+    let (set, saw) = (Arc::clone(&target), Arc::clone(&seen));
+    let provider = FakeProvider {
+        during_input: Some(Hook(Box::new(move || {
+            let (switch, grant) = set.lock().unwrap().take().unwrap();
+            act(&switch, &grant);
+            *saw.lock().unwrap() = switch.interrupt_lane().state();
+        }))),
+        ..FakeProvider::default()
+    };
+    let mut env = Env::with_provider(ON, provider);
+    let grant = env.consented_grant("req-1");
+    *target.lock().unwrap() = Some((env.switch.clone(), GrantId::new(grant.as_str()).unwrap()));
+    type_hi(&mut env, &grant);
+    let ran = *seen.lock().unwrap();
+    let after = env.switch.interrupt_lane().state();
+    (env, grant, ran, after)
+}
+
+#[test]
+fn a_pause_or_a_stop_of_its_grant_interrupts_the_running_action() {
+    let (env, _, ran, after) = during_typing(|switch, _| switch.pause());
+    assert_eq!((ran, after), (LaneState::Paused, LaneState::Paused));
+    assert_eq!(env.broker.paused_by(), Some(PausedBy::Person));
+
+    let (mut env, grant, ran, after) = during_typing(|switch, grant| switch.stop_grant(grant));
+    assert_eq!((ran, after), (LaneState::Paused, LaneState::Running));
+    assert!(!env.broker.is_paused());
+    assert_eq!(type_hi(&mut env, &grant).as_deref(), Some("grant_revoked"));
+
+    let (_, _, ran, after) =
+        during_typing(|switch, _| switch.stop_grant(&GrantId::new("g-other").unwrap()));
+    assert_eq!((ran, after), (LaneState::Running, LaneState::Running));
+}
+
+/// What was read while the person stopped or paused is not sent on.
+#[test]
+fn a_stop_or_pause_that_lands_while_an_observation_runs_keeps_its_result_back() {
+    type Act = fn(&StopSwitch, &GrantId);
+    let cases: [(Act, &str); 3] = [
+        (|switch, grant| switch.stop_grant(grant), "grant_revoked"),
+        (|switch, _| switch.trip(), "stopped"),
+        (|switch, _| switch.pause(), "paused"),
+    ];
+    for (act, code) in cases {
+        let target: Arc<Mutex<Option<(StopSwitch, GrantId)>>> = Arc::default();
+        let set = Arc::clone(&target);
+        let provider = FakeProvider {
+            during_observation: Some(Hook(Box::new(move || {
+                let (switch, grant) = set.lock().unwrap().take().unwrap();
+                act(&switch, &grant);
+            }))),
+            ..FakeProvider::default()
+        };
+        let mut env = Env::with_provider(ON, provider);
+        let grant = env.consented_grant("req-1");
+        *target.lock().unwrap() = Some((env.switch.clone(), GrantId::new(grant.as_str()).unwrap()));
+        let message = env.run(&grant, "displays.list");
+        assert_eq!(failure(&message).as_deref(), Some(code));
     }
 }

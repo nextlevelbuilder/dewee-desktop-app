@@ -1,0 +1,837 @@
+//! The provider's logic over an in-memory backend: which events each action sends, where
+//! they may land, what is refused, and what is released.
+
+use super::*;
+use dewee_desktop_control::{
+    AppInfo, Bounds, CaptureId, DisplayId, KeyCombo, PixelPoint, TakeoverSupport,
+};
+use dewee_provider_shared::{CaptureSource, DRAG_STEPS};
+use std::cell::Cell;
+
+const EDITOR: &str = "editor.exe";
+const OTHER: &str = "other.exe";
+const BROKER_PID: i32 = 7;
+const APP_PID: i32 = 8;
+const EDITOR_PID: i32 = 101;
+const OTHER_PID: i32 = 202;
+
+/// What happens once this many events were sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Then {
+    /// Keyboard focus moves to the other app's window.
+    FocusMoves,
+    /// The focused field is a password field.
+    PasswordField,
+    /// A UAC prompt takes the desktop.
+    SecureDesktop,
+    /// A credential prompt appears on the desktop.
+    Prompt,
+    /// The focused window is elevated.
+    Elevated,
+    /// The person uses the mouse.
+    PersonActs,
+    /// The stop lane stops.
+    Stop,
+    /// Sending fails.
+    SendFails,
+}
+
+struct TestBackend {
+    displays: Vec<DisplayInfo>,
+    windows: Vec<WindowInfo>,
+    focused: Option<usize>,
+    sent: Vec<InputEvent>,
+    then: Option<(usize, Then)>,
+    lane: Arc<StopLane>,
+    desktop: Desktop,
+    prompt: bool,
+    broker_elevated: bool,
+    hotkey_armed: bool,
+    elevated: Vec<i32>,
+    /// The process of the window that owns each listed window, by pid of the window.
+    owned_by: Option<i32>,
+    password: Option<bool>,
+    focus_unreadable: bool,
+    wheel_to_focus: bool,
+    mark: Option<u64>,
+    captures: Vec<CaptureRequest>,
+    clipboard: Option<String>,
+    opened: Vec<AppId>,
+    raised: Vec<WindowId>,
+    slept: Cell<u64>,
+    /// Events sent before each sleep, and its length.
+    sleeps: Vec<(usize, u64)>,
+}
+
+fn bounds(x: i64, y: i64, width: u32, height: u32) -> Bounds {
+    Bounds {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+fn window(handle: u32, pid: i32, app: &str, b: Bounds) -> WindowInfo {
+    WindowInfo {
+        id: crate::window_id(handle, pid, 1_700_000_000).unwrap(),
+        app: AppId::new(app).unwrap(),
+        title: String::new(),
+        bounds: b,
+        display: DisplayId::new("1").unwrap(),
+        focused: false,
+        minimized: false,
+    }
+}
+
+impl TestBackend {
+    fn new() -> Self {
+        let display = |id: &str, b: Bounds, primary| DisplayInfo {
+            id: DisplayId::new(id).unwrap(),
+            bounds: b,
+            scale_factor: 1.0,
+            primary,
+        };
+        Self {
+            displays: vec![
+                display("1", bounds(0, 0, 1920, 1080), true),
+                display("2", bounds(-1280, 0, 1280, 1024), false),
+            ],
+            windows: vec![
+                window(10, EDITOR_PID, EDITOR, bounds(100, 100, 800, 600)),
+                window(20, OTHER_PID, OTHER, bounds(1000, 100, 400, 300)),
+            ],
+            focused: Some(0),
+            sent: Vec::new(),
+            then: None,
+            lane: Arc::new(StopLane::new()),
+            desktop: Desktop::Normal,
+            prompt: false,
+            broker_elevated: false,
+            hotkey_armed: true,
+            elevated: Vec::new(),
+            owned_by: None,
+            password: Some(false),
+            focus_unreadable: false,
+            wheel_to_focus: false,
+            mark: Some(0),
+            captures: Vec::new(),
+            clipboard: None,
+            opened: Vec::new(),
+            raised: Vec::new(),
+            slept: Cell::new(0),
+            sleeps: Vec::new(),
+        }
+    }
+
+    fn pid_of(&self, app: &str) -> Option<i32> {
+        match app {
+            EDITOR => Some(EDITOR_PID),
+            OTHER => Some(OTHER_PID),
+            _ => None,
+        }
+    }
+
+    fn target(&self, w: &WindowInfo) -> Target {
+        let pid = self.pid_of(w.app.as_str()).unwrap_or(999);
+        Target {
+            pid,
+            owner_pid: self.owned_by.unwrap_or(pid),
+            app: Some(w.app.clone()),
+            window: Some(w.id.clone()),
+            elevated: self.elevated.contains(&pid),
+        }
+    }
+}
+
+impl Backend for TestBackend {
+    fn desktop(&self) -> Desktop {
+        self.desktop
+    }
+    fn permission_prompt_on_screen(&self) -> bool {
+        self.prompt
+    }
+    fn broker_elevated(&self) -> bool {
+        self.broker_elevated
+    }
+    fn stop_hotkey_armed(&self) -> bool {
+        self.hotkey_armed
+    }
+    fn own_processes(&self) -> Vec<i32> {
+        vec![BROKER_PID, APP_PID]
+    }
+    fn displays(&self) -> Vec<DisplayInfo> {
+        self.displays.clone()
+    }
+    fn windows(&self) -> Vec<WindowInfo> {
+        self.windows.clone()
+    }
+    fn apps(&self) -> Vec<AppInfo> {
+        Vec::new()
+    }
+    fn app_pid(&self, app: &AppId) -> Option<i32> {
+        self.pid_of(app.as_str())
+    }
+    fn window_target(&self, id: &WindowId) -> Option<Target> {
+        let w = self.windows.iter().find(|w| w.id == *id)?;
+        Some(self.target(w))
+    }
+    fn keyboard_focus(&self) -> Option<Target> {
+        if self.focus_unreadable {
+            return None;
+        }
+        Some(self.target(&self.windows[self.focused?]))
+    }
+    fn window_at(&self, at: OsPoint) -> Option<Target> {
+        let w = dewee_desktop_control::topmost_window_at(&self.windows, at)?;
+        Some(self.target(w))
+    }
+    fn wheel_follows_pointer(&self) -> bool {
+        !self.wheel_to_focus
+    }
+    fn password_focused(&self) -> Option<bool> {
+        self.password
+    }
+    fn cursor(&self) -> Option<OsPoint> {
+        None
+    }
+    fn takeover_support(&self) -> TakeoverSupport {
+        match self.mark {
+            Some(_) => TakeoverSupport::Reliable,
+            None => TakeoverSupport::BestEffort,
+        }
+    }
+    fn seconds_since_human_input(&self) -> Option<f64> {
+        self.mark.map(|_| 1.5)
+    }
+    fn human_input_mark(&self) -> Option<u64> {
+        self.mark
+    }
+    fn capture(&mut self, request: &CaptureRequest) -> Result<Vec<u8>, ProviderError> {
+        self.captures.push(request.clone());
+        Ok(vec![1, 2, 3])
+    }
+    fn send(&mut self, event: &InputEvent) -> Result<(), ProviderError> {
+        if self.then == Some((self.sent.len(), Then::SendFails)) {
+            self.then = None;
+            return Err(ProviderError::TargetGone);
+        }
+        self.sent.push(event.clone());
+        let Some((after, then)) = self.then else {
+            return Ok(());
+        };
+        if self.sent.len() == after {
+            self.then = None;
+            match then {
+                Then::FocusMoves => self.focused = Some(1),
+                Then::PasswordField => self.password = Some(true),
+                Then::SecureDesktop => self.desktop = Desktop::Secure,
+                Then::Prompt => self.prompt = true,
+                Then::Elevated => self.elevated = vec![EDITOR_PID],
+                Then::PersonActs => self.mark = self.mark.map(|m| m + 1),
+                Then::Stop => self.lane.stop(),
+                Then::SendFails => self.then = Some((after, then)),
+            }
+        }
+        Ok(())
+    }
+    fn clipboard_text(&self) -> Result<Option<String>, ProviderError> {
+        Ok(self.clipboard.clone())
+    }
+    fn set_clipboard_text(&mut self, text: &str) -> Result<(), ProviderError> {
+        self.clipboard = Some(text.to_owned());
+        Ok(())
+    }
+    fn open_app(&mut self, app: &AppId) -> Result<(), ProviderError> {
+        self.opened.push(app.clone());
+        Ok(())
+    }
+    fn raise_window(&mut self, window: &WindowId) -> Result<(), ProviderError> {
+        self.raised.push(window.clone());
+        Ok(())
+    }
+    fn sleep_ms(&mut self, ms: u64) {
+        self.slept.set(self.slept.get() + ms);
+        self.sleeps.push((self.sent.len(), ms));
+    }
+}
+
+fn provider() -> WinProvider<TestBackend> {
+    provider_with(|_| {})
+}
+
+fn provider_with(set: impl FnOnce(&mut TestBackend)) -> WinProvider<TestBackend> {
+    let mut backend = TestBackend::new();
+    set(&mut backend);
+    let lane = Arc::clone(&backend.lane);
+    WinProvider::new(backend).interrupt_on(lane)
+}
+
+fn editor_window() -> FocusConstraint {
+    FocusConstraint::Window(window(10, EDITOR_PID, EDITOR, bounds(0, 0, 1, 1)).id)
+}
+
+fn editor() -> FocusConstraint {
+    FocusConstraint::App(AppId::new(EDITOR).unwrap())
+}
+
+fn type_text(text: &str) -> DesktopAction {
+    DesktopAction::TypeText { text: text.into() }
+}
+
+fn key(names: &[&str]) -> DesktopAction {
+    let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+    DesktopAction::KeyPress {
+        combo: KeyCombo::parse(&names).unwrap(),
+    }
+}
+
+fn capture_id() -> CaptureId {
+    CaptureId::new("cap-1").unwrap()
+}
+
+fn click(button: Button, count: u8, modifiers: Vec<Modifier>) -> DesktopAction {
+    DesktopAction::PointerClick {
+        capture: capture_id(),
+        at: PixelPoint { x: 0, y: 0 },
+        button,
+        count,
+        modifiers,
+    }
+}
+
+fn drag_action() -> DesktopAction {
+    DesktopAction::PointerDrag {
+        capture: capture_id(),
+        from: PixelPoint { x: 0, y: 0 },
+        to: PixelPoint { x: 1, y: 1 },
+    }
+}
+
+const IN_EDITOR: OsPoint = OsPoint { x: 200.0, y: 200.0 };
+const ALSO_IN_EDITOR: OsPoint = OsPoint { x: 400.0, y: 300.0 };
+const IN_OTHER: OsPoint = OsPoint {
+    x: 1100.0,
+    y: 200.0,
+};
+
+/// Nothing is held, and every press sent has its release.
+fn all_released(p: &WinProvider<TestBackend>) -> bool {
+    let mut held = HeldInput::default();
+    for event in &p.backend.sent {
+        held.note(event);
+    }
+    held.is_empty() && p.held.is_empty()
+}
+
+fn typed(p: &WinProvider<TestBackend>) -> String {
+    p.backend
+        .sent
+        .iter()
+        .filter_map(|e| match e {
+            InputEvent::Unicode { text } => Some(text.as_str()),
+            InputEvent::KeyDown {
+                vk: keys::RETURN, ..
+            } => Some("\n"),
+            InputEvent::KeyDown { vk: keys::TAB, .. } => Some("\t"),
+            _ => None,
+        })
+        .collect()
+}
+
+const LONG: &str = "0123456789012345678901234567890123456789012345678901234567890123456789";
+
+#[test]
+fn vietnamese_is_typed_as_given_in_bounded_pieces() {
+    // Precomposed and decomposed, an emoji on the piece boundary, a tab and a Windows line
+    // ending.
+    let text = "Tiếng Việt có dấu, Tie\u{302}\u{301}ng Vie\u{323}\u{302}t\t\u{1F600}\r\nxong";
+    let mut p = provider();
+    p.perform(&type_text(text), &[], &editor_window()).unwrap();
+    assert_eq!(typed(&p), text.replace("\r\n", "\n"));
+    for event in &p.backend.sent {
+        if let InputEvent::Unicode { text } = event {
+            assert!(text.encode_utf16().count() <= MAX_UNICODE_UNITS);
+        }
+    }
+    let emoji = format!("{}\u{1F600}", "b".repeat(19));
+    assert_eq!(
+        typing_pieces(&emoji),
+        [Piece::Text("b".repeat(19)), Piece::Text("\u{1F600}".into())]
+    );
+    assert!(all_released(&p));
+}
+
+#[test]
+fn a_tab_is_given_time_to_move_the_focus_before_the_next_check() {
+    let mut p = provider();
+    p.perform(&type_text("user\tsecret"), &[], &FocusConstraint::Device)
+        .unwrap();
+    // "user", Tab down and up, then the wait before "secret".
+    assert!(p.backend.sleeps.contains(&(3, FOCUS_SETTLE_MS)));
+    // And it works: a password field reached by that Tab gets nothing.
+    let mut p = provider_with(|b| b.then = Some((3, Then::PasswordField)));
+    assert_eq!(
+        p.perform(&type_text("user\tsecret"), &[], &FocusConstraint::Device),
+        Err(ProviderError::FailedAfterStart)
+    );
+    assert_eq!(typed(&p), "user\t");
+    assert!(all_released(&p));
+}
+
+#[test]
+fn input_is_refused_before_anything_is_sent() {
+    use ProviderError as E;
+    type Set = fn(&mut TestBackend);
+    let cases: [(Set, E); 10] = [
+        (|b| b.desktop = Desktop::Locked, E::ScreenLocked),
+        (|b| b.desktop = Desktop::Secure, E::PermissionPrompt),
+        (|b| b.prompt = true, E::PermissionPrompt),
+        (|b| b.elevated = vec![EDITOR_PID], E::TargetGone),
+        (|b| b.password = Some(true), E::SecureInput),
+        (|b| b.password = None, E::SecureInput),
+        (|b| b.focus_unreadable = true, E::TargetGone),
+        (|b| b.focused = None, E::TargetGone),
+        (|b| b.broker_elevated = true, E::UnsupportedEnvironment),
+        (|b| b.hotkey_armed = false, E::UnsupportedEnvironment),
+    ];
+    for (set, want) in cases {
+        for action in [type_text("hello"), key(&["enter"])] {
+            let mut p = provider_with(set);
+            let got = p.preflight(&action).and_then(|()| {
+                p.perform(&action, &[], &FocusConstraint::Device)
+                    .map(|_| ())
+            });
+            // The provider's own checks alone already refuse what preflight does not see.
+            assert_eq!(got, Err(want.clone()), "{action:?}");
+            assert!(p.backend.sent.is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_change_during_typing_ends_the_action_and_releases_everything() {
+    let changes = [
+        Then::FocusMoves,
+        Then::PasswordField,
+        Then::SecureDesktop,
+        Then::Prompt,
+        Then::Elevated,
+        Then::PersonActs,
+        Then::Stop,
+        Then::SendFails,
+    ];
+    for then in changes {
+        let mut p = provider_with(|b| b.then = Some((2, then)));
+        assert_eq!(
+            p.perform(&type_text(LONG), &[], &editor_window()),
+            Err(ProviderError::FailedAfterStart),
+            "{then:?}"
+        );
+        assert_eq!(typed(&p), LONG[..40], "{then:?}");
+        assert!(all_released(&p), "{then:?}");
+    }
+}
+
+#[test]
+fn a_change_with_modifiers_held_releases_them() {
+    for then in [
+        Then::FocusMoves,
+        Then::PasswordField,
+        Then::PersonActs,
+        Then::Stop,
+        Then::Elevated,
+    ] {
+        let mut p = provider_with(|b| b.then = Some((2, then)));
+        assert_eq!(
+            p.perform(&key(&["ctrl", "shift", "p"]), &[], &editor()),
+            Err(ProviderError::FailedAfterStart),
+            "{then:?}"
+        );
+        let pressed_p = InputEvent::KeyDown {
+            vk: 0x50,
+            extended: false,
+        };
+        assert!(!p.backend.sent.contains(&pressed_p), "{then:?}");
+        assert!(all_released(&p), "{then:?}");
+    }
+    // A press that fails is released too: it may have gone through.
+    let mut p = provider_with(|b| b.then = Some((1, Then::SendFails)));
+    assert!(p.perform(&key(&["ctrl", "shift"]), &[], &editor()).is_err());
+    let shift_up = InputEvent::KeyUp {
+        vk: 0xA0,
+        extended: false,
+    };
+    assert!(p.backend.sent.contains(&shift_up));
+    assert!(all_released(&p));
+}
+
+#[test]
+fn key_combinations_press_each_key_once_and_release_in_reverse() {
+    let mut p = provider();
+    // `cmd` and `ctrl` are the same key on Windows.
+    p.perform(&key(&["cmd", "ctrl", "shift", "left"]), &[], &editor())
+        .unwrap();
+    let down = |vk, extended| InputEvent::KeyDown { vk, extended };
+    let up = |vk, extended| InputEvent::KeyUp { vk, extended };
+    assert_eq!(
+        p.backend.sent,
+        [
+            down(0xA2, false),
+            down(0xA0, false),
+            down(0x25, true),
+            up(0x25, true),
+            up(0xA0, false),
+            up(0xA2, false),
+        ]
+    );
+    assert_eq!(
+        provider().preflight(&key(&["fn", "a"])),
+        Err(ProviderError::UnsupportedAction)
+    );
+}
+
+#[test]
+fn a_click_lands_only_in_the_allowed_window() {
+    let mut p = provider();
+    p.perform(
+        &click(Button::Left, 2, vec![Modifier::Shift]),
+        &[IN_EDITOR],
+        &editor(),
+    )
+    .unwrap();
+    let presses = p
+        .backend
+        .sent
+        .iter()
+        .filter(|e| matches!(e, InputEvent::MouseDown { .. }))
+        .count();
+    assert_eq!(presses, 2);
+    assert!(all_released(&p));
+
+    for (at, focus) in [
+        (IN_OTHER, editor()),
+        (OsPoint { x: 50.0, y: 50.0 }, editor()),
+        (IN_OTHER, editor_window()),
+    ] {
+        let mut p = provider();
+        assert_eq!(
+            p.perform(&click(Button::Left, 1, Vec::new()), &[at], &focus),
+            Err(ProviderError::TargetGone)
+        );
+        assert!(p.backend.sent.is_empty());
+    }
+    // An empty part of the screen is allowed on the whole computer.
+    let mut p = provider();
+    p.perform(
+        &click(Button::Right, 1, Vec::new()),
+        &[OsPoint { x: 50.0, y: 50.0 }],
+        &FocusConstraint::Device,
+    )
+    .unwrap();
+}
+
+#[test]
+fn deweys_own_windows_and_their_popups_get_no_input() {
+    let own = OwnProcesses::new(&[EDITOR_PID]);
+    let mut p = provider().own_processes(own);
+    for focus in [FocusConstraint::Device, editor(), editor_window()] {
+        assert_eq!(
+            p.perform(&type_text("yes"), &[], &focus),
+            Err(ProviderError::OwnWindow)
+        );
+        assert_eq!(
+            p.perform(&click(Button::Left, 1, Vec::new()), &[IN_EDITOR], &focus),
+            Err(ProviderError::OwnWindow)
+        );
+    }
+    assert!(p.backend.sent.is_empty());
+    // A drop-down owned by the app's window, in another process.
+    let mut p = provider_with(|b| b.owned_by = Some(APP_PID));
+    assert_eq!(
+        p.perform(&key(&["enter"]), &[], &FocusConstraint::Device),
+        Err(ProviderError::OwnWindow)
+    );
+    assert!(p.backend.sent.is_empty());
+}
+
+#[test]
+fn a_wheel_that_follows_the_focus_is_sent_only_when_the_focused_window_is_allowed() {
+    let scroll = DesktopAction::PointerScroll {
+        capture: CaptureId::new("c1").unwrap(),
+        at: PixelPoint { x: 0, y: 0 },
+        dx: 0,
+        dy: 1,
+    };
+    let wheel = |p: &WinProvider<TestBackend>| {
+        p.backend
+            .sent
+            .iter()
+            .filter(|e| matches!(e, InputEvent::Scroll { .. }))
+            .count()
+    };
+    // The pointer is over the allowed window while another has the keyboard focus.
+    let elsewhere = |b: &mut TestBackend| b.focused = Some(1);
+    let mut p = provider_with(elsewhere);
+    p.perform(&scroll, &[IN_EDITOR], &editor()).unwrap();
+    assert_eq!(wheel(&p), 1);
+    let mut p = provider_with(|b| {
+        elsewhere(b);
+        b.wheel_to_focus = true;
+    });
+    assert_eq!(
+        p.perform(&scroll, &[IN_EDITOR], &editor()),
+        Err(ProviderError::FailedAfterStart)
+    );
+    assert_eq!(wheel(&p), 0);
+    // Dewee's own window has the focus: nothing scrolls in it from anywhere.
+    let mut p =
+        provider_with(|b| b.wheel_to_focus = true).own_processes(OwnProcesses::new(&[EDITOR_PID]));
+    assert_eq!(
+        p.perform(&scroll, &[IN_OTHER], &FocusConstraint::Device),
+        // The pointer already moved, so the outcome is unknown.
+        Err(ProviderError::FailedAfterStart)
+    );
+    assert_eq!(wheel(&p), 0);
+}
+
+#[test]
+fn a_running_app_is_found_whatever_the_case_of_its_name() {
+    let mut p = provider();
+    let shouted = AppId::new("Editor.EXE").unwrap();
+    p.perform(
+        &DesktopAction::OpenApp {
+            app: shouted.clone(),
+        },
+        &[],
+        &FocusConstraint::Device,
+    )
+    .unwrap();
+    assert!(p.backend.opened.is_empty());
+    assert_eq!(p.backend.raised.len(), 1);
+}
+
+#[test]
+fn a_drag_moves_in_steps_and_releases_once() {
+    let mut p = provider();
+    p.perform(&drag_action(), &[IN_EDITOR, ALSO_IN_EDITOR], &editor())
+        .unwrap();
+    let moves = p
+        .backend
+        .sent
+        .iter()
+        .filter(|e| matches!(e, InputEvent::MouseMove { .. }))
+        .count();
+    assert_eq!(moves, 1 + DRAG_STEPS as usize);
+    assert_eq!(
+        p.backend.sent.last(),
+        Some(&InputEvent::MouseUp {
+            button: MouseButton::Left
+        })
+    );
+    assert!(all_released(&p));
+}
+
+#[test]
+fn a_person_or_a_stop_during_a_drag_releases_without_moving_back() {
+    for then in [Then::PersonActs, Then::Stop] {
+        // The move, the press and two steps.
+        let mut p = provider_with(|b| b.then = Some((4, then)));
+        assert_eq!(
+            p.perform(&drag_action(), &[IN_EDITOR, ALSO_IN_EDITOR], &editor()),
+            Err(ProviderError::FailedAfterStart)
+        );
+        assert_eq!(p.backend.sent.len(), 5, "{then:?}");
+        assert!(matches!(p.backend.sent[4], InputEvent::MouseUp { .. }));
+        assert!(all_released(&p));
+    }
+    // Anything else drops back where the drag started.
+    let mut p = provider_with(|b| b.then = Some((4, Then::Prompt)));
+    assert!(p
+        .perform(&drag_action(), &[IN_EDITOR, ALSO_IN_EDITOR], &editor())
+        .is_err());
+    assert_eq!(p.backend.sent[4], InputEvent::MouseMove { at: IN_EDITOR });
+    assert!(all_released(&p));
+}
+
+#[test]
+fn an_unwatched_person_does_not_end_an_action_the_session_allowed() {
+    let mut p = provider_with(|b| b.mark = None);
+    assert_eq!(p.info().takeover, TakeoverSupport::BestEffort);
+    assert_eq!(p.ms_since_human_input(), None);
+    p.perform(&type_text(LONG), &[], &editor()).unwrap();
+    assert_eq!(typed(&p), LONG);
+}
+
+#[test]
+fn a_watch_lost_during_an_action_ends_it() {
+    let mut p = provider();
+    let mut progress = p.start(&editor()).unwrap();
+    p.post(InputEvent::Unicode { text: "a".into() }, &mut progress)
+        .unwrap();
+    assert!(p.guard_keys(&editor(), &progress).is_ok());
+    p.backend.mark = None;
+    assert_eq!(
+        p.guard_keys(&editor(), &progress),
+        Err(ProviderError::FailedAfterStart)
+    );
+}
+
+#[test]
+fn release_all_and_drop_release_what_is_held() {
+    let mut p = provider();
+    let mut progress = p.start(&editor()).unwrap();
+    let shift = InputEvent::KeyDown {
+        vk: 0xA0,
+        extended: false,
+    };
+    let button = MouseButton::Left;
+    p.post(shift, &mut progress).unwrap();
+    p.post(
+        InputEvent::MouseDown {
+            button,
+            at: IN_EDITOR,
+        },
+        &mut progress,
+    )
+    .unwrap();
+    p.release_all();
+    p.release_all();
+    assert_eq!(
+        p.backend.sent[2..],
+        [
+            InputEvent::MouseUp { button },
+            InputEvent::KeyUp {
+                vk: 0xA0,
+                extended: false
+            }
+        ]
+    );
+    assert!(all_released(&p));
+}
+
+#[test]
+fn a_stop_ends_a_wait_early() {
+    let mut p = provider();
+    p.backend.lane.stop();
+    p.perform(&DesktopAction::Wait { ms: 5_000 }, &[], &editor())
+        .unwrap();
+    assert_eq!(p.backend.slept.get(), 0);
+}
+
+#[test]
+fn focus_and_open_stay_inside_the_constraint_and_away_from_elevated_windows() {
+    let app = |name: &str| AppId::new(name).unwrap();
+    let mut p = provider();
+    p.perform(&DesktopAction::OpenApp { app: app(EDITOR) }, &[], &editor())
+        .unwrap();
+    // Running: brought forward, not started again.
+    assert!(p.backend.opened.is_empty());
+    assert_eq!(p.backend.raised.len(), 1);
+    assert_eq!(
+        p.perform(&DesktopAction::OpenApp { app: app(OTHER) }, &[], &editor()),
+        Err(ProviderError::TargetGone)
+    );
+    p.perform(
+        &DesktopAction::OpenApp {
+            app: app("new.exe"),
+        },
+        &[],
+        &FocusConstraint::Device,
+    )
+    .unwrap();
+    assert_eq!(p.backend.opened, [app("new.exe")]);
+
+    let id = p.backend.windows[0].id.clone();
+    let actions = [
+        DesktopAction::FocusWindow { window: id },
+        DesktopAction::FocusApp { app: app(EDITOR) },
+    ];
+    for action in actions {
+        let mut p = provider_with(|b| b.elevated = vec![EDITOR_PID]);
+        assert_eq!(
+            p.perform(&action, &[], &FocusConstraint::Device),
+            Err(ProviderError::TargetGone)
+        );
+        let mut p = provider_with(|b| b.desktop = Desktop::Locked);
+        assert_eq!(
+            p.perform(&action, &[], &FocusConstraint::Device),
+            Err(ProviderError::ScreenLocked)
+        );
+        assert!(p.backend.raised.is_empty());
+    }
+}
+
+#[test]
+fn a_window_capture_is_asked_for_by_its_handle() {
+    let mut p = provider();
+    let id = p.backend.windows[0].id.clone();
+    let action = DesktopAction::Capture {
+        target: CaptureTarget::Window(id),
+        region: None,
+        max_width: Some(400),
+        format: ImageFormat::Png,
+    };
+    let ActionOutput::Frame(frame) = p.perform(&action, &[], &editor()).unwrap() else {
+        panic!("a frame");
+    };
+    assert_eq!((frame.transform.width, frame.transform.height), (400, 300));
+    assert_eq!(p.backend.captures[0].source, CaptureSource::Window(10));
+    let mut p = provider_with(|b| b.elevated = vec![EDITOR_PID]);
+    assert_eq!(
+        p.perform(&action, &[], &editor()),
+        Err(ProviderError::TargetGone)
+    );
+    assert!(p.backend.captures.is_empty());
+}
+
+#[test]
+fn the_screen_is_captured_across_displays_and_refused_when_locked() {
+    let action = DesktopAction::Capture {
+        target: CaptureTarget::Screen,
+        region: None,
+        max_width: None,
+        format: ImageFormat::Jpeg,
+    };
+    let mut p = provider();
+    let ActionOutput::Frame(frame) = p.perform(&action, &[], &FocusConstraint::Device).unwrap()
+    else {
+        panic!("a frame");
+    };
+    assert_eq!(
+        (frame.transform.width, frame.transform.height),
+        (3200, 1080)
+    );
+    assert_eq!(frame.transform.origin_x, -1280.0);
+    for desktop in [Desktop::Locked, Desktop::Secure] {
+        let mut p = provider_with(|b| b.desktop = desktop);
+        assert!(p.preflight(&action).is_err());
+    }
+}
+
+#[test]
+fn clipboard_and_targets_answer() {
+    let mut p = provider();
+    let write = DesktopAction::ClipboardWrite {
+        text: "Xin chào".into(),
+    };
+    p.perform(&write, &[], &FocusConstraint::Device).unwrap();
+    assert_eq!(
+        p.perform(&DesktopAction::ClipboardRead, &[], &FocusConstraint::Device)
+            .unwrap(),
+        ActionOutput::Text("Xin chào".into())
+    );
+    let resolved = |id: &str| p.resolve(&TargetId::new(id).unwrap()).resolved;
+    assert_eq!(resolved("screen"), Resolved::Screen);
+    assert_eq!(resolved("display:2"), Resolved::Display);
+    assert_eq!(resolved("window:10"), Resolved::Missing);
+    assert_eq!(
+        resolved(&format!("window:{}", p.backend.windows[0].id)),
+        Resolved::Window {
+            app_id: EDITOR.into()
+        }
+    );
+    let before = p.display_generation();
+    p.backend.displays.pop();
+    assert_ne!(p.display_generation(), before);
+}

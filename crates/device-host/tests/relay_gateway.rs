@@ -2,23 +2,31 @@
 //! loopback that plays the Gateway's side of the Computer Use device protocol, while the
 //! test also plays the desktop host on the broker's IPC.
 
+mod support {
+    pub mod pki;
+}
+
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use dewee_desktop_control::{
-    Bounds, Clock, DisplayId, DisplayInfo, FakeProvider, LiveDisplays, LiveTakeover,
+    Bounds, Clock, DisplayId, DisplayInfo, FakeProvider, Hook, LiveDisplays, LiveTakeover,
     TakeoverSupport,
 };
 use dewee_device_broker::{CONSENT_TTL_MS, MAX_CONSENTS};
 use dewee_device_host::broker::StopSwitch;
-use dewee_device_host::host::{run, Event, Exit, HostOptions};
+use dewee_device_host::host::{run, spawn_reader, Event, Exit, HostOptions};
 use dewee_device_host::install_key::{SecretStore, SecretStoreError};
 use dewee_device_host::ipc::parse_host_message;
+use dewee_device_host::relay::pin::pin_of;
 use dewee_device_host::relay::{RelayOptions, RelaySetup, MAX_EARLY_EVENTS};
 use dewee_device_protocol::{attach_message, params_digest, DeviceId};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use rustls::client::danger::ServerCertVerifier;
+use rustls::client::WebPkiServerVerifier;
+use rustls::{RootCertStore, ServerConfig, ServerConnection, StreamOwned};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
-use std::io::Write;
+use std::io::{BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -101,8 +109,30 @@ const DEBOUNCE: Duration = Duration::from_millis(300);
 const RETRY_MIN: Duration = Duration::from_millis(600);
 
 /// The broker, run as the binary runs it, with the test as its host.
+/// The host's end of the reader's input.
+struct Lines {
+    input: mpsc::Receiver<Value>,
+    left: Vec<u8>,
+}
+
+impl Read for Lines {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.left.is_empty() {
+            match self.input.recv() {
+                Ok(line) => self.left = format!("{line}\n").into_bytes(),
+                Err(_) => return Ok(0),
+            }
+        }
+        let n = buf.len().min(self.left.len());
+        buf[..n].copy_from_slice(&self.left[..n]);
+        self.left.drain(..n);
+        Ok(n)
+    }
+}
+
 struct Broker {
     events: Sender<Event>,
+    switch: StopSwitch,
     out: Output,
     seen: usize,
     thread: Option<JoinHandle<Exit>>,
@@ -130,6 +160,17 @@ impl Broker {
         backoff_max: Duration,
         clock: Clock,
     ) -> Self {
+        Self::with_trust(provider, backoff_min, backoff_max, clock, None)
+    }
+
+    /// Like [`Broker::with_clock`], trusting `wss://` chains as `base_verifier` does.
+    fn with_trust(
+        provider: FakeProvider,
+        backoff_min: Duration,
+        backoff_max: Duration,
+        clock: Clock,
+        base_verifier: Option<Arc<dyn ServerCertVerifier>>,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let (tx, rx) = mpsc::channel();
         let stop = tx.clone();
@@ -137,6 +178,7 @@ impl Broker {
             let _ = stop.send(Event::Stop);
         });
         let relay = tx.clone();
+        let reader_switch = switch.clone();
         let out = Output::default();
         let writer = out.clone();
         // Built on the broker's thread, as the binary builds them: the secure-store
@@ -160,6 +202,7 @@ impl Broker {
                         displays_debounce: DEBOUNCE,
                         displays_retry_min: RETRY_MIN,
                         displays_retry_max: RETRY_MIN * 2,
+                        base_verifier,
                     },
                 }),
             };
@@ -167,6 +210,7 @@ impl Broker {
         });
         let broker = Self {
             events: tx,
+            switch: reader_switch,
             out,
             seen: 0,
             thread: Some(thread),
@@ -178,6 +222,18 @@ impl Broker {
             "data_dir": data_dir, "server_switch_on": true, "device_opt_in": true,
         }));
         broker
+    }
+
+    /// Sends host messages through the reader, as the binary reads them: what the reader
+    /// does itself happens before the broker's thread gets to the line.
+    fn read_by_reader(&self) -> Sender<Value> {
+        let (lines, input) = mpsc::channel::<Value>();
+        let input = BufReader::new(Lines {
+            input,
+            left: Vec::new(),
+        });
+        spawn_reader(input, self.events.clone(), self.switch.clone()).unwrap();
+        lines
     }
 
     /// Sends a host message.
@@ -206,6 +262,21 @@ impl Broker {
         gateway: &mut Option<&mut Peer>,
         matches: impl Fn(&Value) -> bool,
     ) -> Value {
+        self.expect_pumping(
+            || match gateway {
+                Some(peer) => peer.pump(Duration::from_millis(20)),
+                None => std::thread::sleep(Duration::from_millis(20)),
+            },
+            matches,
+        )
+    }
+
+    /// Like [`Broker::expect`], running `pump` while nothing matches.
+    fn expect_pumping(
+        &mut self,
+        mut pump: impl FnMut(),
+        matches: impl Fn(&Value) -> bool,
+    ) -> Value {
         let until = Instant::now() + WAIT;
         loop {
             let lines = self.out.lines();
@@ -217,10 +288,7 @@ impl Broker {
                 }
             }
             assert!(Instant::now() < until, "no matching message in {lines:#?}");
-            match gateway {
-                Some(peer) => peer.pump(Duration::from_millis(20)),
-                None => std::thread::sleep(Duration::from_millis(20)),
-            }
+            pump();
         }
     }
 
@@ -311,8 +379,8 @@ impl Gateway {
 }
 
 /// One broker socket, as the Gateway sees it.
-struct Peer {
-    ws: WebSocket<TcpStream>,
+struct Peer<S: Read + Write = TcpStream> {
+    ws: WebSocket<S>,
     requests: VecDeque<Value>,
     heartbeats: usize,
     /// Heartbeats are answered as they come; when false they are kept as requests.
@@ -322,7 +390,7 @@ struct Peer {
     displays: Value,
 }
 
-impl Peer {
+impl<S: Read + Write> Peer<S> {
     /// Reads for up to `within`, answering heartbeats and keeping other requests.
     fn pump(&mut self, within: Duration) {
         let until = Instant::now() + within;
@@ -2170,4 +2238,267 @@ fn approval_prompts_open_and_close_with_the_gateway_and_the_socket() {
         json!({"device_id": DEVICE, "approval_id": "apr-2", "decision": "approved"})
     );
     broker.finish();
+}
+
+/// The person's own pause is reported, but fences nothing: it carries no reason.
+#[test]
+fn a_persons_pause_is_reported_without_fencing_the_lease() {
+    let (mut broker, _gateway, mut peer, _key) = attached(FakeProvider::default());
+
+    broker.host(json!({"type": "pause"}));
+    let state = peer.expect("computer.control.state");
+    assert_eq!(
+        state["params"],
+        json!({"device_id": DEVICE, "state": "paused"})
+    );
+    peer.ok(
+        &state,
+        json!({"lease": {"generation": GENERATION, "state": "paused"}}),
+    );
+    let told = broker.expect(&mut Some(&mut peer), |l| l["type"] == "state");
+    assert_eq!(told["paused_by"], "person");
+
+    broker.host(json!({"type": "resume"}));
+    let state = peer.expect("computer.control.state");
+    assert_eq!(
+        state["params"],
+        json!({"device_id": DEVICE, "state": "running"})
+    );
+    broker.finish();
+}
+
+/// The fake Gateway behind TLS: its own root, an issuing CA under it, and a certificate for
+/// `localhost` under that.
+struct TlsGateway {
+    gateway: Gateway,
+    server: Arc<ServerConfig>,
+    root: support::pki::Ca,
+    ca: support::pki::Ca,
+}
+
+const PUMP: Duration = Duration::from_millis(20);
+
+type TlsPeer = Peer<StreamOwned<ServerConnection, TcpStream>>;
+
+impl TlsGateway {
+    fn new() -> Self {
+        let root = support::pki::Ca::root("Test Root");
+        let ca = root.intermediate("Test Issuing CA");
+        let (leaf, key) = ca.leaf("localhost");
+        let server = ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![leaf, ca.cert.clone()], key)
+        .unwrap();
+        Self {
+            gateway: Gateway::new(),
+            server: Arc::new(server),
+            root,
+            ca,
+        }
+    }
+
+    fn url(&self) -> String {
+        let port = self.gateway.listener.local_addr().unwrap().port();
+        format!("wss://localhost:{port}/ws")
+    }
+
+    /// A broker that trusts this gateway's root, as an operating system would.
+    fn broker(&self) -> Broker {
+        let mut roots = RootCertStore::empty();
+        roots.add(self.root.cert.clone()).unwrap();
+        let base = WebPkiServerVerifier::builder_with_provider(
+            Arc::new(roots),
+            Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        )
+        .build()
+        .unwrap();
+        Broker::with_trust(
+            FakeProvider::default(),
+            Duration::from_millis(50),
+            Duration::from_millis(200),
+            Clock::system(),
+            Some(base),
+        )
+    }
+
+    /// The next connection: the peer once its WebSocket is open, or `None` when the broker
+    /// ended it before sending a request.
+    fn accept(&self) -> Option<TlsPeer> {
+        let until = Instant::now() + WAIT;
+        loop {
+            match self.gateway.listener.accept() {
+                Ok((stream, _)) => {
+                    stream.set_nonblocking(false).unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(5)))
+                        .unwrap();
+                    let tls = ServerConnection::new(Arc::clone(&self.server)).unwrap();
+                    let ws = tungstenite::accept(StreamOwned::new(tls, stream)).ok()?;
+                    ws.get_ref().sock.set_read_timeout(None).unwrap();
+                    ws.get_ref().sock.set_nonblocking(true).unwrap();
+                    return Some(Peer {
+                        ws,
+                        requests: VecDeque::new(),
+                        heartbeats: 0,
+                        answer_heartbeats: true,
+                        closed: false,
+                        displays: reported(&FakeProvider::default().displays),
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < until, "the broker never connected");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => panic!("accept: {e}"),
+            }
+        }
+    }
+
+    /// Drops the connections already waiting, made before the broker was last told something.
+    fn drain(&self) {
+        while self.gateway.listener.accept().is_ok() {}
+    }
+}
+
+/// The pin of a CA, as the host writes it.
+fn pin(ca: &support::pki::Ca) -> String {
+    format!("sha256/{}", STANDARD.encode(pin_of(&ca.cert).unwrap().0))
+}
+
+fn connect_pinned(broker: &Broker, url: &str, pins: &[String]) {
+    broker.host(json!({
+        "type": "connect", "ws_url": url, "relay_key": RELAY_KEY, "device_id": DEVICE,
+        "pins": pins,
+    }));
+}
+
+fn is_pin_refusal(line: &Value) -> bool {
+    line["type"] == "state" && line["relay_refusal"] == "certificate_pin"
+}
+
+#[test]
+fn a_pinned_server_is_attached_only_through_its_pinned_ca() {
+    let gateway = TlsGateway::new();
+    let mut broker = gateway.broker();
+    let key = broker.public_key();
+    let other = support::pki::Ca::root("Other Root");
+
+    connect_pinned(&broker, &gateway.url(), &[pin(&other)]);
+    // The handshake ends at the certificate: no request, so no relay key, reaches it.
+    for _ in 0..2 {
+        assert!(gateway.accept().is_none(), "a refused server was spoken to");
+    }
+    let told = broker.expect(&mut None, is_pin_refusal);
+    assert_eq!(told["relay"], "offline");
+
+    connect_pinned(&broker, &gateway.url(), &[pin(&other), pin(&gateway.ca)]);
+    gateway.drain();
+    let mut peer = gateway.accept().expect("the pinned CA is accepted");
+    peer.attach(&key, GENERATION, "running", json!([]));
+    let told = broker.expect_pumping(|| peer.pump(PUMP), is_state("attached"));
+    assert!(told.get("relay_refusal").is_none(), "{told}");
+    broker.finish();
+}
+
+/// A pin that reaches the broker after it connected applies to the socket already open.
+#[test]
+fn a_new_pin_ends_a_socket_opened_without_it() {
+    let gateway = TlsGateway::new();
+    let mut broker = gateway.broker();
+    let key = broker.public_key();
+    connect_pinned(&broker, &gateway.url(), &[]);
+    let mut peer = gateway.accept().expect("unpinned, the system decides");
+    peer.attach(&key, GENERATION, "running", json!([]));
+    broker.expect_pumping(|| peer.pump(PUMP), is_state("attached"));
+
+    let other = support::pki::Ca::root("Other Root");
+    broker.host(json!({"type": "pins", "pins": [pin(&other)]}));
+    let until = Instant::now() + WAIT;
+    while !peer.closed {
+        assert!(Instant::now() < until, "the unpinned socket stayed open");
+        peer.pump(Duration::from_millis(20));
+    }
+    assert!(peer.requests.is_empty(), "{:?}", peer.requests);
+    // The socket opened under the new pin ends at the certificate.
+    assert!(gateway.accept().is_none(), "a refused server was spoken to");
+    broker.expect(&mut None, is_pin_refusal);
+
+    // The pin of its own CA lets it back, with the same relay key.
+    broker.host(json!({"type": "pins", "pins": [pin(&gateway.ca)]}));
+    gateway.drain();
+    let mut peer = gateway.accept().expect("the pinned CA is accepted");
+    peer.attach(&key, GENERATION, "running", json!([]));
+    broker.expect_pumping(|| peer.pump(PUMP), is_state("attached"));
+    broker.finish();
+}
+
+/// A plain socket has no certificate to match, so a pinned one is never opened.
+#[test]
+fn a_pin_refuses_a_plain_socket() {
+    let mut broker = Broker::start(FakeProvider::default());
+    let gateway = Gateway::new();
+    let ca = support::pki::Ca::root("Some Root");
+    connect_pinned(&broker, &gateway.url(), &[pin(&ca)]);
+    broker.expect(&mut None, is_pin_refusal);
+    assert!(gateway.try_accept(Duration::from_millis(300)).is_none());
+    broker.finish();
+}
+
+/// A command the old socket delivered does not run once the pins changed, even though the
+/// broker's thread gets to it before the `pins` line.
+#[test]
+fn a_command_queued_before_a_pin_change_is_handled_does_not_run() {
+    let (started, running) = mpsc::channel::<()>();
+    let (go, wait) = mpsc::channel::<()>();
+    let provider = FakeProvider {
+        during_input: Some(Hook(Box::new(move || {
+            started.send(()).unwrap();
+            wait.recv_timeout(WAIT).unwrap();
+        }))),
+        ..FakeProvider::default()
+    };
+    let (mut broker, _gateway, mut peer, _key) = attached(provider);
+    let id = grant(
+        &mut broker,
+        &mut peer,
+        1,
+        "control",
+        json!(["displays.list", "keyboard.type"]),
+        GENERATION,
+    );
+    let typing = |n: &str, action: &str, args: Value| {
+        command(n, &id, "control", action, args, EPOCH, GENERATION)
+    };
+    peer.event(
+        "computer.command",
+        typing("cmd-1", "keyboard.type", json!({"text": "hi"})),
+    );
+    running.recv_timeout(WAIT).unwrap();
+    peer.event(
+        "computer.command",
+        typing("cmd-2", "displays.list", json!({})),
+    );
+    // The relay's thread posts it behind the command still running.
+    peer.pump(Duration::from_millis(500));
+
+    let other = support::pki::Ca::root("Other Root");
+    let lines = broker.read_by_reader();
+    lines
+        .send(json!({"type": "pins", "pins": [pin(&other)]}))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    go.send(()).unwrap();
+    broker.expect(&mut None, is_pin_refusal);
+    let out = broker.finish();
+    let ran: Vec<Value> = out
+        .lines()
+        .into_iter()
+        .filter(|l| l["type"] == "activity")
+        .collect();
+    assert_eq!(ran.len(), 1, "{ran:#?}");
+    assert_eq!(ran[0]["command_id"], "cmd-1");
 }

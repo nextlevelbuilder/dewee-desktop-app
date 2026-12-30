@@ -384,6 +384,20 @@ impl<P: DesktopProvider> ControlSession<P> {
                 return Err(FailureCode::Busy.into());
             }
             let result = perform(provider, &action, &points, &focus, &keep_going);
+            // The person may have taken over while it ran, whether or not the provider cut
+            // it short for that. A watch that ended during it counts the same.
+            let acted = match &result {
+                Err(RunError::Refused(code)) => *code == FailureCode::TakenOver,
+                _ => taken_over(
+                    provider.ms_since_human_input(),
+                    clock.now_ms(),
+                    Some(began),
+                    idle.is_some(),
+                ),
+            };
+            if acted {
+                store.device_lane().pause();
+            }
             // Part of an input that failed may have been sent.
             if !matches!(result, Err(RunError::Refused(_))) {
                 *last_input = Some(began);

@@ -1,8 +1,8 @@
 //! Desktop provider logic shared by the OS providers, with no OS call: where input may land
 //! under a command's `FocusConstraint` (the window under the point, the window with keyboard
 //! focus), how a capture maps to the session's pixels, the order of a drag, the id of
-//! an app that has no stable id of its own, and keeping the watch for the person's input
-//! running.
+//! an app that has no stable id of its own, keeping the watch for the person's input
+//! running, and telling whether they take over while an action runs.
 
 use dewee_desktop_control::{
     AppId, Bounds, CaptureTarget, CaptureTransform, DisplayInfo, FocusConstraint, OsPoint,
@@ -15,7 +15,7 @@ mod tests;
 mod watch;
 
 pub use drag::{drag, drag_path, on_a_display, Drag, DRAG_STEPS};
-pub use watch::{InputLog, InputWatch, Keeper};
+pub use watch::{ActionWatch, InputLog, InputWatch, Keeper};
 
 /// The processes whose windows no agent input may reach: this broker and the Dewee
 /// Desktop app that started it, which shows the consent and approval dialogs. An agent

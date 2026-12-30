@@ -48,6 +48,13 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "sync-s
 tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
 rustls-platform-verifier = "0.6"
+# The server certificate pin on the relay socket, as the desktop app checks it: webpki
+# builds the path through the pinned CA, x509-cert reads its validity and key, sha2 hashes
+# the key. The platform verifier stays the base check. x509-cert 0.2, unlike the desktop
+# app's 0.3, builds with this workspace's minimum Rust version.
+rustls-webpki = { version = "0.103", default-features = false, features = ["std"] }
+x509-cert = { version = "0.2", default-features = false, features = ["std"] }
+sha2 = "0.10"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 dewee-provider-macos = { path = "../provider-macos" }
@@ -59,6 +66,8 @@ dewee-provider-linux = { path = "../provider-linux" }
 [dev-dependencies]
 dewee-desktop-control = { path = "../desktop-control", features = ["fake"] }
 tempfile = "3"
+# Certificates made while the pin and TLS tests run.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs", "pem"] }
 
 [lints]
 workspace = true
