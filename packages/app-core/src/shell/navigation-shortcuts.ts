@@ -6,7 +6,7 @@ import { switchWorkspace, useClearWorkspaceData, useSession } from "./session";
 import { bindingMatches, GLOBAL_SHORTCUTS, WORKSPACE_SHORTCUTS } from "./shortcut-registry";
 
 /** The app's regions in the order F6 walks them; those absent or out of reach are passed over. */
-const REGIONS = "header.topbar, nav.rail, .cv-side, main, .cv-inspector, nav.bottomnav";
+const REGIONS = "header.topbar, nav.rail, .cv-side, main, .apppanel, .cv-inspector, nav.bottomnav";
 const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), select, textarea, [tabindex]:not([tabindex="-1"])';
 
 const reachable = (el: Element) => {

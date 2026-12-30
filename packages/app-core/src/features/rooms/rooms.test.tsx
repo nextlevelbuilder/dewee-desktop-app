@@ -753,6 +753,29 @@ describe.each(["web", "desktop"] as const)("the side panel on %s", (platform) =>
     await waitFor(() => expect(document.activeElement).toBe(body()));
   });
 
+  it("takes focus into the members, on to a removal's confirmation and back", async () => {
+    renderRoom("/rooms/room-1", {}, platform);
+    await screen.findByText("Ship today?");
+    fireEvent.click(button("Members"));
+    const close = within(panel()!).getByRole("button", { name: "Close" });
+    await waitFor(() => expect(document.activeElement).toBe(close));
+    fireEvent.click(within(panel()!).getAllByRole("button", { name: /^Remove / })[0]!);
+    expect(document.activeElement).toBe(within(panel()!).getByRole("button", { name: "Cancel" }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(document.activeElement).toBe(within(panel()!).getByRole("button", { name: "Close" }));
+  });
+
+  it("moves focus off the conversation list when it is hidden, and back in when shown", async () => {
+    renderRoom("/rooms/room-1", {}, platform);
+    await screen.findByText("Ship today?");
+    const list = document.querySelector<HTMLElement>("aside.cv-side")!;
+    list.querySelector<HTMLElement>("a[href]")!.focus();
+    fireEvent.keyDown(window, { key: "\\", code: "Backslash", ctrlKey: true });
+    expect(document.activeElement).toBe(button("Show conversation list"));
+    fireEvent.click(button("Show conversation list"));
+    expect(list.contains(document.activeElement)).toBe(true);
+  });
+
   it("expands over the conversation, which takes no focus meanwhile, and comes back docked", async () => {
     renderRoom("/rooms/room-1", {}, platform);
     await screen.findByText("Ship today?");

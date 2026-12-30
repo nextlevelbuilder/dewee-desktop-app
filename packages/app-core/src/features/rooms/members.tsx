@@ -1,6 +1,6 @@
 import { roomRequest } from "@dewee/core";
 import { Avatar, Button, Icon, Segmented } from "@dewee/ui";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { useAvailability, useRuntime, useT } from "../../runtime";
 import { usePanelEscape } from "../conversation/inspector";
@@ -93,6 +93,16 @@ export function Members({
       else close();
     }
   };
+  // Focus comes into the panel when it opens, which may cover what was pressed, and follows a
+  // removal to its confirmation and back. A tab that was pressed keeps the focus it has.
+  const box = useRef<HTMLFieldSetElement>(null);
+  useEffect(() => {
+    if (!removal && document.activeElement?.getAttribute("role") === "tab") return;
+    const to = removal
+      ? box.current?.querySelector<HTMLElement>("[data-confirm] button")
+      : box.current?.closest("aside")?.querySelector<HTMLElement>("[data-inspector-close]");
+    to?.focus();
+  }, [removal]);
   const people = members.map((m) => ({ ...m, name: directory.people.get(m.id) ?? tc("unknownMember") }));
   const leaveAllowed = !owner || members.filter((m) => m.role === "owner").length > 1;
   // Escape steps back from a removal first; typed words are never thrown away by it.
@@ -102,12 +112,12 @@ export function Members({
     (agentsOn || !selected.agents.length) &&
     selected.people.every((id) => directory.people.has(id));
   return (
-    <fieldset disabled={busy} className="nr-options nr-members col">
+    <fieldset ref={box} disabled={busy} className="nr-options nr-members col">
       {removal && <h3 className="h3">{leaving ? t("leave") : t("remove", { name: removal.name })}</h3>}
       {removal ? (
         <div className="col">
           <p>{leaving ? t("leaveBody", { name: room.name }) : t("removeBody", { name: removal.name })}</p>
-          <div className="row wrap">
+          <div className="row wrap" data-confirm="">
             <Button onClick={dismiss}>{t("cancel")}</Button>
             <Button
               variant="danger"

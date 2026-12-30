@@ -1,5 +1,6 @@
 import { Avatar, ariaKeyShortcut, Chip, formatShortcut, Icon, Skeleton, Tag } from "@dewee/ui";
 import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import { flushSync } from "react-dom";
 import { Link, NavLink, useSearchParams } from "react-router";
 import { useT } from "../../runtime";
 import { useReadFailure } from "../../shared/read-failure";
@@ -213,6 +214,11 @@ export function RoomSidebar({
   useListKeys(aside);
   // A list that is its own view cannot be put away.
   const hidden = useSidebarHidden((s) => s.hidden) && !alone;
+  // Focus is not left on a list that was just put away, nor on the button that brought it back.
+  const show = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (hidden && aside.current?.contains(document.activeElement)) show.current?.focus();
+  }, [hidden]);
   const people = samples?.DEMO_PEERS.filter((p) => p.kind === "person") ?? [];
   const { query, input, field, onKeyDown } = useSidebarFilter(entries.length + agents.length + people.length + index.entries.length > 0);
   const native = index.entries.filter((e) => !query || filterMatches(e.label, query));
@@ -230,12 +236,16 @@ export function RoomSidebar({
     <>
       {hidden && (
         <button
+          ref={show}
           type="button"
           className="btn-g cv-side-show"
           aria-label={t("showList")}
           aria-keyshortcuts={ariaKeyShortcut(GLOBAL_SHORTCUTS.sidebar.keys)}
           title={`${t("showList")} (${formatShortcut(GLOBAL_SHORTCUTS.sidebar.keys)})`}
-          onClick={() => useSidebarHidden.setState({ hidden: false })}
+          onClick={() => {
+            flushSync(() => useSidebarHidden.setState({ hidden: false }));
+            aside.current?.querySelector<HTMLElement>("input, a[href], button")?.focus();
+          }}
         >
           <Icon name="chat" size={18} />
         </button>

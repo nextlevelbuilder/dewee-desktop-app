@@ -287,7 +287,9 @@ function OpenRoom({ id, direct, compact }: { id: string; direct: boolean; compac
               close={closePanel}
               reload={() => request("sync")}
               refresh={(failed) => {
-                closePanel();
+                // The open thread stays; a failure is told in the room, so nothing may cover it.
+                if (thread && !failed) showView("thread");
+                else closePanel();
                 setNotice(failed ? "failed" : null);
                 request("reset");
               }}
