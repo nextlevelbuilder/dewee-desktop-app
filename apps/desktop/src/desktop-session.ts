@@ -20,6 +20,7 @@ import {
   type CapWrite,
   ClientError,
   type ClientMethod,
+  type ComputerPolicyChange,
   type ConnectionState,
   createServerCapabilities,
   type DevboxAction,
@@ -155,6 +156,8 @@ export interface ClientRelay {
   ): Promise<unknown>;
   usageQuota(workspaceId: string, options?: ReadOptions): Promise<unknown>;
   usageCaps(workspaceId: string, options?: ReadOptions): Promise<unknown>;
+  /** The workspace's Computer Use policy, for its owner or an admin. */
+  computerPolicy(workspaceId: string, options?: ReadOptions): Promise<unknown>;
   /**
    * The knowledge group's reads: one page of the Knowledge Base documents (`filter` shared,
    * team or personal, `limit` 1 to 100, the server's opaque `cursor`), one document with its
@@ -325,6 +328,8 @@ export interface ClientRelay {
   knowledgeCreate(request: { workspaceId: string; body: KnowledgeAddBody; idempotencyKey: string }): Promise<unknown>;
   /** Creates, changes or deletes one spend cap: a side effect, sent once. */
   usageCapWrite(request: { workspaceId: string } & CapWrite): Promise<unknown>;
+  /** One change to the workspace's Computer Use policy. The host rebuilds it and sends it once. */
+  computerPolicyWrite(request: { workspaceId: string; change: ComputerPolicyChange }): Promise<unknown>;
   /**
    * Creates an agent (no `agentId`) or changes one's tool rules: a side effect under the person's
    * key, sent once, or a preview. The host rebuilds the body from its known fields.
@@ -796,6 +801,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     usage: (request, options) => read("client_usage", { request }, options?.signal),
     usageQuota: (workspaceId, options) => read("client_usage_quota", { workspaceId }, options?.signal),
     usageCaps: (workspaceId, options) => read("client_usage_caps", { workspaceId }, options?.signal),
+    computerPolicy: (workspaceId, options) => read("client_computer_policy", { workspaceId }, options?.signal),
     knowledgeDocuments: (request, options) => read("client_knowledge_documents", { request }, options?.signal),
     knowledgeDocument: (request, options) => read("client_knowledge_document", { request }, options?.signal),
     knowledgeEntities: (request, options) => read("client_knowledge_entities", { request }, options?.signal),
@@ -833,6 +839,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     setupActionRespond: (request) => relay("client_setup_action_respond", { request }),
     knowledgeCreate: (request) => relay("client_knowledge_create", { request }),
     usageCapWrite: (request) => relay("client_usage_cap_write", { request }),
+    computerPolicyWrite: (request) => relay("client_computer_policy_write", { request }),
     agentChange: (request) => relay("client_agent_change", { request }),
     trace: (request, options) => read("client_trace", { request }, options?.signal),
     stream: streamed,

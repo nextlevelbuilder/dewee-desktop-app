@@ -16,6 +16,7 @@
     "./workspace-list": "./src/workspace-list.ts",
     "./workspace-search": "./src/workspace-search.ts",
     "./connector-reconnect": "./src/connector-reconnect.ts",
+    "./computer-policy": "./src/computer-policy.ts",
     "./device-routes": "./src/device-routes.ts",
     "./devbox-routes": "./src/devbox-routes.ts",
     "./setup-action-routes": "./src/setup-action-routes.ts",

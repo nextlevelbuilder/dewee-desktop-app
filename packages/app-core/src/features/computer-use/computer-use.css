@@ -13,3 +13,48 @@
 .cu-host-bar-compact {
   padding-block: 4px;
 }
+
+/* Workspace policy editor in Settings. */
+.cu-policy-flat {
+  margin: 0;
+}
+.cu-policy-set {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  gap: 8px;
+  min-width: 0;
+}
+.cu-policy-set > legend {
+  padding: 0;
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+.cu-policy-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.cu-policy-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  gap: 12px;
+}
+.cu-policy-rules {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cu-policy-rules > li {
+  gap: 8px;
+}
+.cu-policy-rules > li > .grow {
+  min-width: min(220px, 100%);
+  overflow-wrap: anywhere;
+}
+.cu-policy-removed {
+  text-decoration: line-through;
+}

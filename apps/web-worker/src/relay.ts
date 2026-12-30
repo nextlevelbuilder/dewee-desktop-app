@@ -16,6 +16,7 @@ import {
   MAX_MEDIA_TYPE,
   MEDIA_FORM_OVERHEAD,
 } from "@dewee/core/chat-media";
+import { COMPUTER_POLICY_BODY_MAX, computerPolicyChange } from "@dewee/core/computer-policy";
 import { RECONNECT_BODY_MAX, RECONNECT_KEY } from "@dewee/core/connector-reconnect";
 import { DEVBOX_ACTION_BODY_MAX, devboxActionBody, isDevboxAction, isDevboxId } from "@dewee/core/devbox-routes";
 import { DEVICE_REVOKE_BODY_MAX, isDeviceRevokeKey, isDeviceRouteId } from "@dewee/core/device-routes";
@@ -58,8 +59,8 @@ import { errorResponse } from "./http";
 export type RelayOperation = {
   /** Stable name for logs and tests; never includes request data. */
   name: string;
-  /** `DELETE` for the person's own Google disconnect and a spend cap; `PATCH` for a spend cap. */
-  method: "GET" | "POST" | "PATCH" | "DELETE";
+  /** `DELETE` for the person's own Google disconnect and a spend cap; `PATCH` for a spend cap; `PUT` for the Computer Use policy. */
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   /** Upstream path under `/api/client/v1`, already encoded. */
   upstreamPath: string;
   /** Validated JSON body for POST operations. */
@@ -464,6 +465,19 @@ export async function resolveOperation(request: Request, path: string, search: U
     const body = capUpdateBody(raw);
     if (!body) return badRequest();
     return { name: "usage.caps.update", method, upstreamPath, body: { ...body }, stream: false };
+  }
+  // The workspace's Computer Use policy (`@dewee/core/computer-policy`). A change is built again
+  // from the known fields; the server re-checks the scope and the owner or admin role.
+  if (tail === "computer/policy") {
+    if (method !== "GET" && method !== "PUT") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    const upstreamPath = `${base}/computer/policy`;
+    if (method === "GET") return { name: "computer.policy.get", method, upstreamPath, stream: false };
+    const raw = await readBody(request, COMPUTER_POLICY_BODY_MAX);
+    if (raw instanceof Response) return raw;
+    const body = computerPolicyChange(raw);
+    if (!body) return badRequest();
+    return { name: "computer.policy.set", method, upstreamPath, body: { ...body }, stream: false };
   }
   if (tail === "usage/quota" || tail === "usage/caps") {
     if (method !== "GET") return wrongMethod();

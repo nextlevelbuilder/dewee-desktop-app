@@ -559,7 +559,7 @@ export class BffClient {
    * `NoAnswerError` when no answer arrived, and the caller's own `AbortError` unchanged.
    */
   async call(
-    method: "GET" | "POST" | "PATCH" | "DELETE",
+    method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
     path: string,
     body?: unknown,
     signal?: AbortSignal,
@@ -568,14 +568,14 @@ export class BffClient {
     if (this.changed) throw accountChangedError();
     if (options.signsOut) this.noteSignOut();
     // Written once, so a request sent again is the same request.
-    const payload = method === "POST" || method === "PATCH" ? JSON.stringify(body ?? {}) : undefined;
+    const payload = method === "POST" || method === "PUT" || method === "PATCH" ? JSON.stringify(body ?? {}) : undefined;
     const send = () => this.sendCall(method, path, payload, signal, options);
     return this.answer(method === "GET" ? await send() : (await this.sendRepeatable(send, signal, options)).res);
   }
 
   /** Sends one call under the session as it is now; resolves with the raw answer. */
   private async sendCall(
-    method: "GET" | "POST" | "PATCH" | "DELETE",
+    method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
     path: string,
     payload: string | undefined,
     signal: AbortSignal | undefined,
@@ -583,7 +583,7 @@ export class BffClient {
   ): Promise<Response> {
     const headers: Record<string, string> = { accept: "application/json" };
     if (this.account !== null) headers[ACCOUNT_HEADER] = accountHeaderValue(this.account);
-    if (method === "POST" || method === "PATCH") {
+    if (method === "POST" || method === "PUT" || method === "PATCH") {
       headers["content-type"] = "application/json";
       if (options.idempotencyKey !== undefined) headers["idempotency-key"] = options.idempotencyKey;
     }
@@ -708,7 +708,7 @@ export class BffClient {
   }
 
   async json<T = unknown>(
-    method: "GET" | "POST" | "PATCH" | "DELETE",
+    method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
     path: string,
     body?: unknown,
     signal?: AbortSignal,

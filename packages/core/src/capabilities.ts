@@ -33,6 +33,7 @@ export type FeatureId =
   | "workbench-session"
   | "devices"
   | "computer-use"
+  | "computer-policy"
   | "usage"
   | "audit"
   | "onboarding"
@@ -186,6 +187,8 @@ export const DEMO_CAPABILITIES: CapabilityMap = {
   "workbench-session": "dark",
   devices: "dark",
   "computer-use": "dark",
+  // Changing the workspace policy is an admin write: never offered by a demo map.
+  "computer-policy": "gated",
   usage: "demo",
   audit: "demo",
   onboarding: "demo",

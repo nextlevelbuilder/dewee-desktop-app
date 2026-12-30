@@ -28,6 +28,7 @@ import {
   chatFileOpenOf,
   chatImageType,
   chatTurnOf,
+  computerPolicyChangeOf,
   connectorReconnectOf,
   DECIDED_APPROVALS_LIMIT,
   devboxActionOf,
@@ -388,6 +389,14 @@ export class BffTransport implements Transport {
         const url = `${caps}/${write.policyId}`;
         if (write.kind === "delete") return (await this.client.json("DELETE", url)) as T;
         return (await this.client.json("PATCH", url, write.policy)) as T;
+      }
+      // The workspace's Computer Use policy, for its owner or an admin. A change ends every live
+      // grant and is sent once.
+      case "computer.policy.get":
+        return (await this.client.json("GET", `${await this.workspacePath(fresh)}/computer/policy`, undefined, signal)) as T;
+      case "computer.policy.set": {
+        const change = computerPolicyChangeOf(raw);
+        return (await this.client.json("PUT", `${await this.workspacePath()}/computer/policy`, change)) as T;
       }
       case "quota.usage":
         return mapUsageCaps(await this.client.json("GET", `${await this.workspacePath(fresh)}/usage/caps`, undefined, signal)) as T;
