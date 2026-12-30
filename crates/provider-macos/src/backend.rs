@@ -2,7 +2,8 @@
 //! real OS; tests implement it in memory, so the provider's logic is checked on every OS.
 
 use dewee_desktop_control::{
-    AppId, AppInfo, DisplayInfo, ImageFormat, OsPoint, ProviderError, TakeoverSupport, WindowInfo,
+    AppId, AppInfo, DisplayInfo, ImageFormat, OsPoint, ProviderError, TakeoverSupport, WindowId,
+    WindowInfo,
 };
 
 /// A mouse button as macOS input events name it.
@@ -177,6 +178,8 @@ pub trait Backend {
     fn capture(&mut self, request: &CaptureRequest) -> Result<Vec<u8>, ProviderError>;
     /// The process id of a running app, or `None` when it is not running.
     fn app_pid(&self, app: &AppId) -> Option<i32>;
+    /// The process id that owns an on-screen window, or `None` when the window is gone.
+    fn window_pid(&self, window: &WindowId) -> Option<i32>;
     /// Posts one input event: to the process `to` only, or, for `None`, to the login
     /// session, where it reaches whatever has focus or lies under the pointer.
     fn post(&mut self, event: &InputEvent, to: Option<i32>) -> Result<(), ProviderError>;

@@ -159,21 +159,18 @@ impl<B: Backend> MacProvider<B> {
     /// The start of an action under `focus`: nothing sent yet, and the process its events
     /// go to. [`ProviderError::TargetGone`] when the constrained app is not running.
     fn start(&self, focus: &FocusConstraint) -> Result<Progress, ProviderError> {
-        let app = match focus {
+        let to = match focus {
             FocusConstraint::Device => None,
-            FocusConstraint::App(app) => Some(app.clone()),
-            FocusConstraint::Window(_) => Some(
+            FocusConstraint::App(app) => {
+                Some(self.backend.app_pid(app).ok_or(ProviderError::TargetGone)?)
+            }
+            // The window's own process: an app can run twice under one id, and keys posted
+            // to the other process would reach one of its windows.
+            FocusConstraint::Window(id) => Some(
                 self.constrained_app(focus)
+                    .and_then(|_| self.backend.window_pid(id))
                     .ok_or(ProviderError::TargetGone)?,
             ),
-        };
-        let to = match app {
-            Some(app) => Some(
-                self.backend
-                    .app_pid(&app)
-                    .ok_or(ProviderError::TargetGone)?,
-            ),
-            None => None,
         };
         if to.is_some_and(|pid| self.own.contains(pid)) {
             return Err(ProviderError::OwnWindow);

@@ -376,6 +376,13 @@ impl Backend for System {
         find_running(app).map(|a| a.processIdentifier())
     }
 
+    fn window_pid(&self, window: &WindowId) -> Option<i32> {
+        windows::on_screen()?
+            .iter()
+            .find(|w| window_id(w).as_ref() == Some(window))
+            .map(|w| w.pid)
+    }
+
     fn cursor(&self) -> Option<OsPoint> {
         let event = CGEvent::new(None)?;
         let p = CGEvent::location(Some(&event));

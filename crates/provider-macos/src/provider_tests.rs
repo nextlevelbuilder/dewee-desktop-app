@@ -68,6 +68,8 @@ struct TestBackend {
     slept: u64,
     /// The watch for the person's input does not run.
     unwatched: bool,
+    /// Windows owned by another process than [`Backend::app_pid`] names for their app.
+    window_pids: std::collections::BTreeMap<&'static str, i32>,
 }
 
 fn bounds(x: i64, y: i64, width: u32, height: u32) -> Bounds {
@@ -228,6 +230,13 @@ impl Backend for TestBackend {
             OTHER => Some(OTHER_PID),
             _ => None,
         }
+    }
+    fn window_pid(&self, id: &WindowId) -> Option<i32> {
+        if let Some(pid) = self.window_pids.get(id.as_str()) {
+            return Some(*pid);
+        }
+        let app = self.windows().into_iter().find(|w| w.id == *id)?.app;
+        self.app_pid(&app)
     }
     fn post(&mut self, event: &InputEvent, to: Option<i32>) -> Result<(), ProviderError> {
         if self.fail_from.is_some_and(|n| self.posted.len() >= n) {
@@ -1190,6 +1199,19 @@ fn a_scroll_waits_for_the_cursor_and_is_not_sent_elsewhere() {
             dy: 3
         })
     );
+}
+
+#[test]
+fn keys_under_a_window_constraint_go_to_the_process_that_owns_the_window() {
+    // A second process of the fixture app owns window 10.
+    const SECOND_PID: i32 = FIXTURE_PID + 1000;
+    let mut p = provider();
+    p.backend.window_pids.insert("10", SECOND_PID);
+    p.perform(&type_text("a"), &[], &on_window("10")).unwrap();
+    p.perform(&key(&["cmd", "s"]), &[], &on_window("10"))
+        .unwrap();
+    assert!(!p.backend.delivered.is_empty());
+    assert!(p.backend.delivered.iter().all(|to| *to == Some(SECOND_PID)));
 }
 
 #[test]

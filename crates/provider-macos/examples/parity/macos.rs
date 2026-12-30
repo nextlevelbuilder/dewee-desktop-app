@@ -21,7 +21,7 @@ use crate::common::{
 use crate::macos::{describe, grant, policy, Runner, ON};
 use dewee_desktop_control::{
     ActionOutput, AppId, AppInfo, Bounds, Clock, ControlSession, DisplayInfo, OsPoint,
-    ProviderError, RunError, TakeoverSupport, WindowInfo,
+    ProviderError, RunError, TakeoverSupport, WindowId, WindowInfo,
 };
 use dewee_device_broker::{GrantStore, LaneState, StopLane};
 use dewee_device_protocol::{FailureCode, ResourceRef};
@@ -660,6 +660,10 @@ impl Backend for Tap {
 
     fn app_pid(&self, app: &AppId) -> Option<i32> {
         self.inner.app_pid(app)
+    }
+
+    fn window_pid(&self, window: &WindowId) -> Option<i32> {
+        self.inner.window_pid(window)
     }
 
     fn post(&mut self, event: &InputEvent, to: Option<i32>) -> Result<(), ProviderError> {
