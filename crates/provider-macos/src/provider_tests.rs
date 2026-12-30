@@ -643,6 +643,19 @@ fn a_prompt_during_a_drag_drops_back_where_it_started() {
 }
 
 #[test]
+fn a_stop_that_lands_before_the_first_event_sends_nothing() {
+    for action in [type_text("abc"), drag_action()] {
+        let lane = Arc::new(StopLane::new());
+        let mut p = MacProvider::new(TestBackend::new()).interrupt_on(Arc::clone(&lane));
+        lane.pause();
+        let to = OsPoint { x: 300.0, y: 300.0 };
+        let r = p.perform(&action, &[IN_FIXTURE, to], &on_app(FIXTURE));
+        assert_eq!(r, Err(ProviderError::TargetGone));
+        assert!(p.backend.posted.is_empty());
+    }
+}
+
+#[test]
 fn a_stop_ends_typing_between_two_pieces_and_releases_the_button_of_a_drag() {
     let lane = Arc::new(StopLane::new());
     let mut p = MacProvider::new(TestBackend::new()).interrupt_on(Arc::clone(&lane));

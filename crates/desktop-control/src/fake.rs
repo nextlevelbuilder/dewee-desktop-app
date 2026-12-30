@@ -155,6 +155,8 @@ pub struct FakeProvider {
     pub input_error: Option<ProviderError>,
     /// Run while the next input action runs, once: what happens on another thread then.
     pub during_input: Option<Hook>,
+    /// Run while the next action that sends no input runs, once.
+    pub during_observation: Option<Hook>,
     /// Actions the fake claims to support.
     pub supported: Vec<&'static str>,
     /// Takeover support it reports.
@@ -265,6 +267,7 @@ impl Default for FakeProvider {
             idle_during_input: None,
             input_error: None,
             during_input: None,
+            during_observation: None,
             supported: DesktopAction::NAMES.to_vec(),
             takeover: TakeoverSupport::Reliable,
             live_takeover: None,
@@ -538,6 +541,8 @@ impl DesktopProvider for FakeProvider {
             if let Some(error) = self.input_error.take() {
                 return Err(error);
             }
+        } else if let Some(hook) = self.during_observation.take() {
+            (hook.0)();
         }
         Ok(match action {
             DesktopAction::ListDisplays => ActionOutput::Displays(self.displays.clone()),

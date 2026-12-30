@@ -77,6 +77,7 @@ pub fn spawn_reader<R: BufRead + Send + 'static>(
                 Event::Line(Ok(HostMessage::Pause)) => switch.pause_read(),
                 Event::Line(Ok(HostMessage::StopGrant(id))) => switch.stop_grant(id),
                 Event::Line(Ok(HostMessage::Pins(pins))) => switch.repin(pins),
+                Event::Line(Ok(HostMessage::Connect(connect))) => switch.repin(&connect.pins),
                 Event::Line(Ok(HostMessage::Indicator(None))) => switch.indicator_gone(),
                 Event::Line(Ok(HostMessage::Shutdown)) => switch.hold(),
                 _ if last => switch.hold(),
@@ -701,8 +702,15 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             session,
             event,
         } = note;
-        // A replaced relay's notes, and a session's after it ended, are stale.
-        if self.relay.as_ref().map(Relay::link) != Some(link) {
+        // A replaced relay's notes, and a session's after it ended, are stale. So is all a
+        // relay stopped for a change of pins had queued: none of its commands runs.
+        if self
+            .relay
+            .as_ref()
+            .filter(|r| !r.is_stopped())
+            .map(Relay::link)
+            != Some(link)
+        {
             return Ok(());
         }
         let current = self.session.as_ref().filter(|s| s.id == session).is_some();
@@ -920,7 +928,8 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         let Some(connect) = self.connect.as_mut() else {
             return Flow::Continue;
         };
-        if connect.pins == pins {
+        // The reader may have stopped the relay for a change that was since taken back.
+        if connect.pins == pins && !self.relay.as_ref().is_some_and(Relay::is_stopped) {
             return Flow::Continue;
         }
         connect.pins = pins;

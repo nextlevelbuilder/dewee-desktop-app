@@ -216,7 +216,7 @@ impl<B: Backend> MacProvider<B> {
             FocusConstraint::Device => true,
             _ => focused.is_some_and(|f| keys_allowed(focus, &f)),
         };
-        if (progress.started && self.interrupted()) || !allowed {
+        if self.interrupted() || !allowed {
             return Err(self.abort(progress));
         }
         Ok(())
@@ -233,7 +233,7 @@ impl<B: Backend> MacProvider<B> {
         self.yield_to_person(progress)?;
         let verdict = self.point_check(focus, at);
         self.refuse_own(verdict == Err(ProviderError::OwnWindow), progress)?;
-        if (progress.started && self.interrupted()) || verdict.is_err() {
+        if self.interrupted() || verdict.is_err() {
             return Err(self.abort(progress));
         }
         Ok(())

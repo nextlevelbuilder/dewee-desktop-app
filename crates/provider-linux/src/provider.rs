@@ -280,10 +280,10 @@ impl<B: Backend> LinuxProvider<B> {
         allowed.then_some(()).ok_or(ProviderError::TargetGone)
     }
 
-    /// Checks `check`, that no authentication prompt is on screen and that the person has
-    /// not taken over, unless the event only releases something, and, once input was sent,
-    /// that no stop came; then sends one event and tracks what it holds. A refusal or failure after any input was sent is an
-    /// unknown outcome.
+    /// Checks that no stop came and, unless the event only releases something, `check`,
+    /// that no authentication prompt is on screen and that the person has not taken over;
+    /// then sends one event and tracks what it holds. A refusal or failure after any input
+    /// was sent is an unknown outcome.
     fn send(
         &mut self,
         event: InputEvent,
@@ -291,7 +291,7 @@ impl<B: Backend> LinuxProvider<B> {
         focus: &FocusConstraint,
         progress: &mut Progress,
     ) -> Result<(), ProviderError> {
-        if progress.started && self.interrupted() {
+        if self.interrupted() {
             return Err(self.abort(progress, ProviderError::TargetGone));
         }
         let release = matches!(

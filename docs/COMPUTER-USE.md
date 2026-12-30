@@ -93,7 +93,7 @@ Host to broker:
 | `{"type":"stop","scope":"all"}` | As before: the device stop |
 | `{"type":"stop","scope":"grant","grant_id":"<id>"}` | Ends one grant: it is revoked on this device at once, and an action running under it ends between two input events. Other grants keep working. The Gateway's device socket has no method for this, so the host also revokes the grant through the client API; until then, and if that fails, the broker still refuses the grant |
 | `{"type":"connect",…,"pins":["sha256/<base64>"]}` | New optional member: the certificate pins (1 to 3) of the server `ws_url` names, as [certificate pins](DESKTOP-SIGN-IN.md#certificate-pins) writes them. Leave it out for a server that is not pinned. The host reads the pins when it writes the line. The relay checks them as the desktop app does: the operating system's verifier first, then a path through a CA the server sends whose key matches a pin. Nothing is sent to a server that fails, and a `ws://` address, which has no certificate, is refused when pins are given |
-| `{"type":"pins","pins":["sha256/<base64>"]}` | The pins of the server the last `connect` named changed; `[]` removes them. A socket opened under other pins (none included) ends at once, and the broker opens a new one under these with the same relay key |
+| `{"type":"pins","pins":["sha256/<base64>"]}` | The pins of the server the last `connect` named changed; `[]` removes them. A socket opened under other pins (none included) ends at once, a command it had delivered that has not started does not run, and the broker opens a new one under these with the same relay key |
 
 Broker to host, new members of `state`:
 
@@ -106,6 +106,8 @@ Broker to host, new members of `state`:
 The broker now writes `state` whenever `stopped`, `paused`, `paused_by`, the grants or `relay_refusal` change, so a takeover shows at once.
 
 **Taking over during an action.** Where the provider watches the person's input (macOS, X11), it checks between every two input events, so between two typed chunks and two drag steps. When the person used the mouse or keyboard after the action began, or the watch that was running ended, nothing but releases goes out; a drag is released where it had got to and is not moved back. An action that had sent nothing is refused `taken_over`; one that had sent part of its input is `outcome_unknown`; one that had completed keeps its result. In each case Computer Use pauses (`paused_by: takeover`) and the Gateway is told `taken_over`. Wayland reports no input of the person's, so a running action there ends only on stop or pause.
+
+**A stop or pause that lands during a command.** It also covers the moment before the first input event: nothing is sent. Whatever the command only observed (a screen capture, the clipboard, a window list, a wait) is not sent on: the answer is `stopped`, `paused` or `grant_revoked`. Input that completed keeps its result. Where input is watched, clicking a pause or stop-grant control while an action runs is itself the person using the mouse, so it pauses as `takeover`.
 
 A pause the person asked for is reported to the Gateway as `paused` without a reason, which does not fence the lease; a takeover is reported with `taken_over`, which does.
 
