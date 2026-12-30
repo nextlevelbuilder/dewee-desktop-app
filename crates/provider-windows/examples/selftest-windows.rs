@@ -1,7 +1,7 @@
 //! A self-test of the Windows provider on a real Windows desktop, through the control session
 //! with a real grant store, consent, grant and policy. It opens its own window, with a text
-//! field and a password field, and drives that window; it also captures the screen and opens
-//! Notepad, which it closes again.
+//! field and a password field, and drives that window; it also captures the screen, opens
+//! Notepad, and opens a page of its own in Edge with a throwaway profile, closing both again.
 //!
 //! It takes over the mouse, keyboard and clipboard while it runs, so leave them alone:
 //!
@@ -12,7 +12,7 @@
 //!
 //! The steps that need the person (their mouse or keyboard taking over, the stop hotkey)
 //! send that input themselves, without the backend's mark. `DEWEE_SELFTEST_OUT=<folder>`
-//! keeps the captured images. Without `DEWEE_SELFTEST=1`, or on another OS, it records why
+//! keeps the image of its own window, never that of the screen. Without `DEWEE_SELFTEST=1`, or on another OS, it records why
 //! it skipped and exits 0. It exits 1 when a step fails.
 
 #[cfg(not(windows))]
@@ -324,7 +324,7 @@ mod selftest {
                 &scope,
                 json!({ "target": "window", "window_id": window, "format": "png" }),
             )?;
-            picture("window", &frame)
+            picture(Some("window"), &frame)
         }
 
         fn capture_screen(&mut self) -> Step {
@@ -333,7 +333,8 @@ mod selftest {
                 &scope,
                 json!({ "target": "screen", "max_width": 1280, "format": "png" }),
             )?;
-            picture("screen", &frame)
+            // Not kept: it shows whatever else is on the screen.
+            picture(None, &frame)
         }
 
         fn typing(&mut self) -> Step {
@@ -559,6 +560,103 @@ mod selftest {
             )
         }
 
+        /// A user name, Tab, then a password field in a real browser, whose accessibility
+        /// tree is built only once something asks for it.
+        fn browser_password(&mut self) -> Step {
+            let Some(edge) = ["ProgramFiles(x86)", "ProgramFiles"]
+                .into_iter()
+                .filter_map(std::env::var_os)
+                .map(|root| PathBuf::from(root).join("Microsoft/Edge/Application/msedge.exe"))
+                .find(|path| path.is_file())
+            else {
+                return Err("Edge is not installed".into());
+            };
+            let folder =
+                std::env::temp_dir().join(format!("dewee-selftest-{}", std::process::id()));
+            let page = folder.join("sign-in.html");
+            if let Err(e) =
+                std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&page, SIGN_IN_PAGE))
+            {
+                return Err(format!("could not write the page: {e}"));
+            }
+            let started = std::process::Command::new(edge)
+                .arg(format!(
+                    "--user-data-dir={}",
+                    folder.join("profile").display()
+                ))
+                .args([
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "--disable-sync",
+                ])
+                .arg(format!(
+                    "--app=file:///{}",
+                    page.display().to_string().replace('\\', "/")
+                ))
+                .spawn();
+            let mut browser = started.map_err(|e| format!("Edge did not start: {e}"))?;
+            let step = self.sign_in();
+            let _ = browser.kill();
+            let _ = browser.wait();
+            std::thread::sleep(Duration::from_millis(1_000));
+            // Best effort: the browser may still hold files of its profile.
+            let _ = std::fs::remove_dir_all(&folder);
+            step
+        }
+
+        fn sign_in(&mut self) -> Step {
+            // The page's title says how many characters each field holds.
+            let page = |r: &Runner| {
+                r.session
+                    .provider()
+                    .backend()
+                    .windows()
+                    .into_iter()
+                    .find(|w| w.title.starts_with("sign-in "))
+            };
+            let started = Instant::now();
+            let mut window = page(self);
+            while window.is_none() && started.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(250));
+                window = page(self);
+            }
+            let window = window.ok_or("the page's window did not appear within 20 seconds")?;
+            // Let the page load and focus its first field.
+            std::thread::sleep(Duration::from_secs(2));
+            let scope = Scope {
+                target: format!("window:{}", window.id),
+                ..self.desktop.clone()
+            };
+            self.send(
+                &scope,
+                "windows.focus",
+                json!({ "window_id": window.id.as_str() }),
+            )
+            .map_err(describe)?;
+            Self::settle();
+            let both = self
+                .send(&scope, "keyboard.type", json!({ "text": "name\tsecret" }))
+                .map(|_| ());
+            Self::settle();
+            let again = self
+                .send(&scope, "keyboard.type", json!({ "text": "secret" }))
+                .map(|_| ());
+            Self::settle();
+            let title = page(self).ok_or("the page's window is gone")?.title;
+            let stopped = matches!(both, Err(RunError::OutcomeUnknown));
+            let refused = matches!(again, Err(RunError::Refused(FailureCode::SecureInput)));
+            check(
+                stopped && refused && title.starts_with("sign-in name:4 password:0"),
+                "the user name was typed, typing stopped at the password field after Tab, \
+                 more typing was refused as secure_input and the field stayed empty",
+                format!(
+                    "title {title:?}, first {:?}, second {:?}",
+                    both.map_err(describe),
+                    again.map_err(describe)
+                ),
+            )
+        }
+
         /// Sends the stop hotkey as the person would, holding nothing else afterwards.
         fn press_stop_hotkey() -> Result<(), String> {
             let keys = [CONTROL, ALT, SHIFT, PERIOD];
@@ -607,9 +705,18 @@ mod selftest {
         }
     }
 
-    /// What is in a captured image: it must decode and show more than one colour.
-    fn picture(name: &str, frame: &Frame) -> Step {
-        if let Some(folder) = std::env::var_os("DEWEE_SELFTEST_OUT") {
+    /// A sign-in form whose title says how many characters each field holds.
+    const SIGN_IN_PAGE: &str = "<!doctype html><meta charset=\"utf-8\">\
+        <title>sign-in name:0 password:0</title>\
+        <input id=\"n\" autofocus><input id=\"p\" type=\"password\">\
+        <script>n.oninput = p.oninput = () => {\
+        document.title = `sign-in name:${n.value.length} password:${p.value.length}`; };\
+        </script>";
+
+    /// What is in a captured image: it must decode and show more than one colour. An image
+    /// with a name is kept when a folder for it was given.
+    fn picture(name: Option<&str>, frame: &Frame) -> Step {
+        if let (Some(name), Some(folder)) = (name, std::env::var_os("DEWEE_SELFTEST_OUT")) {
             let folder = PathBuf::from(folder);
             std::fs::create_dir_all(&folder)
                 .and_then(|()| std::fs::write(folder.join(format!("{name}.png")), &frame.data))
@@ -771,7 +878,13 @@ mod selftest {
             &mut store,
             &consents,
             &desktop,
-            &["screen.capture", "apps.open", "apps.focus"],
+            &[
+                "screen.capture",
+                "apps.open",
+                "apps.focus",
+                "windows.focus",
+                "keyboard.type",
+            ],
             now,
         )?;
 
@@ -818,7 +931,8 @@ mod selftest {
         record("takeover", r.takeover());
         record("takeover while typing", r.takeover_while_typing());
         record("apps.open and apps.focus", r.open_app());
-        // Opening another app moved the focus; the stop test types afterwards.
+        record("browser password field", r.browser_password());
+        // Opening other apps moved the focus; the stop test types afterwards.
         record("windows.focus again", r.focus());
         record("stop hotkey", r.stop_hotkey());
         drop(hotkey);
