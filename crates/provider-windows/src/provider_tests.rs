@@ -53,6 +53,13 @@ struct TestBackend {
     password: Option<bool>,
     /// A Tab moves the focus into a password field, reported only this much waiting later.
     tab_reported_after_ms: Option<u64>,
+    /// Which release of which key makes that move: the key, and how many releases of it
+    /// kept the focus before this one.
+    moving_key: (u16, usize),
+    /// While that move is not reported yet, which element has focus cannot be told.
+    unreadable_while_moving: bool,
+    /// No element can be told from another, before the move or during it.
+    no_element_ids: bool,
     focus_unreadable: bool,
     wheel_to_focus: bool,
     mark: Option<u64>,
@@ -118,6 +125,9 @@ impl TestBackend {
             owned_by: None,
             password: Some(false),
             tab_reported_after_ms: None,
+            moving_key: (keys::TAB, 0),
+            unreadable_while_moving: false,
+            no_element_ids: false,
             focus_unreadable: false,
             wheel_to_focus: false,
             mark: Some(0),
@@ -204,7 +214,14 @@ impl Backend for TestBackend {
         self.password
     }
     fn focused_element(&self) -> Option<u64> {
-        Some(if self.tab_reported() { 2 } else { 1 })
+        if self.no_element_ids && !self.tab_reported() {
+            return None;
+        }
+        match (self.tab_reported(), self.waited_since_move()) {
+            (true, _) => Some(2),
+            (false, Some(_)) if self.unreadable_while_moving => None,
+            _ => Some(1),
+        }
     }
     fn cursor(&self) -> Option<OsPoint> {
         None
@@ -275,23 +292,28 @@ impl Backend for TestBackend {
 impl TestBackend {
     /// Whether the focus move of a sent Tab shows by now.
     fn tab_reported(&self) -> bool {
-        let Some(after) = self.tab_reported_after_ms else {
-            return false;
-        };
-        let Some(sent) = self
+        self.tab_reported_after_ms
+            .zip(self.waited_since_move())
+            .is_some_and(|(after, waited)| waited >= after)
+    }
+
+    /// How long was waited since the key that moves the focus was released, once it was.
+    fn waited_since_move(&self) -> Option<u64> {
+        self.tab_reported_after_ms?;
+        let (key, kept) = self.moving_key;
+        let (sent, _) = self
             .sent
             .iter()
-            .position(|e| matches!(e, InputEvent::KeyUp { vk: keys::TAB, .. }))
-        else {
-            return false;
-        };
-        let waited: u64 = self
-            .sleeps
-            .iter()
-            .filter(|(events, _)| *events > sent)
-            .map(|(_, ms)| ms)
-            .sum();
-        waited >= after
+            .enumerate()
+            .filter(|(_, e)| matches!(e, InputEvent::KeyUp { vk, .. } if *vk == key))
+            .nth(kept)?;
+        Some(
+            self.sleeps
+                .iter()
+                .filter(|(events, _)| *events > sent)
+                .map(|(_, ms)| ms)
+                .sum(),
+        )
     }
 }
 
@@ -418,6 +440,69 @@ fn where_tab_keeps_the_focus_only_the_first_one_waits_it_out() {
         .unwrap();
     assert_eq!(typed(&p), "a\tb\tc\td");
     assert!(p.backend.slept.get() < FOCUS_MOVE_LIMIT_MS + 3 * FOCUS_SETTLE_MS + 100);
+}
+
+#[test]
+fn a_second_enter_in_a_row_gets_the_whole_wait_again() {
+    // The first Enter picks a suggestion and keeps the focus, the second moves on.
+    let mut p = provider_with(|b| {
+        b.tab_reported_after_ms = Some(600);
+        b.moving_key = (keys::RETURN, 1);
+    });
+    assert_eq!(
+        p.perform(&type_text("us\n\nsecret"), &[], &FocusConstraint::Device),
+        Err(ProviderError::FailedAfterStart)
+    );
+    assert_eq!(typed(&p), "us\n\n");
+}
+
+#[test]
+fn keys_that_keep_the_focus_in_a_row_are_waited_out_at_most_twice() {
+    let mut p = provider();
+    p.perform(&type_text("a\t\t\t\t\t\tb"), &[], &FocusConstraint::Device)
+        .unwrap();
+    assert!(p.backend.slept.get() < 2 * FOCUS_MOVE_LIMIT_MS + 4 * FOCUS_SETTLE_MS + 100);
+}
+
+#[test]
+fn focus_that_cannot_be_told_is_not_taken_as_moved() {
+    let mut p = provider_with(|b| {
+        b.tab_reported_after_ms = Some(600);
+        b.unreadable_while_moving = true;
+    });
+    assert_eq!(
+        p.perform(&type_text("user\tsecret"), &[], &FocusConstraint::Device),
+        Err(ProviderError::FailedAfterStart)
+    );
+    assert_eq!(typed(&p), "user\t");
+}
+
+#[test]
+fn focus_that_cannot_be_told_before_the_key_is_waited_out_too() {
+    let mut p = provider_with(|b| {
+        b.tab_reported_after_ms = Some(600);
+        b.no_element_ids = true;
+    });
+    assert_eq!(
+        p.perform(&type_text("user\tsecret"), &[], &FocusConstraint::Device),
+        Err(ProviderError::FailedAfterStart)
+    );
+    assert_eq!(typed(&p), "user\t");
+}
+
+#[test]
+fn a_late_focus_move_is_waited_for_before_the_next_command_too() {
+    for first in [key(&["tab"]), type_text("user\t")] {
+        let mut p = provider_with(|b| b.tab_reported_after_ms = Some(600));
+        p.perform(&first, &[], &FocusConstraint::Device).unwrap();
+        let sent = p.backend.sent.len();
+        assert_eq!(
+            p.perform(&type_text("secret"), &[], &FocusConstraint::Device),
+            Err(ProviderError::SecureInput),
+            "{first:?}"
+        );
+        assert_eq!(p.backend.sent.len(), sent, "{first:?}");
+    }
 }
 
 #[test]
