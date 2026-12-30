@@ -504,9 +504,10 @@ pub fn review_window(review: &Review, origin: &str, locale: PageLocale) -> Windo
                     "Hãy so khóa với khóa mà quản trị viên CNTT đưa cho bạn: nếu mạng này đang bị chặn giữa đường, bạn sẽ tin cậy chứng chỉ của kẻ đó. Bạn có thể gỡ sau trong Cài đặt.",
                 ),
             ),
+            // Guarded like removal: the page can raise this window, so Return must not pin.
             confirm: Some(pick(l, "Trust only this", "Chỉ tin cậy cái này")),
-            dismiss: pick(l, "Cancel", "Hủy"),
-            cancel: None,
+            dismiss: pick(l, "Don't pin", "Không ghim"),
+            cancel: Some(pick(l, "Cancel", "Hủy")),
         },
         Review::NotPinnable => notice(
             l,

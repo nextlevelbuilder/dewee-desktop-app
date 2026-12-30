@@ -44,7 +44,7 @@ export function HomeCard({
         </b>
         {aside}
         {link && (
-          <Link to={link.to} className="small">
+          <Link to={link.to} className="small home-head-link">
             {link.label}
           </Link>
         )}

@@ -171,6 +171,8 @@ pub async fn server_trust_remove(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::managed::CertificatePin;
+    use crate::auth::server_trust::CertificateFacts;
 
     #[test]
     fn only_one_certificate_window_opens_at_a_time() {
@@ -178,6 +180,31 @@ mod tests {
         assert!(OpenWindow::claim().is_none());
         drop(first);
         assert!(OpenWindow::claim().is_some());
+    }
+
+    #[test]
+    fn pinning_is_never_the_default_button_nor_what_closing_the_window_does() {
+        let ca = CertificateFacts {
+            subject: "CN=a".into(),
+            issuer: "CN=a".into(),
+            pin: CertificatePin([1; 32]),
+            not_before: "a".into(),
+            not_after: "b".into(),
+        };
+        let window = review_window(&Review::Offer { ca }, "https://a.example", PageLocale::En);
+        let MessageDialogButtons::YesNoCancelCustom(first, second, third) = buttons(&window) else {
+            panic!("expected three buttons");
+        };
+        assert_eq!(
+            (first.as_str(), second.as_str(), third.as_str()),
+            ("Don't pin", "Trust only this", "Cancel")
+        );
+        let pressed = |label: &str| MessageDialogResult::Custom(label.to_string());
+        let confirm = window.confirm.as_deref();
+        assert!(confirmed(confirm, &pressed("Trust only this")));
+        assert!(!confirmed(confirm, &pressed("Don't pin")));
+        assert!(!confirmed(confirm, &pressed("Cancel")));
+        assert!(!confirmed(confirm, &MessageDialogResult::Cancel));
     }
 
     #[test]

@@ -436,13 +436,15 @@ pub fn capability_off(read: &serde_json::Value) -> bool {
 pub fn test_path() -> PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    std::env::temp_dir()
-        .join("dewee-desktop-tests")
-        .join(format!(
-            "{}-{}-{FILE_NAME}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::SeqCst)
-        ))
+    super::unused(
+        std::env::temp_dir()
+            .join("dewee-desktop-tests")
+            .join(format!(
+                "{}-{}-{FILE_NAME}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::SeqCst)
+            )),
+    )
 }
 
 #[cfg(test)]

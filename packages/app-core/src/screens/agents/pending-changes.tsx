@@ -57,6 +57,7 @@ function useStanding(change: AgentChange): { standing: Standing; past: boolean }
 function Card({
   change,
   sending,
+  replacing,
   send,
   askAgain,
   forget,
@@ -64,6 +65,8 @@ function Card({
 }: {
   change: AgentChange;
   sending: boolean;
+  /** The request asked in this one's place is on its way. */
+  replacing: boolean;
   send: (change: AgentChange) => Promise<ChangeResult | undefined>;
   askAgain: (change: AgentChange) => Promise<ChangeResult | undefined>;
   forget: (key: string) => void;
@@ -74,10 +77,11 @@ function Card({
   const scope = useWorkScope();
   const { standing, past } = useStanding(change);
   const [problem, setProblem] = useState<ChangeProblem>();
-  const { approval } = change;
+  const [asking, setAsking] = useState(false);
+  // A spent approval stays spent until its replacement is accepted, which removes this card.
+  const { approval, spent } = change;
   const over = !!approval && (approval.denyOnly || standing === "denied" || standing === "lapsed");
   const stale = problem === "changed" && change.kind === "tools";
-  const spent = problem === "approval";
   const deadline = approval?.deadline ? new Date(approval.deadline) : null;
 
   const says = !approval
@@ -103,6 +107,12 @@ function Card({
     const result = await run(change);
     if (result?.kind === "problem") setProblem(result.problem);
   };
+  const replace = async () => {
+    setAsking(true);
+    await press(askAgain);
+    setAsking(false);
+  };
+  const busy = sending || asking || replacing;
 
   return (
     <li className="card pad col" style={{ gap: 8 }}>
@@ -113,16 +123,16 @@ function Card({
         </span>
       )}
       {approval && !over && !spent && !past && standing === "unchecked" && <span className="small muted">{t("applyUnchecked")}</span>}
-      {problem && <ProblemNote problem={problem} />}
+      {(problem || spent) && <ProblemNote problem={problem ?? "approval"} />}
       <div className="row wrap" style={{ gap: 8 }}>
         {!over && !stale && !spent && (!approval || standing !== "waiting") && (
           <Button variant="primary" small disabled={sending} onClick={() => void press(send)}>
             {sending ? t("sending") : !approval ? t("sendAgain") : standing === "finished" ? t("checkResult") : t(`apply_${change.kind}`)}
           </Button>
         )}
-        {spent && (
-          <Button variant="primary" small disabled={sending} onClick={() => void press(askAgain)}>
-            {sending ? t("sending") : t("askAgain")}
+        {spent && !stale && (
+          <Button variant="primary" small disabled={busy} onClick={() => void replace()}>
+            {busy ? t("sending") : t("askAgain")}
           </Button>
         )}
         {stale && change.kind === "tools" && (
@@ -142,7 +152,7 @@ function Card({
             {t("openInbox")}
           </Link>
         )}
-        <Button small disabled={sending} onClick={() => forget(change.key)}>
+        <Button small disabled={busy} onClick={() => forget(change.key)}>
           {over ? t("dismiss") : t("stopWaiting")}
         </Button>
       </div>
@@ -172,6 +182,7 @@ export function PendingChanges({ onReview }: { onReview: (agentId: string, name:
               key={c.key}
               change={c}
               sending={isSending(c.key)}
+              replacing={!!c.replacement && isSending(c.replacement)}
               send={noting(send)}
               askAgain={noting(askAgain)}
               forget={forget}

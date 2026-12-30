@@ -350,6 +350,30 @@ it.each(["before", "after"])("keeps refused words editable when the refusal arri
   expect(body().value).toBe("Only for An");
   expect(button("Private").getAttribute("aria-expanded")).toBe("true");
   expect(screen.queryByRole("button", { name: "Check and retry" })).toBeNull();
+  // The words are back to edit, and the composer says they never went.
+  expect(screen.getByRole("alert").textContent).toContain("Message not sent");
+  // The notice stays until the words are changed.
+  await elsewhereAndBack(router);
+  expect(screen.getByRole("alert").textContent).toContain("Message not sent");
+  type("Only for An, again");
+  await elsewhereAndBack(router);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it.each(["@Writer", "Quote"])("drops the not-sent notice once %s changes the words", async (name) => {
+  renderRoom("/rooms/room-1", {
+    "collab.send": () => {
+      throw new RpcError({ code: "INVALID_REQUEST", message: "refused" });
+    },
+  });
+  await screen.findByText("Ship today?");
+  type("Try this");
+  fireEvent.click(button("Send"));
+  expect((await screen.findByRole("alert")).textContent).toContain("Message not sent");
+  // Quote is paused until the send has ended.
+  await waitFor(() => expect((button(name) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(button(name));
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 });
 
 it.each(["before", "after"])("forgets a message stored %s coming back", async (when) => {
@@ -527,7 +551,7 @@ const room_with = (...messages: object[]) => ({ "collab.messages": () => ({ ...p
 const echo = () => vi.fn((args: unknown) => ({ message: { ...message, ...(args as object), id: "sent", sender_user_id: "me" } }));
 const drawerOf = async () => within(await screen.findByRole("complementary", { name: "Replies" }));
 const post = (drawer: Awaited<ReturnType<typeof drawerOf>>, value: string) => {
-  fireEvent.change(drawer.getByRole("textbox", { name: "Reply in this thread" }), { target: { value } });
+  fireEvent.change(drawer.getByRole("textbox", { name: /^Reply in this thread/ }), { target: { value } });
   fireEvent.click(drawer.getByRole("button", { name: "Send" }));
 };
 
@@ -552,6 +576,121 @@ it("asks before answering an agent when nobody has written in its thread", async
   fireEvent.click(drawer.getByRole("button", { name: "Cancel" }));
   expect(drawer.queryByRole("textbox")).toBeNull();
   expect(send).not.toHaveBeenCalled();
+});
+
+it("keeps the composer and its focus after sending in a thread only an agent has written in", async () => {
+  // The feed does not have the sent message yet.
+  const send = echo();
+  renderRoom("/rooms/room-1?thread=a1", { ...room_with(message, status), "collab.send": send });
+  const drawer = await drawerOf();
+  fireEvent.click(drawer.getByRole("button", { name: "Reply and ask Writer" }));
+  const box = drawer.getByRole("textbox") as HTMLTextAreaElement;
+  post(drawer, "Once more");
+  await waitFor(() => expect(box.value).toBe(""));
+  expect(send.mock.calls[0]?.[0]).toMatchObject({ reply_to_message_id: "a1" });
+  expect(drawer.getByRole("textbox")).toBe(box);
+  expect(document.activeElement).toBe(box);
+  expect(drawer.queryByRole("button", { name: "Reply and ask Writer" })).toBeNull();
+  // What is written next answers the person's own message, so it does not call the agent.
+  post(drawer, "and this");
+  await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+  expect(send.mock.calls[1]?.[0]).toMatchObject({ reply_to_message_id: "sent" });
+});
+
+/** A room whose sends are stored privately, and reach the feed only once `deliver` is called. */
+function privateSends() {
+  let stored: object | undefined;
+  let delivered = false;
+  let answer = () => {};
+  const send = vi.fn((args: unknown) => {
+    stored = { ...message, ...(args as object), id: "sent", sender_user_id: "me", public_seq: undefined };
+    return new Promise<object>((resolve) => {
+      answer = () => resolve({ message: stored });
+    }) as never;
+  });
+  const events = () => (delivered && stored ? [{ event_id: "e1", type: "collab.message.created", message: stored }] : []);
+  return {
+    handlers: { ...room_with(message, status), "collab.send": send, "collab.sync": () => ({ ...sync, events: events() }) },
+    send,
+    deliver: () => {
+      delivered = true;
+      answer();
+    },
+  };
+}
+const whisper = (drawer: Awaited<ReturnType<typeof drawerOf>>, value: string) => {
+  fireEvent.click(drawer.getByRole("button", { name: "Everyone in the room" }));
+  fireEvent.click(drawer.getByRole("checkbox", { name: "An" }));
+  post(drawer, value);
+};
+
+it("keeps the composer after a private send in a thread only an agent has written in", async () => {
+  const held = privateSends();
+  renderRoom("/rooms/room-1?thread=a1", held.handlers);
+  const drawer = await drawerOf();
+  fireEvent.click(drawer.getByRole("button", { name: "Reply and ask Writer" }));
+  const box = drawer.getByRole("textbox") as HTMLTextAreaElement;
+  whisper(drawer, "Between us");
+  await waitFor(() => expect(held.send).toHaveBeenCalled());
+  held.deliver();
+  // The feed now has the private message, which nothing can answer.
+  await drawer.findByText("Between us", { selector: "p" });
+  expect(drawer.getByRole("textbox")).toBe(box);
+  expect(box.value).toBe("");
+  expect(document.activeElement).toBe(box);
+  // The next private words answer the first message, not the private one.
+  post(drawer, "and this");
+  await waitFor(() => expect(held.send).toHaveBeenCalledTimes(2));
+  expect(held.send.mock.calls[1]?.[0]).toMatchObject({ reply_to_message_id: "a1", visibility: "addressed_private" });
+  held.deliver();
+  await waitFor(() => expect(box.value).toBe(""));
+  // Public again: the agent is called only once the person asks for it.
+  fireEvent.click(drawer.getByRole("button", { name: "Private" }));
+  fireEvent.change(box, { target: { value: "To all" } });
+  expect((drawer.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.keyDown(box, { key: "Enter" });
+  expect(held.send).toHaveBeenCalledTimes(2);
+  fireEvent.click(drawer.getByRole("button", { name: "Reply and ask Writer" }));
+  expect(drawer.getByText("Replying asks Writer to answer.")).toBeTruthy();
+  expect((drawer.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+it.each(["public", "private"])("keeps the composer when the person comes back while a %s send is in flight", async (audience) => {
+  let answer = () => {};
+  const send = vi.fn((args: unknown) => {
+    const stored = { ...message, ...(args as object), id: "sent", sender_user_id: "me", public_seq: audience === "public" ? 3 : undefined };
+    return new Promise<object>((resolve) => {
+      answer = () => resolve({ message: stored });
+    }) as never;
+  });
+  const router = renderRoom("/rooms/room-1?thread=a1", { ...room_with(message, status), "collab.send": send });
+  let drawer = await drawerOf();
+  fireEvent.click(drawer.getByRole("button", { name: "Reply and ask Writer" }));
+  if (audience === "private") whisper(drawer, "On its way");
+  else post(drawer, "On its way");
+  await waitFor(() => expect(send).toHaveBeenCalled());
+  await router.navigate("/chat");
+  await router.navigate("/rooms/room-1?thread=a1");
+  drawer = await drawerOf();
+  const box = drawer.getByRole("textbox") as HTMLTextAreaElement;
+  expect(box.readOnly).toBe(true);
+  answer();
+  await waitFor(() => expect(box.readOnly).toBe(false));
+  // The feed still does not have the message.
+  expect(drawer.getByRole("textbox")).toBe(box);
+  expect(box.value).toBe("");
+});
+
+it("shows a kept draft of such a thread without being asked to reply again", async () => {
+  const router = renderRoom("/rooms/room-1?thread=a1", room_with(message, status));
+  let drawer = await drawerOf();
+  fireEvent.click(drawer.getByRole("button", { name: "Reply and ask Writer" }));
+  fireEvent.change(drawer.getByRole("textbox"), { target: { value: "Half written" } });
+  await router.navigate("/chat");
+  await router.navigate("/rooms/room-1?thread=a1");
+  drawer = await drawerOf();
+  expect((drawer.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Half written");
+  expect(drawer.getByText("Replying asks Writer to answer.")).toBeTruthy();
 });
 
 it("quotes an agent's words as shown, without answering its message", async () => {

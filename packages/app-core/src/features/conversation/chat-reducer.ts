@@ -30,6 +30,8 @@ export interface RunState {
   tools: ToolStep[];
   attempt?: number;
   error?: string;
+  /** The server's machine-readable reason for a failed run, such as `usage_cap_exceeded`. */
+  code?: string;
   /**
    * The server reported this run in flight, and this page did not start it: no events of it
    * reach this page, so its end is learnt from the status read and its answer from history.
@@ -288,6 +290,7 @@ function onEvent(state: ChatState, a: Extract<ChatAction, { type: "event" }>): C
           agentId,
           status: "failed",
           error,
+          ...(typeof event.payload?.code === "string" && event.payload.code ? { code: event.payload.code } : {}),
           ...(event.payload?.interrupted === true ? { cut: true } : {}),
         },
       };

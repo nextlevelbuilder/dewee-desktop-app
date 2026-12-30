@@ -49,7 +49,17 @@ interface Props {
   fixed?: string;
   /** Told while an unconfirmed send holds the words and what they answer. */
   onLocked?: (locked: boolean) => void;
+  onSent?: (message: RoomMessage) => void;
+  /** Answering publicly here would call this agent, which the person has not asked for yet. */
+  consent?: { name: string; give: () => void };
   refresh: (action?: "sync" | "reset") => void;
+}
+
+/** Where the draft of a room, or of one of its threads, is kept. */
+export function useRoomDraftKey(room: string, thread?: string) {
+  const localKey = `native/${room}/${thread ?? ""}`;
+  const scope = useConversationScope();
+  return { scope, draftKey: `${scope}|${localKey}`, verified: useVerifiedKey(localKey) };
 }
 
 export function RoomComposer({
@@ -67,16 +77,15 @@ export function RoomComposer({
   focus,
   fixed,
   onLocked,
+  onSent,
+  consent,
   refresh,
 }: Props) {
   const t = useT(collab);
   const tc = useT(convMessages);
   const { platform } = useRuntime();
   const agentsOn = useAvailability("room-agents") === "live";
-  const localKey = `native/${feed.room.id}/${thread ?? ""}`;
-  const scope = useConversationScope();
-  const draftKey = `${scope}|${localKey}`;
-  const verified = useVerifiedKey(localKey);
+  const { scope, draftKey, verified } = useRoomDraftKey(feed.room.id, thread);
   const signedOut = useSignedOutCheck(verified);
   const [initial] = useState(() => decodeDraft(peekDraft(verified, draftKey)));
   const [text, setText] = useState(initial.text);
@@ -95,6 +104,7 @@ export function RoomComposer({
     {
       pending: initial.pending,
       conflict: initial.conflict,
+      refused: initial.refused,
       drop: () => save({ text: "", restricted: false, recipients: [] }),
       // Kept before it leaves: a composer that is gone when the answer comes must not offer
       // these words as unsent.
@@ -106,6 +116,7 @@ export function RoomComposer({
         if (draft.pending?.client_message_id === id) save(settled(draft, outcome));
       },
     },
+    onSent,
   );
   const input = useRef<HTMLTextAreaElement>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: once, or it would undo a reply the person has since changed
@@ -122,8 +133,8 @@ export function RoomComposer({
   }, [verified, draftKey]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: writes when what is kept changes
   useEffect(() => {
-    save({ ...current, pending: uncertain ?? inflight.current, conflict });
-  }, [text, restricted, recipients, replyId, uncertain, conflict]);
+    save({ ...current, pending: uncertain ?? inflight.current, conflict, refused: failed });
+  }, [text, restricted, recipients, replyId, uncertain, conflict, failed]);
   useEffect(
     () =>
       onDraftsDiscarded((keys) => {
@@ -153,10 +164,13 @@ export function RoomComposer({
   useEffect(() => {
     if (!quoted) return;
     // An unconfirmed send keeps its words as they are.
-    if (!input.current?.readOnly) setText((prev) => `${prev.trim() ? `${prev.trimEnd()}\n\n` : ""}${quoted}\n\n`);
+    if (!input.current?.readOnly) {
+      setText((prev) => `${prev.trim() ? `${prev.trimEnd()}\n\n` : ""}${quoted}\n\n`);
+      setFailed(false);
+    }
     input.current?.focus();
     onQuoted?.();
-  }, [quoted, onQuoted]);
+  }, [quoted, onQuoted, setFailed]);
   useEffect(() => {
     if (focus) input.current?.focus();
   }, [focus]);
@@ -167,7 +181,8 @@ export function RoomComposer({
   });
   const audienceValid =
     !restricted || (recipients.length > 0 && recipients.length <= 100 && recipients.every((id) => options.some((o) => o.id === id)));
-  const ready = !offline && !conflict && !busy && !wait && !!text.trim() && audienceValid;
+  const unasked = restricted ? undefined : consent;
+  const ready = !offline && !conflict && !busy && !wait && !unasked && !!text.trim() && audienceValid;
   function send() {
     if (!ready) return;
     void submit(text, restricted ? recipients : [], replyId).finally(() => input.current?.focus());
@@ -178,7 +193,7 @@ export function RoomComposer({
     return () => onLocked?.(false);
   }, [locked, onLocked]);
   // The Gateway calls an agent for any public reply to its message, with or without an "@".
-  const asks = !direct && !restricted && agentsOn && reply?.id === replyId && reply?.kind === "agent" ? reply : undefined;
+  const asks = !direct && !restricted && !consent && agentsOn && reply?.id === replyId && reply?.kind === "agent" ? reply : undefined;
   const asked = asks && (feed.agents.find((a) => a.id === asks.agent)?.name ?? t("agent"));
   const names = recipients
     .map((id) => directory.people.get(id))
@@ -213,6 +228,20 @@ export function RoomComposer({
           </div>
         )}
         {asked && <div className="small">{t("asksAgent", { name: asked })}</div>}
+        {unasked && (
+          <div className="row wrap small">
+            <span role="status">{t("threadAsks", { name: unasked.name })}</span>
+            <Button
+              small
+              onClick={() => {
+                unasked.give();
+                input.current?.focus();
+              }}
+            >
+              {t("askAgent", { name: unasked.name })}
+            </Button>
+          </div>
+        )}
         {!direct && (
           <div className="row wrap nr-audience">
             <Button
@@ -237,6 +266,7 @@ export function RoomComposer({
                   disabled={locked}
                   onClick={() => {
                     setText((prev) => `${prev.trimEnd()}${prev.trim() ? " " : ""}@${a.id} `);
+                    setFailed(false);
                     input.current?.focus();
                   }}
                 >

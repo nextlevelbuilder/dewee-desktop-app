@@ -19,6 +19,8 @@ export interface RoomDraft {
   /** A send whose outcome is unknown: retried only after checking, under the same key. */
   pending?: Envelope;
   conflict?: boolean;
+  /** The server did not take these words and they were not edited since: the composer says so. */
+  refused?: boolean;
 }
 
 /** How a send ended: stored, definitely not accepted, refused as a different payload, or unknown. */
@@ -31,7 +33,7 @@ export type Outcome = "sent" | "refused" | "conflict" | "unknown";
 export function settled(draft: RoomDraft, outcome: Exclude<Outcome, "unknown">): RoomDraft {
   if (outcome === "sent") return { text: "", restricted: false, recipients: [] };
   if (outcome === "conflict") return { ...draft, conflict: true };
-  return { ...draft, pending: undefined, conflict: false };
+  return { ...draft, pending: undefined, conflict: false, refused: true };
 }
 
 export const encodeDraft = (draft: RoomDraft): string => (draft.text || draft.pending ? JSON.stringify(draft) : "");

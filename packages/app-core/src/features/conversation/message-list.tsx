@@ -1,7 +1,8 @@
 import { formatDate, mayBeChatImage } from "@dewee/core";
 import { Avatar } from "@dewee/ui";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useLocale, useT } from "../../runtime";
+import { Link } from "react-router";
+import { useAvailability, useLocale, useT } from "../../runtime";
 import { isRunActive, type RunState } from "./chat-reducer";
 import { useFindInLog } from "./find-in-conversation";
 import { MarkdownText, spokenText } from "./markdown-text";
@@ -150,6 +151,28 @@ function StreamingItem({
 
 function RunOutcome({ run, agentName, onRetry, onDismiss }: { run: RunState; agentName: string; onRetry?(): void; onDismiss(): void }) {
   const t = useT(convMessages);
+  const usage = useAvailability("usage") === "live";
+  // A spend cap is not a fault of this answer: asking again would only meet it again.
+  if (run.status === "failed" && run.code === "usage_cap_exceeded") {
+    return (
+      <li className="card pad col" role="alert" data-row={RUN_ROW} style={{ maxWidth: 560 }}>
+        <div className="row">
+          <span className="chip chip-warn chip-wrap">{t("runCapped", { agent: agentName })}</span>
+        </div>
+        <div className="small sub">{t("runCappedNext")}</div>
+        <div className="row wrap">
+          {usage && (
+            <Link className="btn btn-sm" to="/usage">
+              {t("openUsage")}
+            </Link>
+          )}
+          <button type="button" className="btn-g btn-sm" onClick={onDismiss}>
+            {t("dismiss")}
+          </button>
+        </div>
+      </li>
+    );
+  }
   if (run.status === "failed") {
     return (
       <li className="card pad col" role="alert" data-row={RUN_ROW} style={{ maxWidth: 560, borderColor: "var(--danger)" }}>
