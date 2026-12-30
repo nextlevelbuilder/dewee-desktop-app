@@ -449,6 +449,23 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             return flow;
         }
         self.sync_lane();
+        // A new policy epoch: the prompts asked under the old one close unanswered.
+        let withdrawn = self.broker.take_withdrawn_prompts();
+        for message in withdrawn
+            .consents
+            .into_iter()
+            .map(BrokerMessage::ConsentClosed)
+            .chain(
+                withdrawn
+                    .approvals
+                    .into_iter()
+                    .map(BrokerMessage::ApprovalClosed),
+            )
+        {
+            if self.send(&message).is_err() {
+                return Flow::Exit(Exit::Failed);
+            }
+        }
         // A pause (a takeover) closes every open approval prompt: the command it asks
         // about would be refused, and the Gateway withdraws or lets the request expire.
         if self.broker.is_paused() {

@@ -505,6 +505,15 @@ impl fmt::Display for ConsentAnswerError {
 
 impl std::error::Error for ConsentAnswerError {}
 
+/// Open prompts a new policy epoch withdrew: each closes unanswered.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct WithdrawnPrompts {
+    /// Consent requests, by request id.
+    pub consents: Vec<RequestId>,
+    /// Approval requests, by approval id.
+    pub approvals: Vec<ApprovalId>,
+}
+
 /// The broker core over provider `P`.
 pub struct Broker<P: DesktopProvider> {
     session: ControlSession<P>,
@@ -526,6 +535,8 @@ pub struct Broker<P: DesktopProvider> {
     approvals: VecDeque<PendingApproval>,
     /// Approvals given and not used yet.
     given: VecDeque<GivenApproval>,
+    /// Prompts withdrawn and not closed by the host yet.
+    withdrawn: WithdrawnPrompts,
     /// What the person saw of the allowed requests whose grant has not come yet, by
     /// consent id, oldest first.
     approved: VecDeque<(String, Shown)>,
@@ -627,6 +638,7 @@ impl<P: DesktopProvider> Broker<P> {
             pending: VecDeque::new(),
             approvals: VecDeque::new(),
             given: VecDeque::new(),
+            withdrawn: WithdrawnPrompts::default(),
             approved: VecDeque::new(),
             grants: Vec::new(),
             indicator: None,
@@ -672,13 +684,25 @@ impl<P: DesktopProvider> Broker<P> {
     /// Sets or clears the verified connection. Clearing it refuses every later command.
     pub fn set_connection(&mut self, connection: Option<Connection>) {
         if let Some(c) = &connection {
-            // An approval was given under the policy it was asked under.
+            // A prompt was asked, and an approval given, under the policy of its epoch.
+            // The Gateway forgot both, so an open prompt closes unanswered.
             if self.policy_epoch.is_some_and(|e| e != c.policy.epoch) {
                 self.given.clear();
+                self.withdrawn
+                    .consents
+                    .extend(self.pending.drain(..).map(|p| p.request.request_id));
+                self.withdrawn
+                    .approvals
+                    .extend(self.approvals.drain(..).map(|p| p.request.approval_id));
             }
             self.policy_epoch = Some(c.policy.epoch);
         }
         self.connection = connection;
+    }
+
+    /// The prompts a new policy epoch withdrew since the last call, for the host to close.
+    pub fn take_withdrawn_prompts(&mut self) -> WithdrawnPrompts {
+        std::mem::take(&mut self.withdrawn)
     }
 
     /// Completes a stop the switch started from another thread. Returns whether there was

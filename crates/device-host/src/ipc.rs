@@ -771,6 +771,9 @@ pub enum BrokerMessage {
     ConsentRequest(ConsentRequest),
     /// An approval request the native approval prompt shows.
     ApprovalRequest(ApprovalPrompt),
+    /// The consent prompt for this request closes unanswered: the workspace policy changed,
+    /// and the Gateway forgot the request. Any answer to it is ignored.
+    ConsentClosed(RequestId),
     /// The approval prompt for this request closes unanswered: the Gateway withdrew it, or
     /// the socket it came on dropped. Any answer to it is ignored.
     ApprovalClosed(ApprovalId),
@@ -901,6 +904,9 @@ impl BrokerMessage {
                     body.insert("preview".into(), json!(preview));
                 }
                 Self::typed("approval_request", body)
+            }
+            Self::ConsentClosed(id) => {
+                Self::typed("consent_closed", object(json!({ "request_id": id })))
             }
             Self::ApprovalClosed(id) => {
                 Self::typed("approval_closed", object(json!({ "approval_id": id })))

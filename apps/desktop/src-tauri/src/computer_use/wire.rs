@@ -377,6 +377,10 @@ pub enum BrokerEvent {
     State(BrokerState),
     ConsentRequest(ConsentRequest),
     ApprovalRequest(ApprovalRequest),
+    /// The consent prompt for this request closes unanswered: the workspace policy changed.
+    ConsentClosed {
+        request_id: String,
+    },
     /// The approval prompt for this request closes unanswered: the Gateway withdrew it, or
     /// the broker's socket dropped.
     ApprovalClosed {
@@ -430,6 +434,11 @@ struct ErrorWire {
 }
 
 #[derive(Deserialize)]
+struct ConsentClosedWire {
+    request_id: String,
+}
+
+#[derive(Deserialize)]
 struct ApprovalClosedWire {
     approval_id: String,
 }
@@ -455,6 +464,11 @@ pub fn parse_broker_line(line: &[u8]) -> BrokerEvent {
         "approval_request" => body::<ApprovalRequest>(line)
             .filter(|a| valid_id(&a.approval_id))
             .map(BrokerEvent::ApprovalRequest),
+        "consent_closed" => body::<ConsentClosedWire>(line)
+            .filter(|c| valid_id(&c.request_id))
+            .map(|c| BrokerEvent::ConsentClosed {
+                request_id: c.request_id,
+            }),
         "approval_closed" => body::<ApprovalClosedWire>(line)
             .filter(|a| valid_id(&a.approval_id))
             .map(|a| BrokerEvent::ApprovalClosed {
@@ -694,6 +708,12 @@ mod tests {
             panic!("approval")
         };
         assert_eq!(a.preview.unwrap().text_head.as_deref(), Some("hi"));
+        assert_eq!(
+            p(json!({"type": "consent_closed", "request_id": "req-2"})),
+            BrokerEvent::ConsentClosed {
+                request_id: "req-2".into()
+            }
+        );
         assert_eq!(
             p(json!({"type": "approval_closed", "approval_id": "apr-2"})),
             BrokerEvent::ApprovalClosed {

@@ -1178,6 +1178,7 @@ impl Actor {
                     .min(self.cfg.approval_timeout);
                 self.ask(run, Ask::Approval(request, Instant::now() + wait));
             }
+            BrokerEvent::ConsentClosed { request_id } => self.close_consent(run, &request_id),
             BrokerEvent::ApprovalClosed { approval_id } => self.close_approval(run, &approval_id),
             BrokerEvent::Activity { action, at_ms } => {
                 self.view.last_activity = Some(LastActivity { action, at_ms });
@@ -1691,6 +1692,27 @@ impl Actor {
             until.saturating_duration_since(Instant::now()),
             Input::ApprovalTimeout { run, approval_id },
         );
+    }
+
+    /// The broker withdrew a consent request: its prompt closes, or it leaves the queue,
+    /// with no answer sent. The next request in line shows.
+    fn close_consent(&mut self, run: u64, request_id: &str) {
+        let Some(b) = self.current_mut(run) else {
+            return;
+        };
+        if b.shown_consent.as_ref().map(|(id, _)| id.as_str()) == Some(request_id) {
+            // Dropping the prompt's `Dismiss` closes it on screen. An open folder picker
+            // cannot be closed from here; its answer is dropped.
+            b.shown_consent = None;
+            b.picking = None;
+            b.picked_path = None;
+            if let Some(next) = b.queued_consents.pop_front() {
+                self.show(run, next);
+            }
+            return;
+        }
+        b.queued_consents
+            .retain(|ask| !matches!(ask, Ask::Consent(r) if r.request_id == request_id));
     }
 
     /// The broker withdrew an approval request: its prompt closes, or it leaves the queue,

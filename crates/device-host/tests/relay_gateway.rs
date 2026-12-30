@@ -2649,6 +2649,29 @@ fn a_request_for_an_action_the_policy_denies_is_never_shown() {
 }
 
 #[test]
+fn a_new_policy_epoch_withdraws_the_open_consent_prompt() {
+    let (mut broker, _gateway, mut peer, _key) = attached_under(effects("allow"));
+    peer.event(
+        "computer.grant.request",
+        json!({"device_id": DEVICE, "request_id": "req-old", "agent_id": "agent-1",
+               "agent_name": "Research assistant", "session_id": "sess-1",
+               "mode": {"access": "control", "presence": "foreground"},
+               "resource": "desktop:dev-1", "actions": ["keyboard.type"]}),
+    );
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "consent_request" && l["request_id"] == "req-old"
+    });
+    peer.event(
+        "computer.policy.epoch",
+        json!({"device_id": DEVICE, "policy_epoch": EPOCH + 1}),
+    );
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "consent_closed" && l["request_id"] == "req-old"
+    });
+    broker.finish();
+}
+
+#[test]
 fn a_new_policy_epoch_holds_commands_until_its_policy_is_read() {
     let (mut broker, _gateway, mut peer, _key) = attached_under(effects("allow"));
     let grant_id = grant(
