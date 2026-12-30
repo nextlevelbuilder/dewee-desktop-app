@@ -657,7 +657,7 @@ pub struct ApprovalPrompt {
     /// For a folder, its name when it was picked.
     pub folder_label: Option<String>,
     /// For a write, its preview as the Gateway sent it.
-    pub preview: Option<ApprovalPreview>,
+    pub preview: Option<Box<ApprovalPreview>>,
     /// How long the prompt waits for the person before the request expires unanswered.
     pub wait_ms: u64,
 }
@@ -771,6 +771,9 @@ pub enum BrokerMessage {
     ConsentRequest(ConsentRequest),
     /// An approval request the native approval prompt shows.
     ApprovalRequest(ApprovalPrompt),
+    /// The consent prompt for this request closes unanswered: the workspace policy changed,
+    /// and the Gateway forgot the request. Any answer to it is ignored.
+    ConsentClosed(RequestId),
     /// The approval prompt for this request closes unanswered: the Gateway withdrew it, or
     /// the socket it came on dropped. Any answer to it is ignored.
     ApprovalClosed(ApprovalId),
@@ -901,6 +904,9 @@ impl BrokerMessage {
                     body.insert("preview".into(), json!(preview));
                 }
                 Self::typed("approval_request", body)
+            }
+            Self::ConsentClosed(id) => {
+                Self::typed("consent_closed", object(json!({ "request_id": id })))
             }
             Self::ApprovalClosed(id) => {
                 Self::typed("approval_closed", object(json!({ "approval_id": id })))
@@ -1441,14 +1447,14 @@ mod tests {
             resource: ResourceRef::new(format!("folder:fld-{}", "a".repeat(26))).unwrap(),
             action: ActionName::new("files.write").unwrap(),
             folder_label: Some("Reports".into()),
-            preview: Some(ApprovalPreview {
-                path: "notes/draft.md".into(),
-                mode: dewee_desktop_control::WriteMode::Create,
-                bytes: 12,
-                truncated: true,
+            preview: Some(Box::new(ApprovalPreview {
+                path: Some("notes/draft.md".into()),
+                mode: Some(dewee_desktop_control::WriteMode::Create),
+                bytes: Some(12),
+                truncated: Some(true),
                 content_head: Some("Xin chào".into()),
-                binary: false,
-            }),
+                ..ApprovalPreview::default()
+            })),
             wait_ms: 300_000,
         }));
         assert_eq!(

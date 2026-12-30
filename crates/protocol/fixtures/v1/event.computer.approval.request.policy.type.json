@@ -1,0 +1,17 @@
+{
+  "device_id": "0193a5b0-7000-4000-8000-0000000000d1",
+  "approval_id": "0193a5b0-7000-4000-8000-0000000000f6",
+  "agent_id": "0193a5b0-7000-4000-8000-0000000000b1",
+  "agent_name": "Research assistant",
+  "session_id": "agent:example-agent:app:direct:usr_0123456789abcdef0123456789abcdef-1a2b3c4d",
+  "grant_id": "0193a5b0-7000-4000-8000-0000000000a1",
+  "resource": "desktop:0193a5b0-7000-4000-8000-0000000000d1",
+  "action": "keyboard.type",
+  "params_digest": "5a627fa774160477640275b1b1a0032100a9d84078956a337acfa5c39cebca6b",
+  "preview": {
+    "text_head": "Xin chào, thế giới 👋",
+    "truncated": false
+  },
+  "expires_at_ms": 1764921900000,
+  "required_by": "policy"
+}

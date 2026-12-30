@@ -4,7 +4,9 @@
 //! the [`StopSwitch`], so the stop takes effect at once and is reported in order. The
 //! Gateway relay posts what the Gateway sends into the same queue too ([`Event::Relay`]).
 
-use crate::broker::{ApprovalAsk, Broker, Connection, ConsentAnswerError, Inbound, StopSwitch};
+use crate::broker::{
+    ApprovalAsk, Broker, Connection, ConsentAnswerError, Inbound, StopSwitch, MAX_PENDING_CONSENTS,
+};
 use crate::install_key::{InstallKey, SecretStore};
 use crate::ipc::{
     parse_host_message, read_line, write_message, BrokerMessage, Connect, ErrorCode, GrantFailure,
@@ -13,8 +15,9 @@ use crate::ipc::{
 use crate::relay::pin::CertificatePin;
 use crate::relay::wire::{LaneReport, REASON_TAKEN_OVER};
 use crate::relay::{
-    authority, local_grant, Attached, DisplaySnapshot, Outbound, Relay, RelayEvent, RelayNote,
-    RelayOptions, RelayParams, RelaySetup, SharedBackoff, COMMAND_INPUTS,
+    authority, governed, local_grant, unread, Attached, DisplaySnapshot, Outbound, Relay,
+    RelayEvent, RelayNote, RelayOptions, RelayParams, RelaySetup, SharedBackoff, WorkspacePolicy,
+    COMMAND_INPUTS,
 };
 use dewee_desktop_control::{Clock, DesktopProvider, Enablement, GrantCreate};
 use dewee_device_broker::{FileJournal, LoadOutcome, CONSENT_TTL_MS};
@@ -143,6 +146,10 @@ struct Session {
     tenant_id: TenantId,
     principal_id: PrincipalId,
     clock_offset_ms: i128,
+    /// The newest policy epoch heard of on this socket.
+    policy_epoch: u64,
+    /// What the Gateway said of the workspace policy on this socket.
+    policy: WorkspacePolicy,
 }
 
 /// A running broker and its connection to the host.
@@ -178,6 +185,8 @@ pub struct Host<P: DesktopProvider, W: Write> {
     /// fences the lease).
     stop_sent_on: Option<(u64, u64)>,
     grant_creates: Vec<GrantCreate>,
+    /// Declined grant requests not sent yet: they wait for the next attach.
+    grant_denies: Vec<RequestId>,
     /// The consent request each `computer.grant.create` answers, by consent id, with when
     /// the person allowed it, so a grant that does not take effect is reported against the
     /// request the person answered. Oldest first; each is kept until its create has a
@@ -328,6 +337,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             stop_unreported: false,
             stop_sent_on: None,
             grant_creates: Vec::new(),
+            grant_denies: Vec::new(),
             answered_consents: VecDeque::new(),
             lost_creates: Vec::new(),
             display_generation: 0,
@@ -439,6 +449,23 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             return flow;
         }
         self.sync_lane();
+        // A new policy epoch: the prompts asked under the old one close unanswered.
+        let withdrawn = self.broker.take_withdrawn_prompts();
+        for message in withdrawn
+            .consents
+            .into_iter()
+            .map(BrokerMessage::ConsentClosed)
+            .chain(
+                withdrawn
+                    .approvals
+                    .into_iter()
+                    .map(BrokerMessage::ApprovalClosed),
+            )
+        {
+            if self.send(&message).is_err() {
+                return Flow::Exit(Exit::Failed);
+            }
+        }
         // A pause (a takeover) closes every open approval prompt: the command it asks
         // about would be refused, and the Gateway withdraws or lets the request expire.
         if self.broker.is_paused() {
@@ -537,11 +564,17 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         Ok(())
     }
 
-    fn connection(session: &Session, policy_epoch: u64) -> Connection {
+    fn connection(session: &Session) -> Connection {
+        let epoch = session.policy_epoch;
+        let policy = match &session.policy {
+            WorkspacePolicy::NotOffered => authority(epoch),
+            WorkspacePolicy::Read(p) if p.policy_epoch == epoch => governed(epoch, &p.capabilities),
+            WorkspacePolicy::Read(_) | WorkspacePolicy::Unread => unread(epoch),
+        };
         Connection {
             tenant_id: session.tenant_id.clone(),
             principal_id: session.principal_id.clone(),
-            policy: authority(policy_epoch),
+            policy,
             // The Gateway attaches only while Computer Use is on for the tenant, and
             // detaches every installation when it turns off.
             capability_enabled: true,
@@ -555,13 +588,14 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             tenant_id: a.tenant_id,
             principal_id: a.principal_id,
             clock_offset_ms: a.clock_offset_ms,
+            policy_epoch: a.policy_epoch,
+            policy: a.policy,
         };
         // The key was accepted: the next refusal waits only the shortest backoff.
         self.relay_refusal = None;
         self.backoff.reset();
         self.retry_at = None;
-        self.broker
-            .set_connection(Some(Self::connection(&s, a.policy_epoch)));
+        self.broker.set_connection(Some(Self::connection(&s)));
         // Grants at a lower generation stay refused as stale.
         let lease_behind = self.adopt_generation(a.lease.generation);
         let ended = self.broker.retain_grants(&a.grants);
@@ -583,6 +617,9 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                     a.sent_on = Some(session);
                 }
                 relay.send(session, Outbound::GrantCreate(create));
+            }
+            for request_id in std::mem::take(&mut self.grant_denies) {
+                relay.send(session, Outbound::GrantDeny(request_id));
             }
             self.next_display_check = Some(Instant::now() + self.display_poll());
             // The relay posts a socket's end before the next socket's attach on this same
@@ -804,8 +841,24 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 self.send_state()
             }
             RelayEvent::PolicyEpoch(epoch) => {
-                if let Some(s) = &self.session {
-                    self.broker.set_connection(Some(Self::connection(s, epoch)));
+                if let Some(s) = &mut self.session {
+                    s.policy_epoch = s.policy_epoch.max(epoch);
+                    self.broker.set_connection(Some(Self::connection(s)));
+                }
+                Ok(())
+            }
+            RelayEvent::Policy(policy) => {
+                if let Some(s) = &mut self.session {
+                    let newer = match &s.policy {
+                        WorkspacePolicy::NotOffered => false,
+                        WorkspacePolicy::Unread => true,
+                        WorkspacePolicy::Read(held) => policy.policy_epoch >= held.policy_epoch,
+                    };
+                    if newer {
+                        s.policy_epoch = s.policy_epoch.max(policy.policy_epoch);
+                        s.policy = WorkspacePolicy::Read(*policy);
+                        self.broker.set_connection(Some(Self::connection(s)));
+                    }
                 }
                 Ok(())
             }
@@ -1013,7 +1066,22 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                     }
                     Flow::Continue
                 }
-                Ok(None) => Flow::Continue,
+                Ok(None) => {
+                    // The Gateway tells the waiting agent at once. One without the method
+                    // refuses it, and its request expires as before.
+                    match (&self.relay, &self.session) {
+                        (Some(relay), Some(session)) => {
+                            relay.send(session.id, Outbound::GrantDeny(answer.request_id));
+                        }
+                        _ => {
+                            if self.grant_denies.len() >= MAX_PENDING_CONSENTS {
+                                self.grant_denies.remove(0);
+                            }
+                            self.grant_denies.push(answer.request_id);
+                        }
+                    }
+                    Flow::Continue
+                }
                 Err(ConsentAnswerError::UnknownRequest) => {
                     self.error(ErrorCode::UnknownRequest, "no pending consent request")
                 }

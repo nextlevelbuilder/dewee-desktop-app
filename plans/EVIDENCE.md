@@ -113,3 +113,11 @@ Refs #12, #519. Container and CI evidence only (Linux x86_64, 2026-12-30): **no 
 - Covered by fakes: the `pause` line and who paused, `pins` on `connect` and on a change, and the certificate refusal in the bar and Settings. The host and the broker were not run together.
 - Not covered: a real pinned server, a real takeover, and any macOS or Linux desktop.
 
+## Computer Use: workspace policy, refused consent and one prompt (CI/VM only)
+
+Refs #12, #547. 2026-12-30, Linux container: **no physical device**, and no gate or slice status above changes.
+
+- Rust: `cargo test --no-fail-fast --all-features` for the protocol, action-table, broker and host crates, `cargo clippy --all-targets --all-features -D warnings` for `crates/`, and in `apps/desktop/src-tauri` the `computer_use` library tests and Clippy. The Gateway in the relay tests is a fake.
+- End to end: [`tests/e2e/computer-use-gateway`](../tests/e2e/computer-use-gateway/README.md), 20 of 20 checks on Xvfb (X11) against a Gateway built from nextlevelbuilder/dewee#5481, including a denied capability refused and an `ask` action typed only after the device's approval; and 20 of 20 against the upstream `dev` Gateway without it, where the policy check reports that there is none.
+- Not covered: the native consent and approval dialogs (the harness answers over the broker's IPC), whether focus returns to the target window after a native approval, Wayland, macOS, Windows, and any real desktop.
+

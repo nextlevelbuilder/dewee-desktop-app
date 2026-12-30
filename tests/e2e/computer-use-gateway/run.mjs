@@ -101,6 +101,7 @@ try {
   const workspace = { source: "dewee-app", external_workspace_id: `ws_e2e_${run}` };
   let agentKey;
   let deviceId;
+  let tenantId;
   let publicKey;
   let sessionKey = "";
   let turns = 0;
@@ -185,6 +186,9 @@ try {
     return prompt;
   }
 
+  /** Whether the live grant covers `action`: a Gateway may ask for several in one prompt. */
+  const granted = (action) => broker.state.active_grant?.actions.includes(action) ?? false;
+
   /** A capture, then whatever `then` builds from it, in one turn. */
   function withCapture(then) {
     return [computer("screen.capture", { target: "screen" }), (seen) => then(toolAnswer(seen.last))];
@@ -225,6 +229,7 @@ try {
       owner_display_name: "Owner",
     });
     assert(created.status < 300, `workspace answered ${created.status}: ${created.text.slice(0, 300)}`);
+    tenantId = created.body.tenant_id ?? created.body.tenant?.id;
     const joined = await gateway.provision(
       "workspace-memberships",
       // A second owner reaches every agent of the workspace, but never another person's computer.
@@ -324,8 +329,10 @@ try {
       assert(!broker.state.active_grant, "a grant is live after deny");
       const turn = await chat([computer("screen.capture", { target: "screen" }), { text: "ok" }]);
       const reply = turn.answers.at(-1);
+      // A Gateway that takes the device's refusal tells the agent at once.
+      if (reply.body?.code === "policy_denied" && /declined/.test(reply.body.message)) return "the agent is told at once";
       assert(reply.body?.code === "approval_required", `after deny: ${describe(reply)}`);
-      // Nothing tells the Gateway about a refusal, so it still waits for the answer.
+      // An older Gateway is told nothing, so it still waits for the answer.
       if (/waiting for the person/.test(reply.body.message)) {
         gap(
           "a refused consent is not told to the agent",
@@ -343,8 +350,9 @@ try {
       sessionKey = "";
       const prompt = await ask(computer("screen.capture", { target: "screen" }));
       assert(prompt.resource === `desktop:${deviceId}`, `resource ${prompt.resource}`);
-      assert(prompt.mode.access === "observe", `access ${prompt.mode.access}`);
-      return `actions asked: ${prompt.actions.join(", ")}`;
+      // An older Gateway asks only to look; a newer one asks for input in the same prompt.
+      assert(["observe", "control"].includes(prompt.mode.access), `access ${prompt.mode.access}`);
+      return `${prompt.mode.access}; actions asked: ${prompt.actions.join(", ")}`;
     },
     { needs: [attached] },
   );
@@ -406,12 +414,14 @@ try {
     async () => {
       const at = await centre();
       const click = (seen) => computer("pointer.click", { capture_id: seen.body.output.capture_id, ...at, button: "left", count: 1 });
-      const from = broker.mark();
-      const turn = await chat([...withCapture(click), { text: "Please approve." }]);
-      assert(turn.answers.at(-1).body?.code === "approval_required", `first click: ${describe(turn.answers.at(-1))}`);
-      const prompt = await broker.next("a consent prompt", (m) => m.type === "consent_request", { from });
-      broker.send({ type: "consent", request_id: prompt.request_id, answer: "allow", lifetime_s: 900 });
-      await broker.next("the control grant", (m) => m.type === "state" && m.active_grant?.actions.includes("pointer.click"), { from });
+      if (!granted("pointer.click")) {
+        const from = broker.mark();
+        const turn = await chat([...withCapture(click), { text: "Please approve." }]);
+        assert(turn.answers.at(-1).body?.code === "approval_required", `first click: ${describe(turn.answers.at(-1))}`);
+        const prompt = await broker.next("a consent prompt", (m) => m.type === "consent_request", { from });
+        broker.send({ type: "consent", request_id: prompt.request_id, answer: "allow", lifetime_s: 900 });
+        await broker.next("the control grant", (m) => m.type === "state" && m.active_grant?.actions.includes("pointer.click"), { from });
+      }
       await desktop.blur();
       // The broker takes input only once the person has been quiet for a second.
       await sleep(1_500);
@@ -442,8 +452,11 @@ try {
     "type: the text arrives in the target window",
     async () => {
       const type = computer("keyboard.type", { text: `${line}\n` });
-      await ask(type);
-      await sleep(1_500);
+      // A newer Gateway's first grant already covers typing; an older one asks for it here.
+      if (!granted("keyboard.type")) {
+        await ask(type);
+        await sleep(1_500);
+      }
       const turn = await chat([type, { text: "Typed." }]);
       const reply = turn.answers.at(-1);
       assert(reply.body?.status === "succeeded", `type: ${describe(reply)}`);
@@ -582,6 +595,66 @@ try {
       assert(reply.body?.code === "approval_required", `the old grant survived the switch: ${describe(reply)}`);
     },
     { needs: ["server switch off detaches the device and hides the tool"] },
+  );
+
+  await check(
+    "the workspace policy is checked again on the device",
+    async () => {
+      // An older Gateway has no such command; its CLI prints the help of `computer` instead.
+      const shown = (await gateway.cli(["--tenant", tenantId, "computer", "policy", "show"])).stdout;
+      if (!/^Preset: /m.test(shown)) {
+        gap("workspace computer-use policy", "this Gateway has none, so only the person's consent narrows what runs");
+        return "not offered by this Gateway";
+      }
+      // The switch check left its consent prompt open, and input waits while one is.
+      const open = broker.messages.findLast((m) => m.type === "consent_request");
+      broker.send({ type: "consent", request_id: open.request_id, answer: "deny" });
+      // Only a person may change the policy, so it is changed as the owner signed in to the
+      // control plane does it, with their session.
+      const minted = await gateway.provision("workspace-session-token", {
+        ...workspace,
+        actor_user_id: owner,
+        scopes: ["customer.workspace_settings.manage"],
+      });
+      assert(minted.status < 300 && minted.body?.token, `the owner's session answered ${minted.status}`);
+      secrets.push(minted.body.token);
+      const set = async (change) => {
+        const response = await fetch(`${gateway.url}/v1/computer/policy`, {
+          method: "PUT",
+          headers: { authorization: `Bearer ${minted.body.token}`, "content-type": "application/json" },
+          body: JSON.stringify(change),
+          signal: AbortSignal.timeout(30_000),
+        });
+        const text = await response.text();
+        assert(response.status === 200, `policy write answered ${response.status}: ${text.slice(0, 300)}`);
+      };
+      await set({ capabilities: { input: "ask", clipboard_write: "deny" } });
+      sessionKey = "";
+      const denied = await chat([computer("clipboard.write", { text: "no" }), { text: "ok" }]);
+      assert(denied.answers.at(-1).body?.code === "policy_denied", `a denied capability: ${describe(denied.answers.at(-1))}`);
+
+      const text = "sau khi duoc duyet";
+      const type = computer("keyboard.type", { text: `${text}\n` });
+      const consent = await ask(type);
+      assert(!consent.actions.includes("clipboard.write"), `asked for a denied action: ${consent.actions.join(", ")}`);
+      await sleep(1_500);
+      const before = desktop.typed();
+      const from = broker.mark();
+      // The typing cut off above left the outcome unknown, so the agent looks before it acts.
+      const asked = await chat([computer("screen.capture", { target: "screen" }), type, { text: "Please approve." }]);
+      assert(asked.answers.at(-1).body?.code === "approval_required", `typing that asks: ${describe(asked.answers.at(-1))}`);
+      const prompt = await broker.next("an approval prompt", (m) => m.type === "approval_request", { from });
+      assert(prompt.action === "keyboard.type" && prompt.preview?.text_head === `${text}\n`, `prompt ${JSON.stringify(prompt)}`);
+      assert(desktop.typed() === before, "text reached the window before the approval");
+      broker.send({ type: "approval", approval_id: prompt.approval_id, answer: "allow" });
+      await sleep(1_500);
+      const typedNow = await chat([type, { text: "Typed." }]);
+      assert(typedNow.answers.at(-1).body?.status === "succeeded", `approved typing: ${describe(typedNow.answers.at(-1))}`);
+      await waitFor("the approved line", () => desktop.typed().includes(`${text}\n`), { timeoutMs: 10_000 });
+      await set({ capabilities: { input: "default", clipboard_write: "default" } });
+      return "denied refused, asked typed only after the device's approval";
+    },
+    { needs: ["server switch on again: the device returns and needs a new consent"] },
   );
 
   await check(

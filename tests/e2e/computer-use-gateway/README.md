@@ -3,7 +3,9 @@
 A real Dewee Gateway, the Device Broker from this repository on an Xvfb X11 session with a real
 secret service, and a scripted model. The harness enrols the device, attaches it, grants and
 refuses consent, takes a screenshot, clicks, types, stops (from the app and with the global
-hotkey), turns the server switch off and on, signs out and removes the device.
+hotkey), turns the server switch off and on, checks the workspace policy on the device (where
+the Gateway has one), signs out and removes the device. It runs against Gateways with and
+without the policy.
 
 Three parts are stood in for: the control plane (the harness signs the Gateway's provisioning
 calls), the desktop host (the harness speaks the broker's stdin and stdout, consent and Stop

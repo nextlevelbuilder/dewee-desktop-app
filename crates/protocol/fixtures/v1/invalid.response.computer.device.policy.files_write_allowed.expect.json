@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.response.computer.device.policy.files_write_allowed.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

@@ -729,8 +729,8 @@ fn an_approval_prompt_names_the_folder_and_shows_what_is_written() {
     assert_eq!(prompt.folder_label.as_deref(), Some("Meeting notes"));
     let preview = prompt.preview.clone().unwrap();
     assert_eq!(
-        (preview.path.as_str(), preview.bytes, preview.truncated),
-        ("draft.md", 12, false)
+        (preview.path.as_deref(), preview.bytes, preview.truncated),
+        (Some("draft.md"), Some(12), Some(false))
     );
     assert_eq!(preview.content_head.as_deref(), Some("meeting text"));
     let line = BrokerMessage::ApprovalRequest(prompt).to_line();
@@ -741,7 +741,7 @@ fn an_approval_prompt_names_the_folder_and_shows_what_is_written() {
         panic!("no prompt");
     };
     let preview = prompt.preview.unwrap();
-    assert!(preview.binary && preview.content_head.is_none() && preview.truncated);
+    assert!(preview.binary && preview.content_head.is_none() && preview.truncated == Some(true));
     // The same approval sent again, as after a re-attach, is the prompt already open.
     assert_eq!(
         env.broker.approval_request(&request),
