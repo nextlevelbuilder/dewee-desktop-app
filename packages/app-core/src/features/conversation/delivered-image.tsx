@@ -18,6 +18,31 @@ const FAILURE_COPY: Partial<Record<ImageFailure, "imageDenied" | "imageGone" | "
   "rate-limited": "imageRateLimited",
 };
 
+/** What a thumbnail's caller may add: its own lightbox, and the file's download. */
+interface Actions {
+  onOpen?: () => void;
+  download?: () => void;
+}
+
+/**
+ * Reads delivered images for a lightbox, which may show one whose thumbnail was never mounted:
+ * from those kept, or through the same bounded line as the thumbnails.
+ */
+export function useDeliveredRead(scope: AgentFileScope | null): (path: string) => (signal: AbortSignal) => Promise<Blob | string> {
+  const owner = useVerifiedKey(PREVIEW_PART);
+  const { transport } = useRuntime();
+  const t = useT(markdownMessages);
+  return (path) => async (signal) => {
+    if (!scope) return t("imageNoPreview");
+    let state = keptImage(owner, scope, path);
+    if (!state || !isSettled(state)) {
+      state = await readDeliveredImage(transport, scope, path, signal);
+      keepImage(owner, scope, path, state);
+    }
+    return "blob" in state ? state.blob : t(FAILURE_COPY[state.failure] ?? "imageNoPreview");
+  };
+}
+
 /**
  * An image an agent delivered, as a thumbnail that opens a larger preview. It is read only once
  * its place comes near the view (`chat.file.image`, bounded and checked by the host), and the
@@ -27,13 +52,20 @@ const FAILURE_COPY: Partial<Record<ImageFailure, "imageDenied" | "imageGone" | "
  * it waits, shows the image or says there is none, so nothing under it moves; the file's own link
  * is the caller's and stays usable throughout.
  */
-export function DeliveredImage({ scope, path, name }: { scope: AgentFileScope; path: string; name: string }) {
+export function DeliveredImage({ scope, path, name, ...actions }: { scope: AgentFileScope; path: string; name: string } & Actions) {
   const owner = useVerifiedKey(PREVIEW_PART);
   // Another reader, conversation or file starts afresh.
-  return <Thumbnail key={JSON.stringify([owner, scope, path])} owner={owner} scope={scope} path={path} name={name} />;
+  return <Thumbnail key={JSON.stringify([owner, scope, path])} owner={owner} scope={scope} path={path} name={name} {...actions} />;
 }
 
-function Thumbnail({ owner, scope, path, name }: { owner: string | null; scope: AgentFileScope; path: string; name: string }) {
+function Thumbnail({
+  owner,
+  scope,
+  path,
+  name,
+  onOpen,
+  download,
+}: { owner: string | null; scope: AgentFileScope; path: string; name: string } & Actions) {
   const t = useT(markdownMessages);
   const { transport } = useRuntime();
   const box = useRef<HTMLDivElement>(null);
@@ -94,7 +126,7 @@ function Thumbnail({ owner, scope, path, name }: { owner: string | null; scope: 
   return (
     <div className="md-image" ref={box} data-find="off">
       {state && "blob" in state ? (
-        <SentImagePreview blob={state.blob} name={name} details="" still onError={broken} />
+        <SentImagePreview blob={state.blob} name={name} details="" still onError={broken} onOpen={onOpen} download={download} />
       ) : (
         <div className="md-image-box small muted" aria-busy={!state}>
           {state ? t(FAILURE_COPY[state.failure] ?? "imageNoPreview") : <span className="sr">{t("imageLoading")}</span>}
