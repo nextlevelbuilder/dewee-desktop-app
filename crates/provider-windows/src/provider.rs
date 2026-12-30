@@ -31,7 +31,7 @@ const PIECE_PAUSE_MS: u64 = 5;
 /// Pause after Tab or Enter, which move the focus: the next check must see where it went,
 /// or the text after a user name could be typed into the password field that follows.
 const FOCUS_SETTLE_MS: u64 = 100;
-/// The longest a Tab or Enter within a typed text is given to move the keyboard focus.
+/// The longest a Tab or Enter is given to move the keyboard focus.
 /// Some programs, browsers among them, report the new field late, and until then the field
 /// left behind would be the one checked.
 const FOCUS_MOVE_LIMIT_MS: u64 = 1_000;
@@ -308,12 +308,16 @@ impl<B: Backend> WinProvider<B> {
 
     fn type_text(&mut self, text: &str, focus: &FocusConstraint) -> Result<(), ProviderError> {
         let mut progress = self.start(focus)?;
-        // The Tab or Enter just sent, and the element it was sent to.
+        // The Tab or Enter just sent, the element it was sent to, and whether text came
+        // before it.
         let mut moving = None;
         let mut stayed = Vec::new();
+        let mut after_text = false;
         for piece in typing_pieces(text) {
             match moving.take() {
-                Some((vk, from)) => self.settle_focus(vk, from, &mut stayed),
+                Some((vk, from, after_text)) => {
+                    self.settle_focus(vk, from, after_text, &mut stayed);
+                }
                 None if progress.started => self.backend.sleep_ms(PIECE_PAUSE_MS),
                 None => {}
             }
@@ -322,35 +326,54 @@ impl<B: Backend> WinProvider<B> {
                 Piece::Key(vk) => {
                     let from = self.backend.focused_element();
                     self.tap(vk, false, &mut progress)?;
-                    moving = Some((vk, from));
+                    moving = Some((vk, from, after_text));
+                    after_text = false;
                 }
                 Piece::Text(text) => {
                     self.post(InputEvent::Unicode { text }, &mut progress)?;
+                    after_text = true;
                 }
             }
         }
         // The next command's checks must see where a last Tab or Enter went.
-        if moving.is_some() {
-            self.backend.sleep_ms(FOCUS_SETTLE_MS);
+        if let Some((vk, from, after_text)) = moving {
+            self.settle_focus(vk, from, after_text, &mut stayed);
         }
         Ok(())
     }
 
-    /// After the key `vk` was sent to the element `from`: waits until the focus is seen to
-    /// leave it, so that the next check is of where it went. Where it stays, as in an
-    /// editor, the wait runs out once and `stayed` spares it for the rest of the action.
-    fn settle_focus(&mut self, vk: u16, from: Option<u64>, stayed: &mut Vec<(u16, u64)>) {
+    /// After the key `vk` was sent to the element `from`: waits until the focus is seen on
+    /// another element, so that the next check is of where it went. Focus that cannot be
+    /// told has not been seen to move. Where it stays, as in an editor, the wait runs out
+    /// and `stayed` counts it: the same key to the same element is spared the wait once
+    /// that happened and text came in between (`after_text`), or once it happened twice.
+    /// Two such keys in a row are not spared after one, as the first may only have taken a
+    /// suggestion and the second move on.
+    fn settle_focus(
+        &mut self,
+        vk: u16,
+        from: Option<u64>,
+        after_text: bool,
+        stayed: &mut Vec<(u16, u64)>,
+    ) {
         self.backend.sleep_ms(FOCUS_SETTLE_MS);
         let Some(from) = from else {
             return;
         };
-        if stayed.contains(&(vk, from)) {
+        let times = stayed.iter().filter(|s| **s == (vk, from)).count();
+        if times >= 2 || (times == 1 && after_text) {
             return;
         }
         let mut waited = FOCUS_SETTLE_MS;
-        while self.backend.focused_element() == Some(from) && !self.interrupted() {
+        loop {
+            let now = self.backend.focused_element();
+            if now.is_some_and(|now| now != from) || self.interrupted() {
+                return;
+            }
             if waited >= FOCUS_MOVE_LIMIT_MS {
-                stayed.push((vk, from));
+                if now == Some(from) {
+                    stayed.push((vk, from));
+                }
                 return;
             }
             self.backend.sleep_ms(FOCUS_POLL_MS);
@@ -372,13 +395,19 @@ impl<B: Backend> WinProvider<B> {
         let pressed = self.press_modifiers(modifiers, &mut progress, &mut |p, pr| {
             p.guard_text(focus, pr)
         })?;
+        // The Tab or Enter sent, and the element it was sent to.
+        let mut moving = None;
         if let Some((vk, extended)) = code {
             self.guard_text(focus, &progress)?;
+            if vk == keys::TAB || vk == keys::RETURN {
+                moving = Some((vk, self.backend.focused_element()));
+            }
             self.tap(vk, extended, &mut progress)?;
         }
         self.release_modifiers(&pressed, &mut progress)?;
-        if code.is_some_and(|(vk, _)| vk == keys::TAB || vk == keys::RETURN) {
-            self.backend.sleep_ms(FOCUS_SETTLE_MS);
+        // Waited out as within a typed text: the next command may type where it went.
+        if let Some((vk, from)) = moving {
+            self.settle_focus(vk, from, false, &mut Vec::new());
         }
         Ok(())
     }
