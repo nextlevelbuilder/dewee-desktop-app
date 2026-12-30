@@ -255,10 +255,11 @@ pub fn run() {
             updater::check_after_launch(app.handle());
             app.manage(Started(refused.is_none()));
             app.manage(session);
-            follow_links(app.handle());
             if let Some(error) = refused {
                 refuse_to_start(app.handle(), &error);
             }
+            // After `Started`, which says whether a link may bring the window forward.
+            follow_links(app.handle());
             // Ask before the OS ends the app (the macOS Dock's Quit, logging out, shutting
             // down) while unsent work would be lost.
             end_session::guard(app.handle());
