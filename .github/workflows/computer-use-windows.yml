@@ -71,12 +71,6 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/dev' }}
       - name: Build the self-test
         run: cargo build --locked -p dewee-provider-windows --features selftest --example selftest-windows
-      - name: Probe UI Automation (temporary)
-        timeout-minutes: 15
-        env:
-          DEWEE_SELFTEST: "1"
-          DEWEE_UIA_PROBE: "1"
-        run: cargo run --locked -p dewee-provider-windows --features selftest --example selftest-windows
       - name: Run the self-test
         timeout-minutes: 5
         env:

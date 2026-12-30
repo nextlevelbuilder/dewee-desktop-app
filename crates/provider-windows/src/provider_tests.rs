@@ -51,6 +51,8 @@ struct TestBackend {
     /// The process of the window that owns each listed window, by pid of the window.
     owned_by: Option<i32>,
     password: Option<bool>,
+    /// This many asks about a password field get no answer before `password` is given.
+    password_unanswered: Cell<u32>,
     /// A Tab moves the focus into a password field, reported only this much waiting later.
     tab_reported_after_ms: Option<u64>,
     /// Which release of which key makes that move: the key, and how many releases of it
@@ -124,6 +126,7 @@ impl TestBackend {
             elevated: Vec::new(),
             owned_by: None,
             password: Some(false),
+            password_unanswered: Cell::new(0),
             tab_reported_after_ms: None,
             moving_key: (keys::TAB, 0),
             unreadable_while_moving: false,
@@ -213,6 +216,10 @@ impl Backend for TestBackend {
     fn password_focused(&self) -> Option<bool> {
         if self.tab_reported() {
             return Some(true);
+        }
+        if let Some(left) = self.password_unanswered.get().checked_sub(1) {
+            self.password_unanswered.set(left);
+            return None;
         }
         self.password
     }
@@ -552,6 +559,49 @@ fn input_is_refused_before_anything_is_sent() {
             assert_eq!(got, Err(want.clone()), "{action:?}");
             assert!(p.backend.sent.is_empty());
         }
+    }
+}
+
+#[test]
+fn typing_waits_for_a_program_to_say_what_its_field_is() {
+    for action in [type_text("hello"), key(&["enter"])] {
+        // A browser just opened answers a few asks late: typed once it has.
+        let mut p = provider_with(|b| b.password_unanswered = Cell::new(10));
+        p.preflight(&action).unwrap();
+        p.perform(&action, &[], &FocusConstraint::Device).unwrap();
+        assert!(!p.backend.sent.is_empty(), "{action:?}");
+
+        // What it then says is what counts.
+        let mut p = provider_with(|b| {
+            b.password_unanswered = Cell::new(10);
+            b.password = Some(true);
+        });
+        assert_eq!(p.preflight(&action), Err(ProviderError::SecureInput));
+        assert_eq!(
+            p.perform(&action, &[], &FocusConstraint::Device)
+                .map(|_| ()),
+            Err(ProviderError::SecureInput)
+        );
+        assert!(p.backend.sent.is_empty());
+
+        // One that never answers is given up on, not waited for without end.
+        let mut p = provider_with(|b| b.password = None);
+        assert_eq!(p.preflight(&action), Err(ProviderError::SecureInput));
+        assert!(p.backend.sent.is_empty());
+        assert!(p.backend.slept.get() <= 2_000, "{}", p.backend.slept.get());
+    }
+}
+
+#[test]
+fn only_a_focused_element_can_say_a_field_takes_no_password() {
+    use crate::backend::password_verdict as verdict;
+    // A browser's pane, answered before the page is described.
+    assert_eq!(verdict(Some(false), Some(false)), None);
+    assert_eq!(verdict(Some(false), None), None);
+    assert_eq!(verdict(None, Some(true)), None);
+    assert_eq!(verdict(Some(false), Some(true)), Some(false));
+    for focus in [Some(true), Some(false), None] {
+        assert_eq!(verdict(Some(true), focus), Some(true));
     }
 }
 

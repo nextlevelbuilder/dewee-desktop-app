@@ -1,6 +1,7 @@
 //! Whether keyboard input would reach a password field: UI Automation's focused element, and
 //! the Win32 edit control's password style for programs UI Automation misreads.
 
+use crate::backend::password_verdict;
 use std::cell::OnceCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use windows::Win32::System::Com::{
@@ -59,7 +60,7 @@ fn edit_hides_text() -> bool {
 }
 
 /// Whether the focused element takes a password; `None` when UI Automation cannot say,
-/// which refuses typing.
+/// which refuses typing. See [`password_verdict`].
 pub(super) fn focused() -> Option<bool> {
     if edit_hides_text() {
         return Some(true);
@@ -67,20 +68,32 @@ pub(super) fn focused() -> Option<bool> {
     AUTOMATION.with(|cell| {
         let automation = cell.get_or_init(automation).as_ref()?;
         // SAFETY: calls on a live COM object of this thread; each returns an error instead
-        // of an element it cannot give.
-        let password = unsafe { automation.GetFocusedElement().ok()?.CurrentIsPassword() };
-        password.ok().map(|p| p.as_bool())
+        // of an element or property it cannot give.
+        unsafe {
+            let element = automation.GetFocusedElement().ok()?;
+            password_verdict(
+                element.CurrentIsPassword().ok().map(|p| p.as_bool()),
+                element.CurrentHasKeyboardFocus().ok().map(|f| f.as_bool()),
+            )
+        }
     })
 }
 
 /// The UI Automation runtime id of the focused element, hashed; `None` when UI Automation
-/// cannot say.
+/// cannot say, or answers with an element that does not have the keyboard focus yet: that
+/// is not an element the focus moved to.
 pub(super) fn focused_element() -> Option<u64> {
     AUTOMATION.with(|cell| {
         let automation = cell.get_or_init(automation).as_ref()?;
         // SAFETY: calls on a live COM object of this thread; each returns an error instead
-        // of an element or id it cannot give.
-        let array = unsafe { automation.GetFocusedElement().ok()?.GetRuntimeId() }.ok()?;
+        // of an element it cannot give.
+        let element = unsafe { automation.GetFocusedElement() }.ok()?;
+        // SAFETY: as above.
+        if !unsafe { element.CurrentHasKeyboardFocus() }.ok()?.as_bool() {
+            return None;
+        }
+        // SAFETY: as above.
+        let array = unsafe { element.GetRuntimeId() }.ok()?;
         if array.is_null() {
             return None;
         }
