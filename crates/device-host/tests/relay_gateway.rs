@@ -236,7 +236,11 @@ impl Broker {
     }
 
     /// Like [`Broker::expect`], running `pump` while nothing matches.
-    fn expect_pumping(&mut self, mut pump: impl FnMut(), matches: impl Fn(&Value) -> bool) -> Value {
+    fn expect_pumping(
+        &mut self,
+        mut pump: impl FnMut(),
+        matches: impl Fn(&Value) -> bool,
+    ) -> Value {
         let until = Instant::now() + WAIT;
         loop {
             let lines = self.out.lines();

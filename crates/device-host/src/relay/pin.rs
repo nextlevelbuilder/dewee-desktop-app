@@ -88,11 +88,7 @@ impl std::error::Error for PinRefusal {}
 /// The pin of a certificate, or `None` for bytes that are not one.
 pub fn pin_of(cert: &[u8]) -> Option<CertificatePin> {
     let cert = Certificate::from_der(cert).ok()?;
-    let spki = cert
-        .tbs_certificate()
-        .subject_public_key_info()
-        .to_der()
-        .ok()?;
+    let spki = cert.tbs_certificate.subject_public_key_info.to_der().ok()?;
     Some(CertificatePin(Sha256::digest(&spki).into()))
 }
 
@@ -101,7 +97,7 @@ fn valid_at(cert: &[u8], now: UnixTime) -> bool {
     let Ok(cert) = Certificate::from_der(cert) else {
         return false;
     };
-    let validity = cert.tbs_certificate().validity();
+    let validity = cert.tbs_certificate.validity;
     let now = now.as_secs();
     let not_before = validity.not_before.to_unix_duration().as_secs();
     let not_after = validity.not_after.to_unix_duration().as_secs();

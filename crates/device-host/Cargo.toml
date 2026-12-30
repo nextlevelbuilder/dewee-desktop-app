@@ -50,9 +50,10 @@ rustls = { version = "0.23", default-features = false, features = ["std", "tls12
 rustls-platform-verifier = "0.6"
 # The server certificate pin on the relay socket, as the desktop app checks it: webpki
 # builds the path through the pinned CA, x509-cert reads its validity and key, sha2 hashes
-# the key. The platform verifier stays the base check.
+# the key. The platform verifier stays the base check. x509-cert 0.2, unlike the desktop
+# app's 0.3, builds with this workspace's minimum Rust version.
 rustls-webpki = { version = "0.103", default-features = false, features = ["std"] }
-x509-cert = { version = "0.3", default-features = false, features = ["std"] }
+x509-cert = { version = "0.2", default-features = false, features = ["std"] }
 sha2 = "0.10"
 
 [target.'cfg(target_os = "macos")'.dependencies]

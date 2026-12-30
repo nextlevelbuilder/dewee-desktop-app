@@ -84,8 +84,8 @@ fn a_pin_is_written_sha256_and_the_base64_of_the_spki_hash() {
     let pin = pin_of(&p.ca.cert).unwrap();
     let spki = Certificate::from_der(&p.ca.cert)
         .unwrap()
-        .tbs_certificate()
-        .subject_public_key_info()
+        .tbs_certificate
+        .subject_public_key_info
         .to_der()
         .unwrap();
     // A SEQUENCE: the whole `SubjectPublicKeyInfo`, as the openssl recipe hashes it.

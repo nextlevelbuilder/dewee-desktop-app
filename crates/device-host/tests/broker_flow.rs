@@ -1355,13 +1355,20 @@ fn stopping_one_grant_leaves_the_others_working() {
         .iter()
         .map(|g| g.grant_id.as_str().to_owned())
         .collect();
-    assert_eq!(listed, [control.clone(), observe.clone()], "strongest first");
+    assert_eq!(
+        listed,
+        [control.clone(), observe.clone()],
+        "strongest first"
+    );
 
     let id = GrantId::new(control.as_str()).unwrap();
     assert!(env.broker.stop_grant(&id).is_empty());
     assert_eq!(env.broker.live_grant_list().len(), 1);
     assert!(!env.broker.is_paused() && !env.broker.is_stopped());
-    assert_eq!(type_hi(&mut env, &control).as_deref(), Some("grant_revoked"));
+    assert_eq!(
+        type_hi(&mut env, &control).as_deref(),
+        Some("grant_revoked")
+    );
     let mut command: Value =
         serde_json::from_slice(&env.command_bytes(&observe, "displays.list", json!({}))).unwrap();
     command["agent_id"] = json!(NOTES.0);
