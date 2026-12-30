@@ -58,6 +58,8 @@ struct TestBackend {
     moving_key: (u16, usize),
     /// While that move is not reported yet, which element has focus cannot be told.
     unreadable_while_moving: bool,
+    /// No element can be told from another, before the move or during it.
+    no_element_ids: bool,
     focus_unreadable: bool,
     wheel_to_focus: bool,
     mark: Option<u64>,
@@ -125,6 +127,7 @@ impl TestBackend {
             tab_reported_after_ms: None,
             moving_key: (keys::TAB, 0),
             unreadable_while_moving: false,
+            no_element_ids: false,
             focus_unreadable: false,
             wheel_to_focus: false,
             mark: Some(0),
@@ -211,6 +214,9 @@ impl Backend for TestBackend {
         self.password
     }
     fn focused_element(&self) -> Option<u64> {
+        if self.no_element_ids && !self.tab_reported() {
+            return None;
+        }
         match (self.tab_reported(), self.waited_since_move()) {
             (true, _) => Some(2),
             (false, Some(_)) if self.unreadable_while_moving => None,
@@ -463,6 +469,19 @@ fn focus_that_cannot_be_told_is_not_taken_as_moved() {
     let mut p = provider_with(|b| {
         b.tab_reported_after_ms = Some(600);
         b.unreadable_while_moving = true;
+    });
+    assert_eq!(
+        p.perform(&type_text("user\tsecret"), &[], &FocusConstraint::Device),
+        Err(ProviderError::FailedAfterStart)
+    );
+    assert_eq!(typed(&p), "user\t");
+}
+
+#[test]
+fn focus_that_cannot_be_told_before_the_key_is_waited_out_too() {
+    let mut p = provider_with(|b| {
+        b.tab_reported_after_ms = Some(600);
+        b.no_element_ids = true;
     });
     assert_eq!(
         p.perform(&type_text("user\tsecret"), &[], &FocusConstraint::Device),

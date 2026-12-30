@@ -344,7 +344,7 @@ impl<B: Backend> WinProvider<B> {
 
     /// After the key `vk` was sent to the element `from`: waits until the focus is seen on
     /// another element, so that the next check is of where it went. Focus that cannot be
-    /// told has not been seen to move. Where it stays, as in an editor, the wait runs out
+    /// told, before the key or after it, has not been seen to move. Where it stays, as in an editor, the wait runs out
     /// and `stayed` counts it: the same key to the same element is spared the wait once
     /// that happened and text came in between (`after_text`), or once it happened twice.
     /// Two such keys in a row are not spared after one, as the first may only have taken a
@@ -357,21 +357,22 @@ impl<B: Backend> WinProvider<B> {
         stayed: &mut Vec<(u16, u64)>,
     ) {
         self.backend.sleep_ms(FOCUS_SETTLE_MS);
-        let Some(from) = from else {
-            return;
-        };
-        let times = stayed.iter().filter(|s| **s == (vk, from)).count();
+        let times = from.map_or(0, |from| {
+            stayed.iter().filter(|s| **s == (vk, from)).count()
+        });
         if times >= 2 || (times == 1 && after_text) {
             return;
         }
         let mut waited = FOCUS_SETTLE_MS;
         loop {
+            // With either element unknown, no move has been seen.
             let now = self.backend.focused_element();
-            if now.is_some_and(|now| now != from) || self.interrupted() {
+            let moved = matches!((from, now), (Some(from), Some(now)) if now != from);
+            if moved || self.interrupted() {
                 return;
             }
             if waited >= FOCUS_MOVE_LIMIT_MS {
-                if now == Some(from) {
+                if let (Some(from), Some(_)) = (from, now) {
                     stayed.push((vk, from));
                 }
                 return;
