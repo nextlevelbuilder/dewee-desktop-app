@@ -109,6 +109,8 @@ The broker now writes `state` whenever `stopped`, `paused`, `paused_by`, the gra
 
 A pause the person asked for is reported to the Gateway as `paused` without a reason, which does not fence the lease; a takeover is reported with `taken_over`, which does.
 
+In the desktop app the stop bar has **Pause** beside Stop, which becomes **Resume** while paused or stopped, and the bar says who paused when the broker knows. The host passes `pins` for the origin of `ws_url` as this app pins it (so only in a build that [applies pins](DESKTOP-SIGN-IN.md#certificate-pins)), and a `certificate_pin` refusal is said in the bar and in Settings. The app does not stop one grant yet.
+
 ## Adaptive concurrency
 
 Start serialized; enable parallel control only after proof of provider/resource isolation. Gateway admission/quota, broker final local arbiter. Bounded device/session admission; app lock where shared state; independent windows/tabs only if verified; document/file shared reads/exclusive writes; clipboard/global foreground mouse/keyboard exclusive; scoped concurrent observation; verify modal parent ancestry. Different windows need not isolate app state. Deterministic lock order/atomic acquisition, bounded fair conflict queues, deadlines, cancellation, generation fencing, human priority. Avoid holding locks during model wait; re-observe/recheck before effect, release after cleanup/held input release. Unknown isolation -> serialize or deny. Per-agent/session/resource and independent device-wide stop.

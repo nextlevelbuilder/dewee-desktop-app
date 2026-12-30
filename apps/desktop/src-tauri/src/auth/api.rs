@@ -179,6 +179,10 @@ pub struct Api {
     tls: Tls,
     /// Clients of each pinned origin, by origin as `Issuer::as_str` writes it.
     pinned: Arc<RwLock<HashMap<String, PinnedClients>>>,
+    /// The pins of each pinned origin, for the connection this process does not make itself.
+    pin_sets: Arc<RwLock<HashMap<String, Vec<CertificatePin>>>>,
+    /// Told when any origin is pinned or unpinned.
+    pins_changed: Arc<watch::Sender<()>>,
     /// Told when an origin is pinned, so that its long transfers on the clients it had
     /// before stop. Locked only while `pinned` is.
     repinned: Arc<Mutex<HashMap<String, watch::Sender<()>>>>,
@@ -325,6 +329,8 @@ impl Api {
             default: tls.default_clients()?,
             tls,
             pinned: Arc::new(RwLock::new(HashMap::new())),
+            pin_sets: Arc::default(),
+            pins_changed: Arc::new(watch::channel(()).0),
             repinned: Arc::default(),
         })
     }
@@ -336,6 +342,33 @@ impl Api {
     pub fn set_pins(&self, origin: &Issuer, pins: &[CertificatePin]) {
         let clients = (!pins.is_empty()).then(|| self.tls.pinned_clients(pins).ok());
         self.set_clients(origin, clients);
+        {
+            let mut sets = self
+                .pin_sets
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            if pins.is_empty() {
+                sets.remove(origin.as_str());
+            } else {
+                sets.insert(origin.as_str().to_string(), pins.to_vec());
+            }
+        }
+        self.pins_changed.send_replace(());
+    }
+
+    /// The pins `origin` is held to; empty when it has none.
+    pub fn pins_of(&self, origin: &Issuer) -> Vec<CertificatePin> {
+        self.pin_sets
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(origin.as_str())
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Changes whenever any origin is pinned or unpinned.
+    pub fn pin_changes(&self) -> watch::Receiver<()> {
+        self.pins_changed.subscribe()
     }
 
     /// `Some(None)` pins `origin` to clients that could not be built; `None` unpins it.

@@ -38,7 +38,7 @@ use super::process::{read_line, LaunchError, Launched, Launcher, Os, Process, Re
 use super::relay_url::{self, SocketRefused};
 use super::view::{
     ComputerUseView, GrantFailed, IndicatorNotice, KeepAwake, KeepAwakeEnded, LastActivity,
-    NotConnected, ServerSwitch, Status, Unavailable,
+    NotConnected, PausedBy, ServerSwitch, Status, Unavailable,
 };
 use super::wire::{
     self, Answer, ApprovalRequest, BrokerEvent, ConsentRequest, HostLine, ShownAccess,
@@ -194,6 +194,8 @@ pub enum Command {
     },
     SetOptIn(bool, oneshot::Sender<Result<(), String>>),
     Stop,
+    /// The person's pause: the running action ends and no other starts; grants stay.
+    Pause,
     Resume,
     /// Try again after Computer Use showed as unavailable.
     Retry,
@@ -234,6 +236,8 @@ impl Handle {
 
 enum Input {
     Command(Command),
+    /// Some server was pinned or unpinned.
+    PinsChanged,
     Line {
         run: u64,
         read: Read,
@@ -407,6 +411,8 @@ struct Broker {
     last_ticket: Option<Instant>,
     /// A `connect` was sent and the broker has not reported a state since.
     connect_pending: bool,
+    /// The socket of the last `connect`, and the certificate pins the broker holds it to.
+    socket: Option<(String, Vec<String>)>,
     /// The broker refused a line the host sent; it ends, and is not started again.
     refused_line: Option<Unavailable>,
     /// The request whose prompt is on screen; dropping its `Dismiss` closes the prompt.
@@ -526,6 +532,16 @@ pub fn start(cfg: Config, deps: Deps) -> Handle {
         actor.deps.enrolments.remove_all();
     }
     actor.publish();
+    if let Some(gateway) = actor.deps.gateway.as_ref() {
+        let (mut changes, tx) = (gateway.pin_changes(), tx.clone());
+        tokio::spawn(async move {
+            while changes.changed().await.is_ok() {
+                if tx.send(Input::PinsChanged).is_err() {
+                    return;
+                }
+            }
+        });
+    }
     every(&tx, actor.cfg.session_poll, || Input::Poll);
     every(&tx, actor.cfg.switch_poll, || Input::SwitchPoll);
     tokio::spawn(actor.run(rx));
@@ -597,6 +613,7 @@ impl Actor {
     fn handle(&mut self, input: Input) {
         match input {
             Input::Command(command) => self.command(command),
+            Input::PinsChanged => self.pins_changed(),
             Input::Line { run, read } => self.line(run, read),
             Input::ReadyTimeout { run } => {
                 if self.current(run).is_some_and(|b| b.ready_at.is_none()) {
@@ -801,6 +818,11 @@ impl Actor {
                     i.phase = Phase::Stopping(Instant::now());
                 }
             }
+            Command::Pause => {
+                if let Some(b) = self.broker.as_ref().filter(|b| b.ready_at.is_some()) {
+                    b.send(wire::pause());
+                }
+            }
             Command::Resume => {
                 if let Some(b) = self.broker.as_ref().filter(|b| b.ready_at.is_some()) {
                     b.send(wire::resume());
@@ -960,6 +982,7 @@ impl Actor {
             ticket_due: false,
             last_ticket: None,
             connect_pending: false,
+            socket: None,
             refused_line: None,
             shown_consent: None,
             queued_consents: VecDeque::new(),
@@ -1134,6 +1157,13 @@ impl Actor {
                 self.view.relay = Some(state.relay);
                 self.view.stopped = state.stopped;
                 self.view.paused = state.paused;
+                self.view.paused_by = match state.paused_by.as_deref() {
+                    Some("person") => Some(PausedBy::Person),
+                    Some("takeover") => Some(PausedBy::Takeover),
+                    _ => None,
+                };
+                self.view.certificate_refused =
+                    state.relay_refusal.as_deref() == Some("certificate_pin");
                 self.view.active_grant = state.active_grant.map(consent::shown_grant);
             }
             BrokerEvent::ConsentRequest(request) => self.ask(run, Ask::Consent(request)),
@@ -1370,8 +1400,16 @@ impl Actor {
         if !same_device {
             return;
         }
+        let mut socket = None;
         let line = match relay_url::check(ticket.ws_url.as_deref()) {
-            Ok(url) => wire::connect(&url, &ticket.relay_key, &ticket.device_id),
+            Ok(url) => {
+                // Read as the line is written; a later change sends `pins`.
+                let gateway = self.deps.gateway.as_ref();
+                let pins = gateway.map_or_else(Vec::new, |g| g.server_pins(&url));
+                let line = wire::connect(&url, &ticket.relay_key, &ticket.device_id, &pins);
+                socket = Some((url, pins));
+                line
+            }
             Err(SocketRefused::NotConfigured) => {
                 eprintln!("Computer Use: the Gateway has no public URL configured, so the device is not connected");
                 self.view.not_connected = Some(NotConnected::NoSocketConfigured);
@@ -1388,9 +1426,28 @@ impl Actor {
         };
         if let Some(b) = self.current_mut(run) {
             b.connect_pending = true;
+            b.socket = socket;
             b.send(line);
         }
         self.view.not_connected = None;
+    }
+
+    /// Tells the broker when the pins of its socket's server are no longer the ones it has.
+    fn pins_changed(&mut self) {
+        let Some(gateway) = self.deps.gateway.clone() else {
+            return;
+        };
+        let Some(b) = self.broker.as_mut() else {
+            return;
+        };
+        let Some((url, sent)) = b.socket.as_mut() else {
+            return;
+        };
+        let now = gateway.server_pins(url);
+        if *sent != now {
+            sent.clone_from(&now);
+            b.send(wire::pins(&now));
+        }
     }
 
     /// Unenrols what is marked for removal for the signed-in account, except where the

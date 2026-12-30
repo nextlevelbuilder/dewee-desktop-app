@@ -712,6 +712,21 @@ impl SessionManager {
         }
     }
 
+    /// The certificate pins of the server a relay socket `ws_url` names, as the device
+    /// broker takes them (`sha256/<base64>`): the ones this app holds that origin to
+    /// itself, and none for a server that is not pinned.
+    pub fn relay_pins(&self, ws_url: &str) -> Vec<String> {
+        https_origin(ws_url).map_or_else(Vec::new, |origin| {
+            let pins = self.host.api.pins_of(&origin);
+            pins.iter().map(ToString::to_string).collect()
+        })
+    }
+
+    /// Changes whenever any server is pinned or unpinned.
+    pub fn pin_changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.host.api.pin_changes()
+    }
+
     /// The server turned `tls_server_trust` off for `issuer`: the person's pins for it are
     /// removed, here and on disk, so its connections are checked by the operating system
     /// alone. An organization's pins stay until its policy changes.
@@ -4178,6 +4193,17 @@ pub trait ComputerInstallations: Send + Sync {
     fn removing(&self, device_id: &str);
     /// That request ended; `removed` when the server no longer has the device.
     fn removal_answered(&self, device_id: &str, removed: bool);
+}
+
+/// The https origin a `wss://` socket belongs to, which is what pins are held by.
+fn https_origin(ws_url: &str) -> Option<Issuer> {
+    let url = reqwest::Url::parse(ws_url).ok()?;
+    if url.scheme() != "wss" {
+        return None;
+    }
+    let host = url.host_str()?;
+    let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+    Issuer::parse(&format!("https://{host}{port}")).ok()
 }
 
 /// The path that unenrols `installation`, or none for ids the server never gives out.

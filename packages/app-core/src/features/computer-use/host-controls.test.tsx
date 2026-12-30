@@ -32,6 +32,7 @@ class TestHost implements ComputerUseHost {
   }
   setOptIn = vi.fn(async (on: boolean) => this.set({ optIn: on }));
   stop = vi.fn();
+  pause = vi.fn(() => this.set({ paused: true, pausedBy: "person" }));
   resume = vi.fn();
   retry = vi.fn();
   dismissGrantFailed = vi.fn(() => this.set({ grantFailed: undefined }));
@@ -239,6 +240,30 @@ describe("the stop bar", () => {
     expect(screen.queryByRole("button", { name: /Stop/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Resume" }));
     expect(host.resume).toHaveBeenCalledTimes(2);
+  });
+
+  it("pauses, says who paused, and keeps the button's focus", () => {
+    const host = new TestHost(RUNNING);
+    mount(<ComputerUseBar host={host} />, { host });
+    const button = screen.getByRole("button", { name: "Pause" });
+    button.focus();
+    fireEvent.click(button);
+    expect(host.pause).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("status").textContent).toContain("You paused it.");
+    expect(screen.getByRole("button", { name: "Resume" })).toBe(button);
+    expect(document.activeElement).toBe(button);
+    expect(screen.getByRole("button", { name: /^Stop/ })).toBeDefined();
+    act(() => host.set({ pausedBy: "takeover" }));
+    expect(screen.getByRole("status").textContent).toContain("Paused because you used the mouse or keyboard. Resume");
+  });
+
+  it("says in the bar and in Settings that the server's certificate did not match", () => {
+    const host = new TestHost({ ...RUNNING, relay: "offline", certificateRefused: true });
+    mount(<ComputerUseBar host={host} />, { host });
+    expect(screen.getByRole("status").textContent).toContain("certificate does not match");
+    cleanup();
+    mount(<ComputerUseSection />, { host });
+    expect(screen.getByRole("status").textContent).toContain("certificate does not match");
   });
 
   it("names the agent with the strongest access and what only that agent can do", () => {

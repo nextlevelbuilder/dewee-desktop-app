@@ -95,7 +95,12 @@ pub fn public_key() -> HostLine {
 
 /// `connect`, or none when a field is outside what the broker takes. `ws_url` has passed
 /// the host's own socket rule (`relay_url`) already.
-pub fn connect(ws_url: &str, relay_key: &Secret, device_id: &str) -> Option<HostLine> {
+pub fn connect(
+    ws_url: &str,
+    relay_key: &Secret,
+    device_id: &str,
+    pins: &[String],
+) -> Option<HostLine> {
     let key = relay_key.expose();
     let url_ok = ws_url.len() <= MAX_WS_URL_BYTES && ws_url.bytes().all(|b| b.is_ascii_graphic());
     let key_ok =
@@ -103,12 +108,27 @@ pub fn connect(ws_url: &str, relay_key: &Secret, device_id: &str) -> Option<Host
     if !url_ok || !key_ok || !valid_id(device_id) {
         return None;
     }
-    HostLine::new(json!({
+    let mut line = json!({
         "type": "connect",
         "ws_url": ws_url,
         "relay_key": key,
         "device_id": device_id,
-    }))
+    });
+    // Left out for a server that is not pinned.
+    if !pins.is_empty() {
+        line["pins"] = json!(pins);
+    }
+    HostLine::new(line)
+}
+
+/// `pins`: the pins of the server the last `connect` named changed; none removes them.
+pub fn pins(pins: &[String]) -> HostLine {
+    HostLine(format!("{}\n", json!({ "type": "pins", "pins": pins })))
+}
+
+/// The person's pause: a running action ends between two input events, and grants stay.
+pub fn pause() -> HostLine {
+    HostLine(String::from("{\"type\":\"pause\"}\n"))
 }
 
 /// The person's answer to a consent request.
@@ -252,6 +272,13 @@ pub struct BrokerState {
     pub paused: bool,
     #[serde(default)]
     pub active_grant: Option<ActiveGrant>,
+    /// `person` or `takeover`; left out when the broker does not know.
+    #[serde(default)]
+    pub paused_by: Option<String>,
+    /// `certificate_pin` while the socket is down because the server's certificate did
+    /// not match its pins.
+    #[serde(default)]
+    pub relay_refusal: Option<String>,
 }
 
 /// Whether the broker's desktop provider notices the person using the mouse or keyboard,
@@ -469,7 +496,7 @@ mod tests {
         assert_eq!(text(Some(public_key())), json!({"type": "public_key"}));
         let key = Secret::new("rk_value".into());
         assert_eq!(
-            text(connect("wss://gw.example/ws", &key, "dev-1")),
+            text(connect("wss://gw.example/ws", &key, "dev-1", &[])),
             json!({"type": "connect", "ws_url": "wss://gw.example/ws", "relay_key": "rk_value", "device_id": "dev-1"})
         );
         assert_eq!(
@@ -488,6 +515,17 @@ mod tests {
         );
         assert_eq!(text(Some(stop())), json!({"type": "stop", "scope": "all"}));
         assert_eq!(text(Some(resume())), json!({"type": "resume"}));
+        assert_eq!(text(Some(pause())), json!({"type": "pause"}));
+        let pinned = [String::from("sha256/AAAA")];
+        assert_eq!(
+            text(connect("wss://gw.example/ws", &key, "dev-1", &pinned))["pins"],
+            json!(["sha256/AAAA"])
+        );
+        assert_eq!(
+            text(Some(pins(&pinned))),
+            json!({"type": "pins", "pins": ["sha256/AAAA"]})
+        );
+        assert_eq!(text(Some(pins(&[]))), json!({"type": "pins", "pins": []}));
         assert_eq!(text(Some(shutdown())), json!({"type": "shutdown"}));
     }
 
@@ -508,10 +546,16 @@ mod tests {
         assert!(base("x", "plan9", &dir).is_none());
         assert!(base("x", "linux", std::path::Path::new("relative")).is_none());
         let key = Secret::new("rk".into());
-        assert!(connect("wss://a b", &key, "dev-1").is_none());
-        assert!(connect("wss://gw/ws", &Secret::new("has space".into()), "dev-1").is_none());
-        assert!(connect("wss://gw/ws", &Secret::new(String::new()), "dev-1").is_none());
-        assert!(connect("wss://gw/ws", &key, "dev/1").is_none());
+        assert!(connect("wss://a b", &key, "dev-1", &[]).is_none());
+        assert!(connect(
+            "wss://gw/ws",
+            &Secret::new("has space".into()),
+            "dev-1",
+            &[]
+        )
+        .is_none());
+        assert!(connect("wss://gw/ws", &Secret::new(String::new()), "dev-1", &[]).is_none());
+        assert!(connect("wss://gw/ws", &key, "dev/1", &[]).is_none());
         assert!(consent("req 1", Answer::Allow, None).is_none());
         assert!(consent("req-1", Answer::Allow, Some("")).is_none());
         assert!(consent("req-1", Answer::Allow, Some("/a\nb")).is_none());
@@ -551,6 +595,7 @@ mod tests {
         };
         assert_eq!(state.relay, Relay::Attached);
         assert!(state.paused && !state.stopped);
+        assert_eq!((state.paused_by, state.relay_refusal), (None, None));
         // A line from before the name and the counts tells of this one grant only.
         let old = state.active_grant.unwrap();
         assert_eq!(old.agent_id, "a-1");

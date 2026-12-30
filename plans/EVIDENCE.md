@@ -55,3 +55,12 @@ Refs #12, #519. Container and CI evidence only (Linux x86_64, 2026-12-30): **no 
 ## Computer Use: keep awake and unenrolment (CI/VM only)
 
 2026-12-30, Linux container. Rust host tests with a fake broker, fake server and fake power controls; a stand-in D-Bus peer for the Linux inhibitor and lock reads; Vitest for the Settings and stop bar; `cargo clippy` for Linux, and for the macOS power module alone against `aarch64-apple-darwin`. **NOT TESTED** on a physical Mac or Linux desktop: whether the screen stays on and unlocked, whether a manual lock releases the hold, and unenrolment against staging. No gate status changes.
+
+## Computer Use: pause button and relay pins in the desktop app
+
+Refs #12, #519. Container and CI evidence only (Linux x86_64, 2026-12-30): **no physical device**, and no gate or slice status above changes.
+
+- Run: `cargo clippy --all-targets -- -D warnings`, `cargo test --lib -- computer_use auth::` (one test of the local-connection check fails in the container and touches no changed code), `pnpm typecheck`, Vitest for the Computer Use feature and the desktop app.
+- Covered by fakes: the `pause` line and who paused, `pins` on `connect` and on a change, and the certificate refusal in the bar and Settings. The host and the broker were not run together.
+- Not covered: a real pinned server, a real takeover, and any macOS or Linux desktop.
+
