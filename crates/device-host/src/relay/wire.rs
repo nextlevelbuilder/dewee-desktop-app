@@ -13,9 +13,10 @@
 //! the protocol's strict reader and refuses unknown members, as the Gateway does on its
 //! side.
 
-use dewee_desktop_control::DisplayInfo;
+use dewee_desktop_control::{Capability, DisplayInfo};
 use dewee_device_protocol::{
-    strict, ActionName, AgentId, CommandId, DeviceId, GrantId, Mode, ResourceRef, SessionId,
+    strict, ActionName, AgentId, CommandId, DeviceId, GrantId, Mode, RequestId, ResourceRef,
+    SessionId,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -36,6 +37,11 @@ pub mod names {
     pub const CONTROL_STATE: &str = "computer.control.state";
     /// A grant after native consent.
     pub const GRANT_CREATE: &str = "computer.grant.create";
+    /// The person declined a grant request in the consent prompt.
+    pub const GRANT_DENY: &str = "computer.grant.deny";
+    /// The workspace policy as it applies to this installation. Asking for it also tells
+    /// the Gateway this broker shows policy approvals.
+    pub const DEVICE_POLICY: &str = "computer.device.policy";
     /// The person's answer to an approval request, from the native approval prompt.
     pub const APPROVAL_RESOLVE: &str = "computer.approval.resolve";
     /// The Gateway asks the person to approve one command before it is sent.
@@ -71,6 +77,8 @@ pub mod codes {
     pub const TENANT_ACCESS_REVOKED: &str = "TENANT_ACCESS_REVOKED";
     /// Over a rate or count limit (`limit_reached`), or busy: try again later.
     pub const RESOURCE_EXHAUSTED: &str = "RESOURCE_EXHAUSTED";
+    /// A malformed request, or a method this Gateway does not have.
+    pub const INVALID_REQUEST: &str = "INVALID_REQUEST";
 }
 
 /// A frame from the Gateway. Members the relay does not read (`seq`, `stateVersion`) are
@@ -158,6 +166,95 @@ pub struct ConnectOk {
     pub tenant_id: String,
     /// The member, `usr_` and 32 hex digits.
     pub user_id: String,
+}
+
+/// The body of `computer.grant.deny` (`GrantDeny`).
+#[derive(Debug, Serialize)]
+pub struct GrantDeny<'a> {
+    /// This installation.
+    pub device_id: &'a DeviceId,
+    /// The grant request the person declined.
+    pub request_id: &'a RequestId,
+}
+
+/// What the workspace policy does with one capability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Effect {
+    /// Runs under the grant.
+    Allow,
+    /// Each command needs the person's approval on this device.
+    Ask,
+    /// Refused.
+    Deny,
+}
+
+/// The workspace policy's preset, which the effects already include.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Preset {
+    /// Risk-based: the default.
+    Adaptive,
+    /// Every effect asks.
+    Strict,
+    /// What the grant covers runs.
+    Session,
+}
+
+/// The effect on each capability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CapabilityEffects {
+    /// Seeing the screen.
+    pub screen: Effect,
+    /// Pointer, keyboard, apps and windows.
+    pub input: Effect,
+    /// Reading the clipboard.
+    pub clipboard_read: Effect,
+    /// Writing the clipboard.
+    pub clipboard_write: Effect,
+    /// Listing and reading files.
+    pub files_read: Effect,
+    /// Writing files: never `allow`.
+    pub files_write: Effect,
+}
+
+impl CapabilityEffects {
+    /// The effect on `capability`.
+    pub fn of(&self, capability: Capability) -> Effect {
+        match capability {
+            Capability::Screen => self.screen,
+            Capability::Input => self.input,
+            Capability::ClipboardRead => self.clipboard_read,
+            Capability::ClipboardWrite => self.clipboard_write,
+            Capability::FilesRead => self.files_read,
+            Capability::FilesWrite => self.files_write,
+        }
+    }
+}
+
+/// The answer to `computer.device.policy` (`DevicePolicy`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DevicePolicy {
+    /// This installation.
+    pub device_id: DeviceId,
+    /// The policy epoch it was read for.
+    pub policy_epoch: u64,
+    /// The preset.
+    pub preset: Preset,
+    /// The effect on each capability.
+    pub capabilities: CapabilityEffects,
+}
+
+impl DevicePolicy {
+    /// Reads an answer for `device`. `None` when it does not have the contract's shape,
+    /// names another installation, or allows writing files without asking.
+    pub fn read(bytes: &[u8], device: &DeviceId) -> Option<Self> {
+        let policy: Self = body(bytes)?;
+        (&policy.device_id == device && policy.capabilities.files_write != Effect::Allow)
+            .then_some(policy)
+    }
 }
 
 /// The body of `computer.device.challenge` and `computer.device.heartbeat`
@@ -724,6 +821,50 @@ mod tests {
             json!({"type": "req", "id": "7", "method": "computer.device.heartbeat",
                    "params": {"device_id": "dev-1"}})
         );
+    }
+
+    #[test]
+    fn the_device_policy_reads_the_pinned_fixtures() {
+        let device = DeviceId::new("0193a5b0-7000-4000-8000-0000000000d1").unwrap();
+        let answer = fixture("response.computer.device.policy.json");
+        let policy = DevicePolicy::read(&answer, &device).unwrap();
+        assert_eq!((policy.policy_epoch, policy.preset), (4, Preset::Strict));
+        assert_eq!(policy.capabilities.of(Capability::Input), Effect::Ask);
+        assert_eq!(
+            policy.capabilities.of(Capability::ClipboardWrite),
+            Effect::Deny
+        );
+        assert!(DevicePolicy::read(&with_extra_member(&answer), &device).is_none());
+        let other = DeviceId::new("dev-2").unwrap();
+        assert!(DevicePolicy::read(&answer, &other).is_none());
+        for name in [
+            "invalid.response.computer.device.policy.files_write_allowed.json",
+            "invalid.response.computer.device.policy.unknown_effect.json",
+        ] {
+            assert!(
+                DevicePolicy::read(&fixture(name), &device).is_none(),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_grant_denial_matches_the_pinned_fixture_and_never_the_refused_one() {
+        let want: Value =
+            serde_json::from_slice(&fixture("request.computer.grant.deny.json")).unwrap();
+        let device = DeviceId::new(want["device_id"].as_str().unwrap()).unwrap();
+        let request = RequestId::new(want["request_id"].as_str().unwrap()).unwrap();
+        let ours = serde_json::to_value(GrantDeny {
+            device_id: &device,
+            request_id: &request,
+        })
+        .unwrap();
+        assert_eq!(ours, want);
+        let refused: Value = serde_json::from_slice(&fixture(
+            "invalid.request.computer.grant.deny.unknown_member.json",
+        ))
+        .unwrap();
+        assert_ne!(ours, refused);
     }
 
     #[test]

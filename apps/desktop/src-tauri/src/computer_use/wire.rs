@@ -314,22 +314,33 @@ pub struct ConsentRequest {
     pub takeover: Takeover,
 }
 
-/// What a write approval shows: where, how and how much, and the start of the content
-/// when it is text. The path and the content are the agent's, untrusted.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+/// What an approval shows of the command, by its action: for a write where, how and how
+/// much, and the start of the content when it is text; for typing and the clipboard the
+/// start of the text; the keys, the app, or the path. All of it is the agent's, untrusted.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct ApprovalPreview {
-    pub path: String,
-    pub mode: String,
-    pub bytes: u64,
-    /// True when the content goes on past what is shown.
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub bytes: Option<u64>,
+    /// True when the content or text goes on past what is shown.
     #[serde(default)]
     pub truncated: bool,
-    /// The start of the content, when it is text.
+    /// The start of a write's content, when it is text.
     #[serde(default)]
     pub content_head: Option<String>,
-    /// The content is not text, so none is shown.
+    /// A write's content is not text, so none is shown.
     #[serde(default)]
     pub binary: bool,
+    /// The start of the text to type or put on the clipboard.
+    #[serde(default)]
+    pub text_head: Option<String>,
+    #[serde(default)]
+    pub keys: Option<Vec<String>>,
+    #[serde(default)]
+    pub app_id: Option<String>,
 }
 
 /// `approval_request`: one command the Gateway asks the person to approve.
@@ -663,7 +674,7 @@ mod tests {
         else {
             panic!("approval")
         };
-        assert_eq!(a.preview.unwrap().bytes, 12);
+        assert_eq!(a.preview.unwrap().bytes, Some(12));
         let BrokerEvent::ApprovalRequest(a) = p(json!({"type": "approval_request",
             "approval_id": "apr-2", "agent_name": "Bot",
             "resource": "folder:fld-aaaaaaaaaaaaaaaaaaaaaaaaaa", "action": "files.write",
@@ -675,6 +686,14 @@ mod tests {
         let preview = a.preview.unwrap();
         assert_eq!(preview.content_head.as_deref(), Some("abc"));
         assert!(preview.truncated && !preview.binary);
+        // An approval the workspace policy asks for.
+        let BrokerEvent::ApprovalRequest(a) = p(json!({"type": "approval_request",
+            "approval_id": "apr-3", "agent_name": "Bot", "resource": "desktop:dev-1",
+            "action": "keyboard.type", "preview": {"text_head": "hi", "truncated": false}}))
+        else {
+            panic!("approval")
+        };
+        assert_eq!(a.preview.unwrap().text_head.as_deref(), Some("hi"));
         assert_eq!(
             p(json!({"type": "approval_closed", "approval_id": "apr-2"})),
             BrokerEvent::ApprovalClosed {

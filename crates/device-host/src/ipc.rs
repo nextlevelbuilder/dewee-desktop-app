@@ -657,7 +657,7 @@ pub struct ApprovalPrompt {
     /// For a folder, its name when it was picked.
     pub folder_label: Option<String>,
     /// For a write, its preview as the Gateway sent it.
-    pub preview: Option<ApprovalPreview>,
+    pub preview: Option<Box<ApprovalPreview>>,
     /// How long the prompt waits for the person before the request expires unanswered.
     pub wait_ms: u64,
 }
@@ -1441,14 +1441,14 @@ mod tests {
             resource: ResourceRef::new(format!("folder:fld-{}", "a".repeat(26))).unwrap(),
             action: ActionName::new("files.write").unwrap(),
             folder_label: Some("Reports".into()),
-            preview: Some(ApprovalPreview {
-                path: "notes/draft.md".into(),
-                mode: dewee_desktop_control::WriteMode::Create,
-                bytes: 12,
-                truncated: true,
+            preview: Some(Box::new(ApprovalPreview {
+                path: Some("notes/draft.md".into()),
+                mode: Some(dewee_desktop_control::WriteMode::Create),
+                bytes: Some(12),
+                truncated: Some(true),
                 content_head: Some("Xin chào".into()),
-                binary: false,
-            }),
+                ..ApprovalPreview::default()
+            })),
             wait_ms: 300_000,
         }));
         assert_eq!(

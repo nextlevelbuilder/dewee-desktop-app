@@ -358,7 +358,9 @@ impl Gateway {
                         requests: VecDeque::new(),
                         heartbeats: 0,
                         answer_heartbeats: true,
+                        answer_policy: true,
                         closed: false,
+                        policy: None,
                         displays: reported(&FakeProvider::default().displays),
                     });
                 }
@@ -385,7 +387,12 @@ struct Peer<S: Read + Write = TcpStream> {
     heartbeats: usize,
     /// Heartbeats are answered as they come; when false they are kept as requests.
     answer_heartbeats: bool,
+    /// Policy reads are answered as they come; when false they are kept as requests.
+    answer_policy: bool,
     closed: bool,
+    /// The workspace policy's effects and epoch, answered as asked for. `None` is a Gateway
+    /// without `computer.device.policy`.
+    policy: Option<(u64, Value)>,
     /// The displays the attach must report.
     displays: Value,
 }
@@ -403,6 +410,16 @@ impl<S: Read + Write> Peer<S> {
                         assert_eq!(frame["params"], json!({"device_id": DEVICE}));
                         self.heartbeats += 1;
                         self.ok(&frame, json!({"server_time_ms": now()}));
+                    } else if frame["method"] == "computer.device.policy" && self.answer_policy {
+                        assert_eq!(frame["params"], json!({"device_id": DEVICE}));
+                        match self.policy.clone() {
+                            Some((epoch, capabilities)) => self.ok(
+                                &frame,
+                                json!({"device_id": DEVICE, "policy_epoch": epoch,
+                                       "preset": "adaptive", "capabilities": capabilities}),
+                            ),
+                            None => self.fail(&frame, "INVALID_REQUEST"),
+                        }
                     } else {
                         self.requests.push_back(frame);
                     }
@@ -1324,8 +1341,15 @@ fn input_is_refused_while_a_consent_prompt_is_open() {
     let outcome = send(&mut peer, "cmd-2", "displays.list", json!({}));
     assert_eq!(outcome["status"], "succeeded", "{outcome}");
 
-    // Denied: input runs again under the grant the person gave.
+    // Denied: the Gateway is told at once, and input runs again under the grant the person
+    // gave. A Gateway without the method refuses it, which changes nothing.
     broker.host(json!({"type": "consent", "request_id": "req-2", "answer": "deny"}));
+    let deny = peer.expect("computer.grant.deny");
+    assert_eq!(
+        deny["params"],
+        json!({"device_id": DEVICE, "request_id": "req-2"})
+    );
+    peer.fail(&deny, "INVALID_REQUEST");
     let outcome = send(&mut peer, "cmd-3", "keyboard.type", json!({"text": "hi"}));
     assert_eq!(outcome["status"], "succeeded", "{outcome}");
     broker.finish();
@@ -2345,7 +2369,9 @@ impl TlsGateway {
                         requests: VecDeque::new(),
                         heartbeats: 0,
                         answer_heartbeats: true,
+                        answer_policy: true,
                         closed: false,
+                        policy: None,
                         displays: reported(&FakeProvider::default().displays),
                     });
                 }
@@ -2501,4 +2527,179 @@ fn a_command_queued_before_a_pin_change_is_handled_does_not_run() {
         .collect();
     assert_eq!(ran.len(), 1, "{ran:#?}");
     assert_eq!(ran[0]["command_id"], "cmd-1");
+}
+
+/// The effects of a policy under which input and writing files ask, and the clipboard is
+/// not to be read.
+fn effects(input: &str) -> Value {
+    json!({"screen": "allow", "input": input, "clipboard_read": "deny",
+           "clipboard_write": "allow", "files_read": "allow", "files_write": "ask"})
+}
+
+/// A broker attached to a Gateway that states `policy` for [`EPOCH`].
+fn attached_under(policy: Value) -> (Broker, Gateway, Peer, VerifyingKey) {
+    let mut broker = Broker::start(FakeProvider::default());
+    let key = broker.public_key();
+    let gateway = Gateway::new();
+    broker.connect(&gateway.url());
+    let mut peer = gateway.accept();
+    peer.policy = Some((EPOCH, policy));
+    peer.attach(&key, GENERATION, "running", json!([]));
+    broker.expect(&mut Some(&mut peer), is_state("attached"));
+    (broker, gateway, peer, key)
+}
+
+/// A control command for `keyboard.type` carrying the approval `approval_id`.
+fn approved_typing(id: &str, grant_id: &str, approval_id: &str, text: &str) -> Value {
+    let args = json!({"text": text});
+    let digest = params_digest(args.as_object().unwrap());
+    let mut cmd = command(
+        id,
+        grant_id,
+        "control",
+        "keyboard.type",
+        args,
+        EPOCH,
+        GENERATION,
+    );
+    cmd["approval"] = json!({"approval_id": approval_id, "params_digest": digest});
+    cmd
+}
+
+#[test]
+fn an_action_the_policy_asks_about_runs_only_with_this_devices_approval() {
+    let (mut broker, _gateway, mut peer, _key) = attached_under(effects("ask"));
+    let grant_id = grant(
+        &mut broker,
+        &mut peer,
+        1,
+        "control",
+        json!(["keyboard.type", "displays.list"]),
+        GENERATION,
+    );
+    let send = |peer: &mut Peer, id: &str, action: &str, args: Value| {
+        run_command(
+            peer,
+            command(id, &grant_id, "control", action, args, EPOCH, GENERATION),
+        )
+    };
+    // Allowed by the policy: it runs under the grant.
+    let outcome = send(&mut peer, "cmd-1", "displays.list", json!({}));
+    assert_eq!(outcome["status"], "succeeded", "{outcome}");
+    // Asked: the grant alone is not enough, and neither is an approval this device never
+    // gave.
+    let outcome = send(&mut peer, "cmd-2", "keyboard.type", json!({"text": "hi"}));
+    refused(&outcome, "approval_required");
+    let outcome = run_command(
+        &mut peer,
+        approved_typing("cmd-3", &grant_id, "apr-never", "hi"),
+    );
+    refused(&outcome, "approval_required");
+
+    let args = json!({"text": "hi"});
+    peer.event(
+        "computer.approval.request",
+        json!({"device_id": DEVICE, "approval_id": "apr-1", "agent_id": "agent-1",
+               "agent_name": "Research assistant", "session_id": "sess-1",
+               "grant_id": grant_id, "resource": "desktop:dev-1", "action": "keyboard.type",
+               "params_digest": params_digest(args.as_object().unwrap()),
+               "preview": {"text_head": "hi", "truncated": false},
+               "expires_at_ms": now() + 60_000, "required_by": "policy"}),
+    );
+    let prompt = broker.expect(&mut Some(&mut peer), |l| l["type"] == "approval_request");
+    assert_eq!(
+        prompt["preview"],
+        json!({"text_head": "hi", "truncated": false})
+    );
+    broker.host(json!({"type": "approval", "approval_id": "apr-1", "answer": "allow"}));
+    let resolve = peer.expect("computer.approval.resolve");
+    assert_eq!(resolve["params"]["decision"], "approved");
+    peer.ok(&resolve, json!({}));
+    let outcome = run_command(
+        &mut peer,
+        approved_typing("cmd-4", &grant_id, "apr-1", "hi"),
+    );
+    assert_eq!(outcome["status"], "succeeded", "{outcome}");
+    // Once.
+    let outcome = run_command(
+        &mut peer,
+        approved_typing("cmd-5", &grant_id, "apr-1", "hi"),
+    );
+    refused(&outcome, "approval_required");
+    broker.finish();
+}
+
+#[test]
+fn a_request_for_an_action_the_policy_denies_is_never_shown() {
+    let (mut broker, _gateway, mut peer, _key) = attached_under(effects("allow"));
+    let ask = |peer: &mut Peer, id: &str, actions: Value| {
+        peer.event(
+            "computer.grant.request",
+            json!({"device_id": DEVICE, "request_id": id, "agent_id": "agent-1",
+                   "agent_name": "Research assistant", "session_id": "sess-1",
+                   "mode": {"access": "control", "presence": "foreground"},
+                   "resource": "desktop:dev-1", "actions": actions}),
+        );
+    };
+    ask(&mut peer, "req-denied", json!(["clipboard.read"]));
+    ask(&mut peer, "req-allowed", json!(["clipboard.write"]));
+    let prompt = broker.expect(&mut Some(&mut peer), |l| l["type"] == "consent_request");
+    assert_eq!(prompt["request_id"], "req-allowed");
+    broker.finish();
+}
+
+#[test]
+fn a_new_policy_epoch_holds_commands_until_its_policy_is_read() {
+    let (mut broker, _gateway, mut peer, _key) = attached_under(effects("allow"));
+    let grant_id = grant(
+        &mut broker,
+        &mut peer,
+        1,
+        "control",
+        json!(["keyboard.type"]),
+        GENERATION,
+    );
+    let typed = |peer: &mut Peer, id: &str, epoch: u64| {
+        run_command(
+            peer,
+            command(
+                id,
+                &grant_id,
+                "control",
+                "keyboard.type",
+                json!({"text": "hi"}),
+                epoch,
+                GENERATION,
+            ),
+        )
+    };
+    peer.answer_policy = false;
+    peer.event(
+        "computer.policy.epoch",
+        json!({"device_id": DEVICE, "policy_epoch": EPOCH + 1}),
+    );
+    let read = peer.expect("computer.device.policy");
+    // Nothing is known about the new epoch yet: try again later.
+    refused(&typed(&mut peer, "cmd-1", EPOCH + 1), "busy");
+    // A read that fails is tried again with the heartbeat.
+    peer.fail(&read, "INTERNAL_ERROR");
+    let read = peer.expect("computer.device.policy");
+    peer.ok(
+        &read,
+        json!({"device_id": DEVICE, "policy_epoch": EPOCH + 1, "preset": "strict",
+               "capabilities": effects("deny")}),
+    );
+    let until = Instant::now() + WAIT;
+    let mut n = 1;
+    loop {
+        n += 1;
+        let outcome = typed(&mut peer, &format!("cmd-{n}"), EPOCH + 1);
+        assert_eq!(outcome["status"], "failed", "{outcome}");
+        if outcome["code"] == "policy_denied" {
+            break;
+        }
+        assert_eq!(outcome["code"], "busy", "{outcome}");
+        assert!(Instant::now() < until, "the policy was never applied");
+    }
+    broker.finish();
 }

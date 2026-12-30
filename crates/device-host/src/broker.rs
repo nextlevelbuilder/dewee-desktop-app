@@ -25,13 +25,13 @@ use dewee_desktop_control::{
 use dewee_device_broker::{
     Approval, ApproverKind, AuthorityContext, ConsentError, ConsentScope, ConsentWindow, FolderId,
     FolderOwner, GenerationWentBack, Grant, GrantError, GrantStore, JournalError, LaneState,
-    LoadOutcome, Policy, Resolved, Risk, StopLane, StoreJournal, TargetState,
+    LoadOutcome, Policy, Resolved, Restriction, Risk, StopLane, StoreJournal, TargetState,
     MAX_APPROVAL_LIFETIME_MS, MAX_CONSENTS,
 };
 use dewee_device_protocol::{
-    is_folder_resource, parse_command, Access, ApprovalId, CommandEnvelope, CommandId, DeviceId,
-    FailureCode, GrantId, OutgoingMessage, ParsedCommand, PrincipalId, RequestId, ResourceRef,
-    TargetId, TenantId, UnknownReason, FOLDER_PICK,
+    is_folder_resource, parse_command, Access, ActionName, ApprovalId, CommandEnvelope, CommandId,
+    DeviceId, FailureCode, GrantId, OutgoingMessage, ParsedCommand, PrincipalId, RequestId,
+    ResourceRef, TargetId, TenantId, UnknownReason, FOLDER_PICK,
 };
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
@@ -557,16 +557,9 @@ impl<P: DesktopProvider> fmt::Debug for Broker<P> {
 /// device. A folder that cannot be opened as picked stays closed, and the run refuses the
 /// command. Returns the folder to close after the run.
 /// True when `preview`, what the person approved, is exactly the preview of `cmd`'s own
-/// arguments. Only `files.write` asks for approval; anything else shows nothing it runs.
+/// arguments.
 fn shows_command(preview: &ApprovalPreview, cmd: &CommandEnvelope) -> bool {
-    match FilesAction::parse(&cmd.action, &cmd.args) {
-        Ok(FilesAction::Write {
-            path,
-            content,
-            mode,
-        }) => ApprovalPreview::of_write(&path, mode, &content) == *preview,
-        _ => false,
-    }
+    ApprovalPreview::of_command(cmd).as_ref() == Some(preview)
 }
 
 fn open_folder<P: DesktopProvider>(
@@ -679,6 +672,10 @@ impl<P: DesktopProvider> Broker<P> {
     /// Sets or clears the verified connection. Clearing it refuses every later command.
     pub fn set_connection(&mut self, connection: Option<Connection>) {
         if let Some(c) = &connection {
+            // An approval was given under the policy it was asked under.
+            if self.policy_epoch.is_some_and(|e| e != c.policy.epoch) {
+                self.given.clear();
+            }
             self.policy_epoch = Some(c.policy.epoch);
         }
         self.connection = connection;
@@ -919,6 +916,9 @@ impl<P: DesktopProvider> Broker<P> {
         {
             return Err(FailureCode::InvalidCommand);
         }
+        if request.actions.iter().any(|a| self.policy_denies(a)) {
+            return Err(FailureCode::PolicyDenied);
+        }
         let folder_label = self.folder_label(&request.resource)?;
         if self.pending.len() >= MAX_PENDING_CONSENTS {
             self.pending.pop_front();
@@ -941,6 +941,25 @@ impl<P: DesktopProvider> Broker<P> {
             until_ms,
         });
         Ok(prompt)
+    }
+
+    /// True when the workspace policy read for this connection denies `action`.
+    fn policy_denies(&self, action: &ActionName) -> bool {
+        self.connection.as_ref().is_some_and(|c| {
+            c.policy
+                .layers
+                .iter()
+                .flat_map(|l| &l.rules)
+                .any(|r| r.then == Restriction::Deny && r.when.action.as_ref() == Some(action))
+        })
+    }
+
+    /// True while the workspace policy of this connection's epoch is not read: a policy
+    /// with no layers, which allows nothing.
+    fn policy_unread(&self) -> bool {
+        self.connection
+            .as_ref()
+            .is_some_and(|c| c.policy.layers.is_empty())
     }
 
     /// The person the current connection is signed in as, who owns the folders they pick.
@@ -1155,6 +1174,9 @@ impl<P: DesktopProvider> Broker<P> {
             return Err(FailureCode::WrongDevice);
         }
         let owner = self.folder_owner().ok_or(FailureCode::CapabilityOff)?;
+        if self.policy_denies(&request.action) {
+            return Err(FailureCode::PolicyDenied);
+        }
         let folder_label = self.folder_label(&request.resource)?;
         self.end_unanswered_approvals();
         let id = &request.approval_id;
@@ -1187,7 +1209,7 @@ impl<P: DesktopProvider> Broker<P> {
             resource: request.resource.clone(),
             action: request.action.clone(),
             folder_label,
-            preview: Some(request.preview.clone()),
+            preview: Some(Box::new(request.preview.clone())),
             wait_ms: until_ms - now,
         };
         self.approvals.push_back(PendingApproval {
@@ -1256,6 +1278,12 @@ impl<P: DesktopProvider> Broker<P> {
             },
         };
         if approved {
+            // Allowing input is the person's word on what they did until now, the click in
+            // this prompt included.
+            let action = request.action.as_str();
+            if action_access(action) == Some(Access::Control) && !action.starts_with("files.") {
+                self.session.hand_over();
+            }
             if self.given.len() >= MAX_GIVEN_APPROVALS {
                 self.given.pop_front();
             }
@@ -1499,12 +1527,15 @@ impl<P: DesktopProvider> Broker<P> {
         let was_paused = self.is_paused();
         // Refused `busy` (try again later). The refusal is remembered by command id, so the
         // same command sent again is still refused; a new command runs once the consent
-        // has ended (allowed, denied or timed out).
+        // has ended (allowed, denied or timed out), or once the policy is read.
         let consent_pending = self.input_waits_for_consent(parsed.command());
         // The same while the person cannot see who has access: nothing is looked up or spent.
         let indicator_missing = self.indicator_missing();
+        let policy_unread = self.policy_unread();
         let result = match (self.connection.clone(), self.device_id.clone()) {
-            _ if consent_pending || indicator_missing => Err(RunError::Refused(FailureCode::Busy)),
+            _ if consent_pending || indicator_missing || policy_unread => {
+                Err(RunError::Refused(FailureCode::Busy))
+            }
             // An approval for other arguments is refused before it is looked up, so it
             // spends nothing.
             (Some(_), Some(_)) if parsed.command().verify_approval().is_err() => {

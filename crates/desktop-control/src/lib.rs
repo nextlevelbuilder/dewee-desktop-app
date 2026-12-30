@@ -27,6 +27,7 @@
 
 mod action;
 mod approval_request;
+mod capability;
 mod capture;
 mod command;
 mod files;
@@ -47,8 +48,10 @@ pub use action::{
 };
 pub use approval_request::{
     is_high_risk, parse_approval_cancelled, parse_approval_request, ApprovalCancelled,
-    ApprovalPreview, ApprovalRequest, CancelReason, HIGH_RISK_ACTIONS, MAX_PREVIEW_HEAD_BYTES,
+    ApprovalPreview, ApprovalRequest, CancelReason, RequiredBy, HIGH_RISK_ACTIONS,
+    MAX_PREVIEW_HEAD_BYTES,
 };
+pub use capability::Capability;
 pub use capture::{
     CaptureRegistry, CaptureTransform, MapError, OsPoint, CAPTURE_TTL_MS, MAX_CAPTURES,
 };

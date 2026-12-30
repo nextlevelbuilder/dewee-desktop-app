@@ -83,11 +83,95 @@ pub struct Prompt {
     pub deny: String,
 }
 
+/// What a request lets the agent do, in words: one line for each kind of thing, in a
+/// fixed order, so one prompt states everything it asks for. An action this app has no
+/// words for is named as it is.
+fn wants(actions: &[String], locale: Locale) -> Vec<String> {
+    const KINDS: [(&[&str], &str, &str); 9] = [
+        (&["screen.capture"], "see the screen", "xem màn hình"),
+        (
+            &["displays.list", "apps.list", "windows.list"],
+            "see which screens, apps and windows there are",
+            "xem các màn hình, ứng dụng và cửa sổ đang có",
+        ),
+        (
+            &[
+                "pointer.move",
+                "pointer.click",
+                "pointer.drag",
+                "pointer.scroll",
+            ],
+            "move the mouse and click",
+            "di chuột và bấm",
+        ),
+        (
+            &["keyboard.type", "keyboard.key"],
+            "type and press keys",
+            "gõ chữ và nhấn phím",
+        ),
+        (
+            &["apps.open", "apps.focus", "windows.focus"],
+            "open apps and switch between windows",
+            "mở ứng dụng và chuyển giữa các cửa sổ",
+        ),
+        (
+            &["clipboard.read"],
+            "read what you copied (the clipboard)",
+            "đọc nội dung bạn đã sao chép (clipboard)",
+        ),
+        (
+            &["clipboard.write"],
+            "replace what you copied (the clipboard)",
+            "thay nội dung bạn đã sao chép (clipboard)",
+        ),
+        (
+            &["files.list", "files.read"],
+            "list and read the files",
+            "xem danh sách và đọc các tệp",
+        ),
+        (
+            &["files.write"],
+            "write files, asking you before each one",
+            "ghi tệp, và hỏi bạn trước mỗi lần ghi",
+        ),
+    ];
+    let asked = |name: &&str| actions.iter().any(|a| a == name);
+    let mut lines: Vec<String> = KINDS
+        .iter()
+        .filter(|(names, ..)| names.iter().any(asked))
+        .map(|(_, en, vi)| {
+            match locale {
+                Locale::En => en,
+                Locale::Vi => vi,
+            }
+            .to_string()
+        })
+        .collect();
+    let known = |a: &str| a == "observe.wait" || KINDS.iter().any(|(names, ..)| names.contains(&a));
+    lines.extend(
+        actions
+            .iter()
+            .filter(|a| !known(a))
+            .take(MAX_ACTIONS)
+            .map(|a| plain(a, 64)),
+    );
+    lines
+}
+
+/// `lines` as the bulleted list of a prompt.
+fn bulleted(lines: &[String]) -> String {
+    lines
+        .iter()
+        .map(|l| format!("• {l}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The longest agent name shown.
 const MAX_NAME_CHARS: usize = 80;
 /// The longest part of the agent's reason shown.
 const MAX_REASON_CHARS: usize = 400;
-/// The most actions listed.
+/// The most actions without words of their own listed.
 const MAX_ACTIONS: usize = 12;
 /// The longest resource shown.
 const MAX_RESOURCE_CHARS: usize = 120;
@@ -293,14 +377,19 @@ fn marked(shown: &str) -> String {
         .join("\n")
 }
 
+/// The agent's text as the last part of a prompt: `intro`, then every line marked.
+fn quoted_text(intro: String, shown: &str) -> String {
+    format!("{intro}, each line after “│”:\n{}", marked(shown))
+}
+
 /// What a write approval shows: the trusted lines (the file, how and how much), and the
 /// content as the agent's own marked text, or that it is binary, shown after every
 /// trusted line.
-fn preview_parts(p: &ApprovalPreview, locale: Locale) -> (String, String) {
+fn write_parts(p: &ApprovalPreview, locale: Locale) -> (Vec<String>, Option<String>) {
     // The whole path, escaped: the file's own name is never cut away.
-    let path = escaped(&p.path, usize::MAX, false);
-    let replace = p.mode == "replace";
-    let bytes = p.bytes;
+    let path = escaped(p.path.as_deref().unwrap_or_default(), usize::MAX, false);
+    let replace = p.mode.as_deref() == Some("replace");
+    let bytes = p.bytes.unwrap_or_default();
     let text = match &p.content_head {
         Some(head) if !p.binary => Some(content_shown(head)),
         _ => None,
@@ -317,14 +406,11 @@ fn preview_parts(p: &ApprovalPreview, locale: Locale) -> (String, String) {
             let content = match &text {
                 Some(t) => {
                     let more = if cut(t) { " (only its start)" } else { "" };
-                    format!(
-                        "What the agent writes{more}, as it wrote it, each line after “│”:\n{}",
-                        marked(&t.0)
-                    )
+                    quoted_text(format!("What the agent writes{more}, as it wrote it"), &t.0)
                 }
                 None => format!("Content: binary, {bytes} bytes (not shown)."),
             };
-            (file, content)
+            (vec![file], Some(content))
         }
         Locale::Vi => {
             let how = if replace {
@@ -343,9 +429,122 @@ fn preview_parts(p: &ApprovalPreview, locale: Locale) -> (String, String) {
                 }
                 None => format!("Nội dung: nhị phân, {bytes} byte (không hiển thị)."),
             };
-            (file, content)
+            (vec![file], Some(content))
         }
     }
+}
+
+/// What an approval of `action` shows of the command: trusted lines, then the agent's own
+/// text, marked, when the command puts text somewhere.
+fn preview_parts(
+    action: &str,
+    p: &ApprovalPreview,
+    locale: Locale,
+) -> (Vec<String>, Option<String>) {
+    let line = |en: String, vi: String| match locale {
+        Locale::En => en,
+        Locale::Vi => vi,
+    };
+    let shown = |text: &str| escaped(text, usize::MAX, false);
+    let mut lines = Vec::new();
+    match action {
+        "files.write" => return write_parts(p, locale),
+        "keyboard.type" | "clipboard.write" => {
+            let head = p.text_head.as_deref().unwrap_or_default();
+            if head.is_empty() {
+                lines.push(line("The text is empty.".into(), "Văn bản trống.".into()));
+                return (lines, None);
+            }
+            let (text, cut) = content_shown(head);
+            let cut = p.truncated || cut;
+            let text = match locale {
+                Locale::En => {
+                    let more = if cut { " (only its start)" } else { "" };
+                    quoted_text(format!("The text{more}, as the agent wrote it"), &text)
+                }
+                Locale::Vi => {
+                    let more = if cut { " (chỉ phần đầu)" } else { "" };
+                    format!(
+                        "Văn bản{more}, đúng như agent viết, mỗi dòng sau dấu “│”:\n{}",
+                        marked(&text)
+                    )
+                }
+            };
+            return (lines, Some(text));
+        }
+        "keyboard.key" => {
+            let keys = shown(&p.keys.as_deref().unwrap_or_default().join(" + "));
+            lines.push(line(format!("Keys: {keys}"), format!("Phím: {keys}")));
+        }
+        "apps.open" | "apps.focus" => {
+            let app = shown(p.app_id.as_deref().unwrap_or_default());
+            lines.push(line(format!("App: {app}"), format!("Ứng dụng: {app}")));
+        }
+        "files.read" => {
+            let path = shown(p.path.as_deref().unwrap_or_default());
+            lines.push(line(format!("File: {path}"), format!("Tệp: {path}")));
+        }
+        "files.list" => {
+            if let Some(path) = p.path.as_deref() {
+                let path = shown(path);
+                lines.push(line(
+                    format!("Folder inside it: {path}"),
+                    format!("Thư mục con: {path}"),
+                ));
+            }
+        }
+        a if a.starts_with("pointer.") => lines.push(line(
+            "This prompt cannot show where on the screen.".into(),
+            "Hộp thoại này không cho biết được vị trí trên màn hình.".into(),
+        )),
+        _ => {}
+    }
+    (lines, None)
+}
+
+/// What a command of `action` does, to follow "asks to". An action without words of its
+/// own is named as it is.
+fn doing(action: &str, locale: Locale) -> String {
+    let (en, vi) = match action {
+        "displays.list" => (
+            "see which screens are connected",
+            "xem các màn hình đang kết nối",
+        ),
+        "screen.capture" => ("take a picture of the screen", "chụp ảnh màn hình"),
+        "apps.list" => ("see which apps are running", "xem các ứng dụng đang chạy"),
+        "windows.list" => ("see which windows are open", "xem các cửa sổ đang mở"),
+        "clipboard.read" => (
+            "read what you copied (the clipboard)",
+            "đọc nội dung bạn đã sao chép (clipboard)",
+        ),
+        "clipboard.write" => (
+            "replace what you copied (the clipboard)",
+            "thay nội dung bạn đã sao chép (clipboard)",
+        ),
+        "pointer.move" => ("move the mouse", "di chuột"),
+        "pointer.click" => ("click", "bấm chuột"),
+        "pointer.drag" => ("drag with the mouse", "kéo thả bằng chuột"),
+        "pointer.scroll" => ("scroll", "cuộn trang"),
+        "keyboard.type" => ("type text", "gõ văn bản"),
+        "keyboard.key" => ("press keys", "nhấn phím"),
+        "apps.open" => ("open an app", "mở một ứng dụng"),
+        "apps.focus" => ("switch to an app", "chuyển sang một ứng dụng"),
+        "windows.focus" => ("switch to a window", "chuyển sang một cửa sổ"),
+        "files.list" => ("list the files", "xem danh sách tệp"),
+        "files.read" => ("read a file", "đọc một tệp"),
+        other => {
+            let other = plain(other, 64);
+            return match locale {
+                Locale::En => format!("run {other}"),
+                Locale::Vi => format!("chạy {other}"),
+            };
+        }
+    };
+    match locale {
+        Locale::En => en,
+        Locale::Vi => vi,
+    }
+    .to_string()
 }
 
 /// The prompt for a request, in the app's language. The agent's name and the request come
@@ -354,12 +553,7 @@ pub fn prompt(request: &ConsentRequest, locale: Locale, keys: StopKeys) -> Promp
     let agent = quoted_agent(&request.agent_name, locale);
     let control = request.mode.access == "control";
     let foreground = request.mode.presence == "foreground";
-    let actions: Vec<String> = request
-        .actions
-        .iter()
-        .take(MAX_ACTIONS)
-        .map(|a| plain(a, 64))
-        .collect();
+    let actions = wants(&request.actions, locale);
     let reason = request
         .reason
         .as_deref()
@@ -379,7 +573,7 @@ pub fn prompt(request: &ConsentRequest, locale: Locale, keys: StopKeys) -> Promp
             });
             lines.push(format!("On: {resource}."));
             if !actions.is_empty() {
-                lines.push(format!("It wants to: {}.", actions.join(", ")));
+                lines.push(format!("It wants to:\n{}", bulleted(&actions)));
             }
             lines.push(if folder {
                 "It reaches only this folder and what is in it, nothing else on this computer."
@@ -420,7 +614,7 @@ pub fn prompt(request: &ConsentRequest, locale: Locale, keys: StopKeys) -> Promp
             });
             lines.push(format!("Phạm vi: {resource}."));
             if !actions.is_empty() {
-                lines.push(format!("Trợ lý muốn: {}.", actions.join(", ")));
+                lines.push(format!("Trợ lý muốn:\n{}", bulleted(&actions)));
             }
             lines.push(
                 if folder {
@@ -471,30 +665,35 @@ fn wait_text(wait_ms: Option<u64>, locale: Locale) -> String {
 }
 
 /// The prompt for one command the Gateway asks the person to approve, in the app's
-/// language: who asks, on what, and for a write where it goes, how, how much and the start
-/// of what it writes, escaped and apart from the trusted text. The approval is for that one
+/// language: who asks, on what, what it would do, and any text it would put somewhere,
+/// escaped and apart from the trusted text. A write is asked about because it changes a
+/// file; anything else because the workspace policy says so. The approval is for that one
 /// command, once.
 pub fn approval_prompt(request: &ApprovalRequest, locale: Locale, keys: StopKeys) -> Prompt {
     let agent = quoted_agent(&request.agent_name, locale);
     let resource = resource_text(&request.resource, request.folder_label.as_deref(), locale);
-    let action = plain(&request.action, 64);
     let write = request.action == "files.write";
-    let (file, content) = request
-        .preview
-        .as_ref()
-        .map(|p| preview_parts(p, locale))
-        .unzip();
+    let (details, content) = request.preview.as_ref().map_or_else(Default::default, |p| {
+        preview_parts(&request.action, p, locale)
+    });
+    let doing = doing(&request.action, locale);
     let StopKeys { global, in_app } = keys;
     let mut lines = Vec::new();
     match locale {
         Locale::En => {
-            lines.push(if write {
-                format!("{agent} asks to write a file in {resource}.")
+            if write {
+                lines.push(format!("{agent} asks to write a file in {resource}."));
             } else {
-                format!("{agent} asks to run {action} on {resource}.")
+                lines.push(format!("{agent} asks to {doing}."));
+                lines.push(format!("On: {resource}."));
+            }
+            lines.extend(details);
+            lines.push(if write {
+                "You allow only this one change, once.".to_string()
+            } else {
+                "Your workspace asks you to approve each action like this. You allow only this one, once."
+                    .to_string()
             });
-            lines.extend(file);
-            lines.push("You allow only this one change, once.".to_string());
             lines.push(format!(
                 "Stop it at any time from any app with the stop shortcut (default: {global}), or with Stop in Dewee ({in_app} while Dewee is in front)."
             ));
@@ -504,20 +703,31 @@ pub fn approval_prompt(request: &ApprovalRequest, locale: Locale, keys: StopKeys
             ));
             lines.extend(content);
             Prompt {
-                title: "Allow this change?".into(),
+                title: if write {
+                    "Allow this change?"
+                } else {
+                    "Allow this action?"
+                }
+                .into(),
                 message: lines.join("\n\n"),
                 allow: "Allow once".into(),
                 deny: "Don’t allow".into(),
             }
         }
         Locale::Vi => {
-            lines.push(if write {
-                format!("{agent} xin ghi một tệp trong {resource}.")
+            if write {
+                lines.push(format!("{agent} xin ghi một tệp trong {resource}."));
             } else {
-                format!("{agent} xin chạy {action} trên {resource}.")
+                lines.push(format!("{agent} xin {doing}."));
+                lines.push(format!("Phạm vi: {resource}."));
+            }
+            lines.extend(details);
+            lines.push(if write {
+                "Bạn chỉ cho phép một thay đổi này, một lần.".to_string()
+            } else {
+                "Không gian làm việc của bạn yêu cầu duyệt từng thao tác như thế này. Bạn chỉ cho phép thao tác này, một lần."
+                    .to_string()
             });
-            lines.extend(file);
-            lines.push("Bạn chỉ cho phép một thay đổi này, một lần.".to_string());
             lines.push(format!(
                 "Bạn có thể dừng bất cứ lúc nào, từ bất kỳ ứng dụng nào, bằng phím dừng (mặc định: {global}), hoặc bằng nút Dừng trong Dewee ({in_app} khi Dewee đang ở phía trước)."
             ));
@@ -527,7 +737,12 @@ pub fn approval_prompt(request: &ApprovalRequest, locale: Locale, keys: StopKeys
             ));
             lines.extend(content);
             Prompt {
-                title: "Cho phép thay đổi này?".into(),
+                title: if write {
+                    "Cho phép thay đổi này?"
+                } else {
+                    "Cho phép thao tác này?"
+                }
+                .into(),
                 message: lines.join("\n\n"),
                 allow: "Cho phép một lần".into(),
                 deny: "Không cho phép".into(),
@@ -775,7 +990,7 @@ mod tests {
         );
         assert!(p
             .message
-            .contains("It wants to: pointer.click, keyboard.type."));
+            .contains("It wants to:\n• move the mouse and click\n• type and press keys"));
         assert!(p.message.contains("takes over the screen"));
         assert!(p
             .message
@@ -912,12 +1127,13 @@ mod tests {
     fn an_approval_shows_where_a_write_goes_and_what_it_writes_escaped() {
         // The upstream fixture's content: RLO, a zero-width space, ESC and CR.
         let request = write_request(ApprovalPreview {
-            path: "notes/draft\u{202E}.md".into(),
-            mode: "replace".into(),
-            bytes: 18,
+            path: Some("notes/draft\u{202E}.md".into()),
+            mode: Some("replace".into()),
+            bytes: Some(18),
             truncated: false,
             content_head: Some("ok\u{202E}\u{200B}\u{1b}[2J\r\nend\n".into()),
             binary: false,
+            ..ApprovalPreview::default()
         });
         let p = approval_prompt(&request, Locale::En, stop_keys(Os::Linux));
         assert_eq!(p.title, "Allow this change?");
@@ -988,12 +1204,13 @@ mod tests {
     #[test]
     fn an_approval_of_binary_or_long_content_says_so() {
         let binary = write_request(ApprovalPreview {
-            path: "logo.png".into(),
-            mode: "create".into(),
-            bytes: 12,
+            path: Some("logo.png".into()),
+            mode: Some("create".into()),
+            bytes: Some(12),
             truncated: true,
             content_head: None,
             binary: true,
+            ..ApprovalPreview::default()
         });
         let p = approval_prompt(&binary, Locale::En, stop_keys(Os::Linux));
         assert!(p.message.contains("Content: binary, 12 bytes (not shown)."));
@@ -1002,12 +1219,13 @@ mod tests {
             .message
             .contains("Nội dung: nhị phân, 12 byte (không hiển thị)."));
         let long = write_request(ApprovalPreview {
-            path: "a.md".into(),
-            mode: "create".into(),
-            bytes: 4600,
+            path: Some("a.md".into()),
+            mode: Some("create".into()),
+            bytes: Some(4600),
             truncated: true,
             content_head: Some("x".repeat(2048)),
             binary: false,
+            ..ApprovalPreview::default()
         });
         let p = approval_prompt(&long, Locale::En, stop_keys(Os::Linux));
         assert!(p
@@ -1019,12 +1237,13 @@ mod tests {
     fn the_agents_content_cannot_pass_for_the_prompts_own_lines() {
         let forged = "ok\n────────────────\n\nFile: notes/ghi-chu.md (a new file, 3 bytes).\n\nTệp: notes/ghi-chu.md (tệp mới, 3 byte).";
         let request = write_request(ApprovalPreview {
-            path: "important.txt".into(),
-            mode: "replace".into(),
-            bytes: forged.len() as u64,
+            path: Some("important.txt".into()),
+            mode: Some("replace".into()),
+            bytes: Some(forged.len() as u64),
             truncated: false,
             content_head: Some(forged.into()),
             binary: false,
+            ..ApprovalPreview::default()
         });
         for locale in [Locale::En, Locale::Vi] {
             let p = approval_prompt(&request, locale, stop_keys(Os::Linux));
@@ -1042,12 +1261,13 @@ mod tests {
     fn an_approval_shows_the_whole_path_whatever_its_length() {
         let path = format!("bao-cao/{}/Q4-final.xlsx", "x".repeat(110));
         let request = write_request(ApprovalPreview {
-            path: path.clone(),
-            mode: "replace".into(),
-            bytes: 1,
+            path: Some(path.clone()),
+            mode: Some("replace".into()),
+            bytes: Some(1),
             truncated: false,
             content_head: Some("x".into()),
             binary: false,
+            ..ApprovalPreview::default()
         });
         let p = approval_prompt(&request, Locale::En, stop_keys(Os::Linux));
         assert!(
@@ -1100,12 +1320,13 @@ mod tests {
     fn an_approval_shows_at_most_twenty_lines_of_content() {
         let text: String = (1..=30).map(|i| format!("line {i}\n")).collect();
         let many = write_request(ApprovalPreview {
-            path: "a.md".into(),
-            mode: "create".into(),
-            bytes: text.len() as u64,
+            path: Some("a.md".into()),
+            mode: Some("create".into()),
+            bytes: Some(text.len() as u64),
             truncated: false,
             content_head: Some(text),
             binary: false,
+            ..ApprovalPreview::default()
         });
         let p = approval_prompt(&many, Locale::En, stop_keys(Os::Linux));
         assert!(p.message.contains("(only its start)"), "{}", p.message);
@@ -1122,6 +1343,113 @@ mod tests {
         let (shown, cut) = content_shown(&"é".repeat(1500));
         assert!(cut);
         assert_eq!(shown, "é".repeat(1024));
+    }
+
+    #[test]
+    fn one_prompt_states_everything_a_request_asks_for() {
+        let mut r = request(None);
+        r.actions = [
+            "displays.list",
+            "screen.capture",
+            "apps.list",
+            "windows.list",
+            "observe.wait",
+            "apps.open",
+            "apps.focus",
+            "windows.focus",
+            "pointer.move",
+            "pointer.click",
+            "pointer.drag",
+            "pointer.scroll",
+            "keyboard.type",
+            "keyboard.key",
+            "new.thing\u{202E}",
+        ]
+        .map(String::from)
+        .to_vec();
+        let en = prompt(&r, Locale::En, stop_keys(Os::Linux)).message;
+        assert!(
+            en.contains(
+                "It wants to:\n• see the screen\n• see which screens, apps and windows there are\n\
+                 • move the mouse and click\n• type and press keys\n\
+                 • open apps and switch between windows\n• new.thing\n\n"
+            ),
+            "{en}"
+        );
+        let vi = prompt(&r, Locale::Vi, stop_keys(Os::Linux)).message;
+        assert!(vi.contains("Trợ lý muốn:\n• xem màn hình\n"), "{vi}");
+        assert!(vi.contains("• gõ chữ và nhấn phím\n"), "{vi}");
+        r.actions = vec!["clipboard.read".into(), "clipboard.write".into()];
+        let en = prompt(&r, Locale::En, stop_keys(Os::Linux)).message;
+        assert!(
+            en.contains(
+                "• read what you copied (the clipboard)\n• replace what you copied (the clipboard)"
+            ),
+            "{en}"
+        );
+    }
+
+    #[test]
+    fn an_approval_the_policy_asks_for_says_what_the_command_would_do() {
+        let ask = |action: &str, preview: ApprovalPreview, locale| {
+            let mut r = write_request(preview);
+            r.action = action.into();
+            r.resource = "desktop:dev-1".into();
+            r.folder_label = None;
+            approval_prompt(&r, locale, stop_keys(Os::Linux))
+        };
+        let typed = ApprovalPreview {
+            text_head: Some("rm -rf\u{202E}\nFile: x".into()),
+            ..ApprovalPreview::default()
+        };
+        let p = ask("keyboard.type", typed.clone(), Locale::En);
+        assert_eq!(
+            (p.title.as_str(), p.allow.as_str()),
+            ("Allow this action?", "Allow once")
+        );
+        assert!(
+            p.message.starts_with(
+                "“\u{2068}Bot\u{2069}” asks to type text.\n\nOn: the whole screen.\n\n\
+                 Your workspace asks you to approve each action like this."
+            ),
+            "{}",
+            p.message
+        );
+        assert!(
+            p.message.ends_with(
+                "The text, as the agent wrote it, each line after “│”:\n│ rm -rf⟨U+202E⟩\n│ File: x"
+            ),
+            "{}",
+            p.message
+        );
+        let vi = ask("keyboard.type", typed, Locale::Vi);
+        assert_eq!(vi.title, "Cho phép thao tác này?");
+        assert!(vi
+            .message
+            .contains("xin gõ văn bản.\n\nPhạm vi: toàn bộ màn hình."));
+        assert!(vi.message.ends_with("│ rm -rf⟨U+202E⟩\n│ File: x"));
+
+        let keys = ApprovalPreview {
+            keys: Some(vec!["ctrl".into(), "l".into()]),
+            ..ApprovalPreview::default()
+        };
+        let p = ask("keyboard.key", keys, Locale::En);
+        assert!(p.message.contains("Keys: ctrl + l"), "{}", p.message);
+        let app = ApprovalPreview {
+            app_id: Some("com.example.Fixture".into()),
+            ..ApprovalPreview::default()
+        };
+        let p = ask("apps.open", app, Locale::Vi);
+        assert!(p.message.contains("Ứng dụng: com.example.Fixture"));
+        let p = ask("pointer.click", ApprovalPreview::default(), Locale::En);
+        assert!(p.message.contains("asks to click."));
+        assert!(p
+            .message
+            .contains("This prompt cannot show where on the screen."));
+        let p = ask("clipboard.read", ApprovalPreview::default(), Locale::En);
+        assert!(p
+            .message
+            .contains("asks to read what you copied (the clipboard)."));
     }
 
     #[test]
