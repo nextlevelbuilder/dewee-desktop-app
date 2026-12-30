@@ -720,6 +720,7 @@ dependencies = [
  "dewee-provider-files",
  "dewee-provider-linux",
  "dewee-provider-macos",
+ "dewee-provider-windows",
  "dewee-relay-url",
  "ed25519-dalek",
  "getrandom 0.2.17",

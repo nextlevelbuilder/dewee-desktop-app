@@ -1,0 +1,151 @@
+//! The real broker binary on a Windows desktop: the Windows provider behind `hello`, the
+//! install key in the Credential Manager, and the global stop hotkey.
+//!
+//! It registers that hotkey, presses it, and writes a credential (removed again), so it runs
+//! only with `DEWEE_SELFTEST=1`, on a desktop nobody is using. It needs no Gateway.
+#![cfg(all(windows, feature = "staging-build"))]
+
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
+
+const BROKER: &str = env!("CARGO_BIN_EXE_dewee-device-broker");
+const BUILD: &str = "app.dewee.desktop.ci-broker-check";
+const PATIENCE: Duration = Duration::from_secs(30);
+
+struct Broker {
+    child: Child,
+    input: ChildStdin,
+    lines: Receiver<String>,
+}
+
+impl Broker {
+    fn start() -> Self {
+        let mut child = Command::new(BROKER)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("the broker starts");
+        let input = child.stdin.take().expect("stdin");
+        let output = BufReader::new(child.stdout.take().expect("stdout"));
+        let (tx, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in output.lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            child,
+            input,
+            lines,
+        }
+    }
+
+    fn send(&mut self, message: Value) {
+        writeln!(self.input, "{message}").expect("the broker reads");
+    }
+
+    fn next(&self) -> Value {
+        let line = self
+            .lines
+            .recv_timeout(PATIENCE)
+            .expect("the broker answers");
+        println!("broker: {line}");
+        serde_json::from_str(&line).expect("one JSON object per line")
+    }
+
+    fn hello(&mut self, data_dir: &std::path::Path) -> Value {
+        self.send(json!({
+            "type": "hello",
+            "build": BUILD,
+            "platform": "windows",
+            "data_dir": data_dir.to_str().expect("a Unicode path"),
+            "server_switch_on": true,
+            "device_opt_in": true,
+        }));
+        self.next()
+    }
+
+    fn public_key(&mut self) -> String {
+        self.send(json!({ "type": "public_key" }));
+        let answer = self.next();
+        assert_eq!(answer["type"], "public_key", "{answer}");
+        answer["key"].as_str().expect("a key").to_owned()
+    }
+
+    fn shutdown(mut self) {
+        self.send(json!({ "type": "shutdown" }));
+        let status = self.child.wait().expect("the broker ends");
+        assert!(status.success(), "{status}");
+    }
+}
+
+impl Drop for Broker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn forget_install_key() {
+    // The Credential Manager's name for the entry: the user, then the service.
+    let target = format!("computer-use-install-key.{BUILD}");
+    let _ = Command::new("cmdkey")
+        .arg(format!("/delete:{target}"))
+        .stdout(Stdio::null())
+        .status();
+}
+
+#[test]
+fn the_broker_is_ready_keeps_its_key_and_stops_on_the_hotkey() {
+    if std::env::var("DEWEE_SELFTEST").as_deref() != Ok("1") {
+        println!("skipped: set DEWEE_SELFTEST=1 on a desktop nobody is using");
+        return;
+    }
+    let data = tempfile::tempdir().expect("a data folder");
+    forget_install_key();
+
+    let mut broker = Broker::start();
+    let ready = broker.hello(data.path());
+    assert_eq!(ready["type"], "ready", "{ready}");
+    assert_eq!(ready["reads_windows"], true, "{ready}");
+    let actions = ready["actions"].as_array().expect("actions");
+    for action in [
+        "screen.capture",
+        "keyboard.type",
+        "pointer.click",
+        "apps.open",
+    ] {
+        assert!(actions.iter().any(|a| a == action), "{action}: {ready}");
+    }
+    let key = broker.public_key();
+    assert!(key.starts_with("ed25519:"), "{key}");
+
+    // Ctrl+Alt+Shift+Period, as the person would press it.
+    let pressed = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            "Add-Type -AssemblyName System.Windows.Forms; \
+             [System.Windows.Forms.SendKeys]::SendWait('^%+.')",
+        ])
+        .status()
+        .expect("powershell runs");
+    assert!(pressed.success());
+    let state = broker.next();
+    assert_eq!(state["type"], "state", "{state}");
+    assert_eq!(state["stopped"], true, "{state}");
+    broker.shutdown();
+
+    // A later start of this build reads the same key back.
+    let mut again = Broker::start();
+    let ready = again.hello(data.path());
+    assert_eq!(ready["type"], "ready", "{ready}");
+    assert_eq!(again.public_key(), key);
+    again.shutdown();
+    forget_install_key();
+}

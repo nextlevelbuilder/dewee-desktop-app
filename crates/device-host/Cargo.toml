@@ -63,6 +63,9 @@ objc2 = { version = "0.6", default-features = false, features = ["std"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 dewee-provider-linux = { path = "../provider-linux" }
 
+[target.'cfg(windows)'.dependencies]
+dewee-provider-windows = { path = "../provider-windows" }
+
 [dev-dependencies]
 dewee-desktop-control = { path = "../desktop-control", features = ["fake"] }
 tempfile = "3"

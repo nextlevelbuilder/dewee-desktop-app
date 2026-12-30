@@ -126,7 +126,7 @@ pub struct Hello {
     /// [`MAX_BUILD_CHARS`] ASCII letters, digits, `.`, `-` or `_`. It also names the
     /// secure-store service that holds this build's install key.
     pub build: String,
-    /// The host's OS, `macos` or `linux`; it must be the broker's own.
+    /// The host's OS, `macos`, `linux` or `windows`; it must be the broker's own.
     pub platform: String,
     /// An absolute directory the broker keeps its grant journal in, created if missing.
     pub data_dir: PathBuf,
