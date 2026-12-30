@@ -8,23 +8,23 @@ on:
   pull_request:
     branches: [dev, main]
     paths:
-      - 'crates/Cargo.lock'
-      - 'crates/protocol/**'
-      - 'crates/device-broker/**'
-      - 'crates/device-host/**'
-      - 'crates/desktop-control/**'
-      - 'crates/provider-shared/**'
-      - 'crates/provider-linux/**'
-      - 'crates/provider-macos/**'
-      - '.github/workflows/computer-use-vm.yml'
+      - "crates/Cargo.lock"
+      - "crates/protocol/**"
+      - "crates/device-broker/**"
+      - "crates/device-host/**"
+      - "crates/desktop-control/**"
+      - "crates/provider-shared/**"
+      - "crates/provider-linux/**"
+      - "crates/provider-macos/**"
+      - ".github/workflows/computer-use-vm.yml"
   workflow_dispatch:
     inputs:
       trials:
         description: Stop-latency trials per scenario and load
-        default: '40'
+        default: "40"
       appimage_tag:
         description: Release whose AppImage to start (empty for the newest published beta)
-        default: ''
+        default: ""
 
 permissions:
   contents: read
@@ -65,8 +65,8 @@ jobs:
         working-directory: crates
         timeout-minutes: 30
         env:
-          DEWEE_SELFTEST: '1'
-          DEWEE_SELFTEST_PARITY: '1'
+          DEWEE_SELFTEST: "1"
+          DEWEE_SELFTEST_PARITY: "1"
           DEWEE_SELFTEST_PYTHON: /usr/bin/python3
           DEWEE_SELFTEST_REPORT: ${{ runner.temp }}/computer-use-linux.md
           XDG_SESSION_TYPE: x11
@@ -116,8 +116,8 @@ jobs:
         working-directory: crates
         timeout-minutes: 35
         env:
-          DEWEE_SELFTEST: '1'
-          DEWEE_SELFTEST_PARITY: '1'
+          DEWEE_SELFTEST: "1"
+          DEWEE_SELFTEST_PARITY: "1"
           DEWEE_SELFTEST_OPEN_APP: com.apple.calculator
           DEWEE_SELFTEST_REPORT: ${{ runner.temp }}/computer-use-macos.md
         run: |
