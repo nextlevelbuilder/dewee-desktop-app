@@ -1,4 +1,4 @@
-import type { DraftAccount, DraftStore, StoredDraft } from "@dewee/app-core";
+import { DRAFT_MAX_AGE_MS, type DraftAccount, type DraftStore, type StoredDraft } from "@dewee/app-core";
 
 /**
  * Drafts kept across restarts in IndexedDB, one record each, encrypted with an AES-GCM key that
@@ -6,7 +6,8 @@ import type { DraftAccount, DraftStore, StoredDraft } from "@dewee/app-core";
  * named only by digest; the ids are inside the ciphertext.
  *
  * What this protects against is someone reading the stored records, not script running on this
- * origin or someone holding the whole browser profile.
+ * origin or someone holding the whole browser profile. Each record also carries when it was last
+ * written, so one older than `DRAFT_MAX_AGE_MS` is deleted even if its account never returns.
  *
  * Every purge moves the account's epoch on. A tab writes only under the epoch it loaded, so a tab
  * that has not yet heard of a sign-out in another one cannot put the drafts back.
@@ -22,6 +23,8 @@ interface Row {
   draft: string;
   iv: Uint8Array<ArrayBuffer>;
   data: ArrayBuffer;
+  /** When it was last written. */
+  at: number;
 }
 
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -105,9 +108,24 @@ export function createWebDraftStore(factory: IDBFactory = indexedDB): DraftStore
     additionalData: bytes(`${account}\n${draft}`),
   });
 
+  /** Deletes what any account left longer ago than drafts are kept. */
+  async function sweep(db: IDBDatabase): Promise<void> {
+    const tx = db.transaction(DRAFTS, "readwrite");
+    const done = finished(tx);
+    const cursor = tx.objectStore(DRAFTS).openCursor();
+    cursor.onsuccess = () => {
+      const found = cursor.result;
+      if (!found) return;
+      if (Date.now() - (found.value as Row).at > DRAFT_MAX_AGE_MS) found.delete();
+      found.continue();
+    };
+    await done;
+  }
+
   return {
     async load(who) {
       const db = await open();
+      await sweep(db).catch((error: unknown) => console.warn("Old saved drafts were not deleted", error));
       const account = await accountDigest(who);
       const secretKey = await key(db);
       const tx = db.transaction([DRAFTS, EPOCHS]);
@@ -139,7 +157,7 @@ export function createWebDraftStore(factory: IDBFactory = indexedDB): DraftStore
           const draft = await digest(item.key);
           const iv = crypto.getRandomValues(new Uint8Array(12));
           const data = await crypto.subtle.encrypt(params(account, draft, iv), secretKey, bytes(JSON.stringify(item)));
-          return { account, draft, iv, data };
+          return { account, draft, iv, data, at: Date.now() };
         }),
       );
       const gone = await Promise.all(remove.map(digest));

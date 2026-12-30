@@ -55,4 +55,16 @@ describe("the web draft store", () => {
     await leaving.apply(account, [draft], []);
     expect(await leaving.load(account)).toEqual([draft]);
   });
+
+  it("deletes a draft past its age, though its account never comes back", async () => {
+    const factory = new IDBFactory();
+    const first = createWebDraftStore(factory);
+    await first.load(account);
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    await first.apply(account, [draft], []);
+    now.mockReturnValue(1_000 + 31 * 24 * 60 * 60 * 1000);
+    await createWebDraftStore(factory).load(other);
+    expect(await rows(factory)).toBe("");
+    now.mockRestore();
+  });
 });

@@ -208,8 +208,11 @@ async function load(from: DraftStore, saved: Saved): Promise<void> {
       saved.drafts.set(key, "");
     } else if (restoreDraft(key, draft.text, draft.note)) {
       saved.drafts.set(key, signature(draft.text, draft.note));
+    } else {
+      // Written or cleared before the load answered: what is in memory stands, so the next write
+      // saves it over this record, or removes the record when nothing is left.
+      saved.drafts.set(key, "");
     }
-    // Written again before the load answered: that text stands, and is saved over this record.
   }
   saved.ready = true;
   schedule();

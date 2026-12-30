@@ -163,6 +163,24 @@ describe("drafts kept on the device", () => {
     expect(disk.saved()).toEqual(["newer"]);
   });
 
+  it("come back after a slow read, though an empty composer opened meanwhile", async () => {
+    disk.rows(TEST_ACCOUNT).set(key(), JSON.stringify({ text: "saved", note: "", at: Date.now() }));
+    const loading = restoreDrafts(TEST_ACCOUNT);
+    writeDraft(key(), "s", "");
+    await loading;
+    expect(peekDraft(key(), "s")).toBe("saved");
+  });
+
+  it("do not come back once replaced and cleared while they loaded", async () => {
+    disk.rows(TEST_ACCOUNT).set(key(), JSON.stringify({ text: "saved", note: "", at: Date.now() }));
+    const loading = restoreDrafts(TEST_ACCOUNT);
+    writeDraft(key(), "s", "newer");
+    writeDraft(key(), "s", "");
+    await loading;
+    await flushDrafts();
+    expect(disk.saved()).toEqual([]);
+  });
+
   it("do not keep the app closed when the store fails", async () => {
     configureDraftStore({ ...disk.store(), load: () => Promise.reject(new Error("locked")) });
     vi.spyOn(console, "warn").mockImplementation(() => {});

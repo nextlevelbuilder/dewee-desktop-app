@@ -347,8 +347,11 @@ pub async fn auth_sign_out(
 ) -> Result<Option<SignedOutNotice>, AuthError> {
     let notice = session.auth()?.sign_out(&account_id).await?;
     // The host deletes the account's saved drafts itself, whatever the page does next.
-    if let Err(error) = drafts.purge(&account_id) {
-        eprintln!("Sign-out: the saved drafts were not deleted: {error:?}");
+    let drafts = Arc::clone(&drafts);
+    match tauri::async_runtime::spawn_blocking(move || drafts.purge(&account_id)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => eprintln!("Sign-out: the saved drafts were not deleted: {error:?}"),
+        Err(error) => eprintln!("Sign-out: the saved drafts were not deleted: {error}"),
     }
     Ok(notice)
 }

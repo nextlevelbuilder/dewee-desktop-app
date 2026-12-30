@@ -11,6 +11,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use aws_lc_rs::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -27,6 +28,8 @@ const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_KEY: usize = 2048;
 const FOLDER: &str = "drafts";
 const KEY_BYTES: usize = 32;
+/// How long an untouched file is kept, as long as the WebView restores a draft.
+const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Draft {
@@ -225,9 +228,17 @@ impl Drafts {
     /// Deletes what is kept for `account` and its key, so nothing of it can be read again.
     pub fn purge(&self, account: &str) -> Result<(), DraftError> {
         let path = self.path(account)?;
-        let mut opened = self.lock();
+        self.purge_locked(&mut self.lock(), account, &path)
+    }
+
+    fn purge_locked(
+        &self,
+        opened: &mut HashMap<String, Opened>,
+        account: &str,
+        path: &Path,
+    ) -> Result<(), DraftError> {
         opened.remove(account);
-        let file = remove_file(&path)
+        let file = remove_file(path)
             .and_then(|()| remove_file(&path.with_extension("part")))
             .map_err(|_| DraftError::Unavailable);
         // The key goes even when the file could not: without it the file cannot be read.
@@ -237,6 +248,40 @@ impl Drafts {
             .map_err(|_| DraftError::Unavailable);
         file.and(key)
     }
+
+    /// Deletes what any account left untouched for longer than drafts are kept, so an account
+    /// that never comes back (its sign-in revoked, say) leaves nothing behind. An account read
+    /// in this run is left to its own writes.
+    pub fn sweep(&self, now: SystemTime) {
+        let Some(files) = self.folder.as_ref().and_then(|dir| fs::read_dir(dir).ok()) else {
+            return;
+        };
+        for file in files.flatten() {
+            let name = file.file_name();
+            let Some((account, "bin" | "part")) =
+                name.to_str().and_then(|name| name.split_once('.'))
+            else {
+                continue;
+            };
+            let old = file
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|at| now.duration_since(at).ok())
+                .is_some_and(|age| age > MAX_AGE);
+            let Ok(path) = self.path(account) else {
+                continue;
+            };
+            // Held from the check to the delete, so no read of this account lands between.
+            let mut opened = self.lock();
+            if !old || opened.contains_key(account) {
+                continue;
+            }
+            if let Err(error) = self.purge_locked(&mut opened, account, &path) {
+                eprintln!("Drafts: old saved drafts were not deleted: {error:?}");
+            }
+        }
+    }
 }
 
 /// Entries under the app's identifier, as the sign-in's are.
@@ -244,7 +289,10 @@ pub fn for_app(app: &AppHandle) -> Arc<Drafts> {
     // Leaked once, at start, for the `'static` name the store keeps.
     let service: &'static str = Box::leak(app.config().identifier.clone().into_boxed_str());
     let folder = app.path().app_data_dir().ok().map(|dir| dir.join(FOLDER));
-    Arc::new(Drafts::new(folder, Box::new(KeyringStore::new(service))))
+    let drafts = Arc::new(Drafts::new(folder, Box::new(KeyringStore::new(service))));
+    let old = Arc::clone(&drafts);
+    tauri::async_runtime::spawn_blocking(move || old.sweep(SystemTime::now()));
+    drafts
 }
 
 /// Runs disk and secure store work away from the main thread.
@@ -383,6 +431,26 @@ mod tests {
             Err(DraftError::Denied)
         );
         assert_eq!(drafts.open(B), Ok(vec![draft("k", "words")]));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_file_left_past_its_age_goes_with_its_key_unless_it_is_in_use() {
+        let dir = folder("sweep");
+        let keys = Memory::default();
+        let first = Drafts::new(Some(dir.clone()), Box::new(keys.clone()));
+        first.open(A).unwrap();
+        first.apply(A, vec![draft("k", "words")], vec![]).unwrap();
+        let later = SystemTime::now() + MAX_AGE + Duration::from_secs(60);
+        first.sweep(later);
+        assert!(dir.join(format!("{A}.bin")).exists());
+
+        let again = Drafts::new(Some(dir.clone()), Box::new(keys.clone()));
+        again.sweep(SystemTime::now());
+        assert!(dir.join(format!("{A}.bin")).exists());
+        again.sweep(later);
+        assert!(!dir.join(format!("{A}.bin")).exists());
+        assert!(!keys.entries.lock().unwrap().contains_key(&key_entry(A)));
         let _ = fs::remove_dir_all(dir);
     }
 

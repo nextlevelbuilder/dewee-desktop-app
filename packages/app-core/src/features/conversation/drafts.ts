@@ -98,7 +98,8 @@ export function adoptDraft(verified: string | null, scopedKey: string): string {
 export function writeDraft(verified: string | null, scopedKey: string, text: string): void {
   if (verified) {
     scoped.delete(scopedKey);
-    written.add(verified);
+    // A composer that opens empty writes nothing: it must not stand in for a draft still loading.
+    if (text || kept.has(verified)) written.add(verified);
     put(kept, verified, text);
   } else put(scoped, scopedKey, text);
 }
