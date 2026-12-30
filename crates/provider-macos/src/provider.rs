@@ -12,10 +12,11 @@ use dewee_device_broker::{LaneState, Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
 pub use dewee_provider_shared::{app_id, is_unbundled, unbundled_app_id};
 use dewee_provider_shared::{
-    cursor_pixel, hit_allowed, keys_allowed, plan_capture, ActionWatch, Drag, OwnProcesses,
+    cursor_pixel, drag_path, hit_allowed, keys_allowed, plan_capture, ActionWatch, Drag,
+    OwnProcesses, DRAG_STEPS,
 };
 use std::collections::hash_map::DefaultHasher;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -26,15 +27,26 @@ pub const PROVIDER_NAME: &str = "macos-native";
 const DRAG_STEP_MS: u64 = 8;
 /// Longest single sleep of `observe.wait`, so a stop ends it early.
 const WAIT_SLICE_MS: u64 = 50;
+/// Before a scroll, how often the cursor is read, and how long between two readings, until
+/// it is where the pointer was moved to.
+const ARRIVAL_CHECKS: u32 = 20;
+const ARRIVAL_POLL_MS: u64 = 5;
+/// How far, in points, the cursor may read from where it was moved to: the window server
+/// keeps it on a whole pixel.
+const ARRIVAL_SLACK: f64 = 2.0;
 
 /// The macOS provider: ScreenCaptureKit captures, CGEvent input from a private event
 /// source, AX window focus. Reach it only through `ControlSession`.
 ///
 /// Input lands only where the command's [`FocusConstraint`] allows: the focused window is
 /// checked before every key event, modifier and typed chunk, and the window under the point
-/// before every pointer event. Under a `window:` or `app:` constraint, events are also
-/// posted to that app's process only, so a focus change between the check and the event
-/// cannot carry them elsewhere; only a whole-computer constraint posts to the session.
+/// before every pointer event. Under a `window:` or `app:` constraint, keys and text are
+/// also posted to that app's process only, so a focus change between the check and the
+/// event cannot carry them elsewhere. Pointer events cannot be: one posted to a process
+/// names no window, and no view receives it. They go to the login session under every
+/// constraint, so the check of the window under the point, made just before each event, is
+/// what keeps them off other windows; and a constrained drag starts only when its whole path
+/// is over windows it may touch.
 ///
 /// A stop of the lane given to [`MacProvider::interrupt_on`] ends an action between two
 /// events, and so does the person using the mouse or keyboard after the action began, where
@@ -47,10 +59,10 @@ pub struct MacProvider<B: Backend> {
     backend: B,
     /// Keys pressed and not yet released, with the process they were posted to.
     held_keys: BTreeMap<u16, Option<i32>>,
-    /// Buttons pressed and not yet released, with the process they were posted to.
-    held_buttons: BTreeMap<MouseButton, Option<i32>>,
-    /// Where this provider last put the pointer. Events posted to one app's process move
-    /// no cursor, so a button is released here, not where the cursor is.
+    /// Buttons pressed and not yet released.
+    held_buttons: BTreeSet<MouseButton>,
+    /// Where this provider last put the pointer. A button is released here, not where the
+    /// cursor is: the person may have moved it over another window.
     pointer: Option<OsPoint>,
     interrupt: Option<Arc<StopLane>>,
     /// Processes whose windows input never reaches: Dewee Desktop and this broker.
@@ -64,7 +76,7 @@ const SYSTEM_ALERTS: &str = "com.apple.UserNotificationCenter";
 /// Where an action stands: before any input was sent, a refusal means nothing happened.
 struct Progress {
     started: bool,
-    /// The process every event of the action is posted to; `None` posts to the session.
+    /// The process the action's keys and text are posted to; `None` posts to the session.
     to: Option<i32>,
     /// Whether the person takes over while it runs.
     person: ActionWatch,
@@ -86,7 +98,7 @@ impl<B: Backend> MacProvider<B> {
         Self {
             backend,
             held_keys: BTreeMap::new(),
-            held_buttons: BTreeMap::new(),
+            held_buttons: BTreeSet::new(),
             pointer: None,
             interrupt: None,
             own: OwnProcesses::of_this_process(),
@@ -261,7 +273,7 @@ impl<B: Backend> MacProvider<B> {
     /// Posts one event and tracks what it holds. A failure after any input was sent is an
     /// unknown outcome.
     fn post(&mut self, event: InputEvent, progress: &mut Progress) -> Result<(), ProviderError> {
-        if let Err(e) = self.backend.post(&event, progress.to) {
+        if let Err(e) = self.backend.post(&event, route(&event, progress.to)) {
             if progress.started {
                 return Err(self.abort(progress));
             }
@@ -272,7 +284,7 @@ impl<B: Backend> MacProvider<B> {
         self.note_pointer(&event);
         match event {
             InputEvent::MouseDown { button, .. } => {
-                self.held_buttons.insert(button, progress.to);
+                self.held_buttons.insert(button);
             }
             InputEvent::MouseUp { button, .. } => {
                 self.held_buttons.remove(&button);
@@ -306,9 +318,9 @@ impl<B: Backend> MacProvider<B> {
     }
 
     /// Moves the pointer with the button held, unchecked; a drag's step.
-    fn drag_to(&mut self, at: OsPoint, to: Option<i32>) -> Result<(), ProviderError> {
+    fn drag_to(&mut self, at: OsPoint) -> Result<(), ProviderError> {
         let event = InputEvent::MouseDrag { at };
-        self.backend.post(&event, to)?;
+        self.backend.post(&event, None)?;
         self.note_pointer(&event);
         Ok(())
     }
@@ -448,6 +460,7 @@ impl<B: Backend> MacProvider<B> {
                 provider: self,
                 focus,
                 progress,
+                to,
             },
             from,
             to,
@@ -464,10 +477,28 @@ impl<B: Backend> MacProvider<B> {
         self.guard_point(focus, at, &progress)?;
         self.post(InputEvent::MouseMove { at }, &mut progress)?;
         if let Some((dx, dy)) = scroll {
+            // A scroll goes to the window under the cursor, so the cursor has to be there,
+            // and what is under it is checked too.
+            let cursor = self.arrived(at, &progress)?;
+            self.guard_point(focus, cursor, &progress)?;
             self.guard_point(focus, at, &progress)?;
-            self.post(InputEvent::Scroll { dx, dy }, &mut progress)?;
+            self.post(InputEvent::Scroll { at, dx, dy }, &mut progress)?;
         }
         Ok(())
+    }
+
+    /// Where the cursor is once it has arrived at `at`; the action fails when it does not.
+    fn arrived(&mut self, at: OsPoint, progress: &Progress) -> Result<OsPoint, ProviderError> {
+        for _ in 0..ARRIVAL_CHECKS {
+            let near = self.backend.cursor().filter(|c| {
+                (c.x - at.x).abs() <= ARRIVAL_SLACK && (c.y - at.y).abs() <= ARRIVAL_SLACK
+            });
+            if let Some(cursor) = near {
+                return Ok(cursor);
+            }
+            self.backend.sleep_ms(ARRIVAL_POLL_MS);
+        }
+        Err(self.abort(progress))
     }
 
     fn wait(&mut self, ms: u64) {
@@ -527,6 +558,19 @@ impl<B: Backend> MacProvider<B> {
             transform: plan.transform,
             cursor,
         })
+    }
+}
+
+/// Where `event` is posted: keys and text to `to`, the constrained app's process; pointer
+/// events to the login session, as one posted to a process reaches no view.
+fn route(event: &InputEvent, to: Option<i32>) -> Option<i32> {
+    match event {
+        InputEvent::KeyDown { .. } | InputEvent::KeyUp { .. } | InputEvent::Unicode { .. } => to,
+        InputEvent::MouseMove { .. }
+        | InputEvent::MouseDown { .. }
+        | InputEvent::MouseUp { .. }
+        | InputEvent::MouseDrag { .. }
+        | InputEvent::Scroll { .. } => None,
     }
 }
 
@@ -820,15 +864,15 @@ impl<B: Backend> DesktopProvider for MacProvider<B> {
             .pointer
             .or_else(|| self.backend.cursor())
             .unwrap_or(OsPoint { x: 0.0, y: 0.0 });
-        for (button, to) in std::mem::take(&mut self.held_buttons) {
+        for button in std::mem::take(&mut self.held_buttons) {
             let up = InputEvent::MouseUp {
                 button,
                 at,
                 clicks: 1,
                 flags: Flags::default(),
             };
-            // Best effort, where it was pressed: one failure must not keep the rest held.
-            let _ = self.backend.post(&up, to);
+            // Best effort: one failure must not keep the rest held.
+            let _ = self.backend.post(&up, None);
         }
         for (code, to) in std::mem::take(&mut self.held_keys) {
             let up = InputEvent::KeyUp {
@@ -909,6 +953,8 @@ struct Dragging<'a, B: Backend> {
     provider: &'a mut MacProvider<B>,
     focus: &'a FocusConstraint,
     progress: Progress,
+    /// The drop point.
+    to: OsPoint,
 }
 
 impl<B: Backend> Drag for Dragging<'_, B> {
@@ -922,9 +968,18 @@ impl<B: Backend> Drag for Dragging<'_, B> {
 
     fn press(&mut self, from: OsPoint) -> Result<(), ProviderError> {
         let p = &mut *self.provider;
+        // With the button held, the steps are real pointer movement over whatever lies on
+        // the way, and a drag and drop may be released there by a stop: under a constraint,
+        // nothing but what it allows may be on the path.
+        if *self.focus != FocusConstraint::Device {
+            for at in drag_path(from, self.to, DRAG_STEPS) {
+                p.guard_point(self.focus, at, &self.progress)?;
+            }
+        }
         p.guard_point(self.focus, from, &self.progress)?;
         p.post(InputEvent::MouseMove { at: from }, &mut self.progress)?;
-        p.yield_to_person(&self.progress)?;
+        // The move may have raised something under the pointer, such as a tooltip.
+        p.guard_point(self.focus, from, &self.progress)?;
         let down = InputEvent::MouseDown {
             button: MouseButton::Left,
             at: from,
@@ -956,7 +1011,7 @@ impl<B: Backend> Drag for Dragging<'_, B> {
 
     fn step(&mut self, at: OsPoint) -> Result<(), ProviderError> {
         self.provider
-            .drag_to(at, self.progress.to)
+            .drag_to(at)
             .map_err(|_| ProviderError::FailedAfterStart)
     }
 
@@ -971,7 +1026,7 @@ impl<B: Backend> Drag for Dragging<'_, B> {
     }
 
     fn drop_back(&mut self, from: OsPoint, reason: ProviderError) -> ProviderError {
-        let _ = self.provider.drag_to(from, self.progress.to);
+        let _ = self.provider.drag_to(from);
         self.abort(reason)
     }
 

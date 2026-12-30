@@ -71,6 +71,8 @@ pub enum InputEvent {
     },
     /// Scroll by whole lines; positive `dx` scrolls right, positive `dy` down.
     Scroll {
+        /// Where the pointer is.
+        at: OsPoint,
         /// Horizontal lines.
         dx: i32,
         /// Vertical lines.

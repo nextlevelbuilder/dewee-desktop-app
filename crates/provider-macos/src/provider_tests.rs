@@ -55,7 +55,12 @@ struct TestBackend {
     /// After this many posted events, a permission prompt comes up.
     prompt_after: Option<usize>,
     captures: Vec<CaptureRequest>,
+    /// The cursor. Mouse events posted to the session move it.
     cursor: Option<OsPoint>,
+    /// Posted events do not move the cursor.
+    cursor_stuck: bool,
+    /// After this many posted events, this window lies above every other.
+    covers_after: Option<(usize, StackedWindow)>,
     clipboard: Option<String>,
     activated: Vec<AppId>,
     opened: Vec<AppId>,
@@ -235,6 +240,21 @@ impl Backend for TestBackend {
         self.posted.push(event.clone());
         self.delivered.push(to);
         let n = self.posted.len();
+        if let (None, false) = (to, self.cursor_stuck) {
+            if let InputEvent::MouseMove { at }
+            | InputEvent::MouseDrag { at }
+            | InputEvent::MouseDown { at, .. }
+            | InputEvent::MouseUp { at, .. } = event
+            {
+                self.cursor = Some(*at);
+            }
+        }
+        if let Some((after, window)) = self.covers_after.clone() {
+            if n >= after {
+                self.covers_after = None;
+                self.overlays.push(window);
+            }
+        }
         if let Some((after, to)) = self.focus_moves.clone() {
             if n >= after {
                 self.focus_moves = None;
@@ -609,8 +629,9 @@ fn released_at(p: &MacProvider<TestBackend>) -> OsPoint {
 fn a_stop_during_a_drag_releases_where_the_provider_last_put_the_pointer() {
     let lane = Arc::new(StopLane::new());
     let mut p = MacProvider::new(TestBackend::new()).interrupt_on(Arc::clone(&lane));
-    // Posted to the fixture's process, the events moved no cursor: it is elsewhere.
+    // The person holds the mouse elsewhere: the events leave the cursor there.
     p.backend.cursor = Some(OsPoint { x: 5.0, y: 5.0 });
+    p.backend.cursor_stuck = true;
     // Stopped after the move, the press and two steps.
     p.backend.stop_after = Some((4, Arc::clone(&lane)));
     let to = OsPoint { x: 300.0, y: 300.0 };
@@ -762,13 +783,13 @@ fn a_failed_post_after_a_press_releases_it_and_the_outcome_is_unknown() {
 #[test]
 fn release_all_lets_go_of_what_is_held_even_when_dropped() {
     let mut p = provider();
-    p.held_buttons.insert(MouseButton::Left, Some(FIXTURE_PID));
-    p.held_keys.insert(0x37, None);
+    p.held_buttons.insert(MouseButton::Left);
+    p.held_keys.insert(0x37, Some(FIXTURE_PID));
     p.release_all();
     assert!(held_nothing(&p));
     assert_eq!(p.backend.posted.len(), 2);
-    // Each is released where it was pressed.
-    assert_eq!(p.backend.delivered, [Some(FIXTURE_PID), None]);
+    // Each is released where it was pressed: a button in the session, a key in its process.
+    assert_eq!(p.backend.delivered, [None, Some(FIXTURE_PID)]);
     p.release_all();
     assert_eq!(p.backend.posted.len(), 2);
 }
@@ -1013,7 +1034,7 @@ fn a_wait_sleeps_in_slices_and_ends_early_on_a_stop() {
 }
 
 #[test]
-fn input_under_an_app_or_window_constraint_goes_to_that_app_s_process_only() {
+fn keys_and_text_under_an_app_or_window_constraint_go_to_that_app_s_process_only() {
     let mut p = provider();
     p.perform(&key(&["cmd", "s"]), &[], &on_app(FIXTURE))
         .unwrap();
@@ -1029,6 +1050,146 @@ fn input_under_an_app_or_window_constraint_goes_to_that_app_s_process_only() {
     p.perform(&type_text("hi"), &[], &FocusConstraint::Device)
         .unwrap();
     assert!(p.backend.delivered[before..].iter().all(Option::is_none));
+}
+
+/// Every kind of pointer action, with the points it takes.
+fn pointer_actions() -> [(DesktopAction, Vec<OsPoint>); 4] {
+    let to = OsPoint { x: 300.0, y: 300.0 };
+    let scroll = DesktopAction::PointerScroll {
+        capture: capture_id(),
+        at: PixelPoint { x: 0, y: 0 },
+        dx: 0,
+        dy: 3,
+    };
+    let moved = DesktopAction::PointerMove {
+        capture: capture_id(),
+        at: PixelPoint { x: 0, y: 0 },
+    };
+    [
+        (moved, vec![IN_FIXTURE]),
+        (click(Button::Right, 2, vec![]), vec![IN_FIXTURE]),
+        (scroll, vec![IN_FIXTURE]),
+        (drag_action(), vec![IN_FIXTURE, to]),
+    ]
+}
+
+/// Another app's window over `b`, above every other.
+fn other_window_over(b: Bounds) -> StackedWindow {
+    StackedWindow {
+        id: WindowId::new("900").unwrap(),
+        app: Some(AppId::new(OTHER).unwrap()),
+        bounds: b,
+    }
+}
+
+#[test]
+fn pointer_events_under_a_constraint_go_to_the_session_where_a_view_receives_them() {
+    for focus in [on_window("10"), on_app(FIXTURE)] {
+        for (action, points) in pointer_actions() {
+            let mut p = provider();
+            p.perform(&action, &points, &focus).unwrap();
+            assert!(!p.backend.posted.is_empty(), "{action:?}");
+            assert!(
+                p.backend.delivered.iter().all(Option::is_none),
+                "{action:?}"
+            );
+            assert!(held_nothing(&p));
+        }
+    }
+    // A modifier of a click is a key event, which goes to the app's process.
+    let mut p = provider();
+    let shift_click = click(Button::Left, 1, vec![Modifier::Shift]);
+    p.perform(&shift_click, &[IN_FIXTURE], &on_window("10"))
+        .unwrap();
+    for (event, to) in p.backend.posted.iter().zip(&p.backend.delivered) {
+        let key = matches!(event, InputEvent::KeyDown { .. } | InputEvent::KeyUp { .. });
+        assert_eq!(*to, key.then_some(FIXTURE_PID), "{event:?}");
+    }
+}
+
+#[test]
+fn a_covered_target_receives_no_pointer_event_at_all() {
+    for focus in [on_window("10"), on_app(FIXTURE)] {
+        for (action, points) in pointer_actions() {
+            let mut p = provider();
+            p.backend.overlays = vec![other_window_over(bounds(0, 0, 1440, 900))];
+            let r = p.perform(&action, &points, &focus);
+            assert_eq!(r, Err(ProviderError::TargetGone), "{action:?}");
+            assert!(p.backend.posted.is_empty(), "{action:?}");
+        }
+    }
+    // Another window of the same app over the point: the grant names one window.
+    let mut p = provider();
+    let mut sibling = other_window_over(bounds(0, 0, 1440, 900));
+    sibling.app = Some(AppId::new(FIXTURE).unwrap());
+    p.backend.overlays = vec![sibling];
+    let left = click(Button::Left, 1, vec![]);
+    let r = p.perform(&left, &[IN_FIXTURE], &on_window("10"));
+    assert_eq!(r, Err(ProviderError::TargetGone));
+    assert!(p.backend.posted.is_empty());
+}
+
+#[test]
+fn a_window_that_appears_between_two_clicks_is_not_clicked() {
+    let mut p = provider();
+    // The move, the first press and release go out; then a window covers the point.
+    p.backend.covers_after = Some((3, other_window_over(bounds(0, 0, 1440, 900))));
+    let double = click(Button::Left, 2, vec![]);
+    let r = p.perform(&double, &[IN_FIXTURE], &on_window("10"));
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    assert_eq!(p.backend.posted.len(), 3, "{:?}", p.backend.posted);
+    assert!(held_nothing(&p));
+}
+
+#[test]
+fn a_window_the_move_raised_is_not_pressed_on() {
+    let mut p = provider();
+    p.backend.covers_after = Some((1, other_window_over(bounds(0, 0, 1440, 900))));
+    let to = OsPoint { x: 300.0, y: 300.0 };
+    let r = p.perform(&drag_action(), &[IN_FIXTURE, to], &on_window("10"));
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    assert_eq!(p.backend.posted, [InputEvent::MouseMove { at: IN_FIXTURE }]);
+}
+
+#[test]
+fn a_constrained_drag_whose_path_crosses_another_window_is_not_started() {
+    // Both ends are on the fixture window; another app's window lies on the way.
+    let crossing = other_window_over(bounds(240, 240, 20, 20));
+    let to = OsPoint { x: 300.0, y: 300.0 };
+    let mut p = provider();
+    p.backend.overlays = vec![crossing];
+    for focus in [on_window("10"), on_app(FIXTURE)] {
+        let r = p.perform(&drag_action(), &[IN_FIXTURE, to], &focus);
+        assert_eq!(r, Err(ProviderError::TargetGone));
+        assert!(p.backend.posted.is_empty());
+    }
+    // The whole computer drags over whatever is there.
+    p.perform(&drag_action(), &[IN_FIXTURE, to], &FocusConstraint::Device)
+        .unwrap();
+}
+
+#[test]
+fn a_scroll_waits_for_the_cursor_and_is_not_sent_elsewhere() {
+    let (scroll, points) = pointer_actions()[2].clone();
+    for cursor in [None, Some(IN_OTHER)] {
+        let mut p = provider();
+        p.backend.cursor = cursor;
+        p.backend.cursor_stuck = true;
+        let r = p.perform(&scroll, &points, &on_window("10"));
+        assert_eq!(r, Err(ProviderError::FailedAfterStart));
+        assert_eq!(p.backend.posted, [InputEvent::MouseMove { at: IN_FIXTURE }]);
+        assert!(p.backend.slept > 0);
+    }
+    let mut p = provider();
+    p.perform(&scroll, &points, &on_window("10")).unwrap();
+    assert_eq!(
+        p.backend.posted.last(),
+        Some(&InputEvent::Scroll {
+            at: IN_FIXTURE,
+            dx: 0,
+            dy: 3
+        })
+    );
 }
 
 #[test]
