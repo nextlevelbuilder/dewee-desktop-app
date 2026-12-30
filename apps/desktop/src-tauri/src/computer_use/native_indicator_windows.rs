@@ -23,7 +23,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Accessibility::NotifyWinEvent;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetLayeredWindowAttributes, GetWindow,
@@ -33,8 +33,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     HWND_TOPMOST, IDC_ARROW, LWA_ALPHA, NONCLIENTMETRICSW, OBJID_CLIENT, SPI_GETNONCLIENTMETRICS,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WM_CLOSE,
     WM_COMMAND, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_EXITSIZEMOVE, WM_NCHITTEST,
-    WM_NCLBUTTONDBLCLK, WM_SETFONT, WM_TIMER, WNDCLASSEXW, WS_BORDER, WS_CHILD, WS_EX_APPWINDOW,
-    WS_EX_LAYERED, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+    WM_NCLBUTTONDBLCLK, WM_SETFOCUS, WM_SETFONT, WM_TIMER, WNDCLASSEXW, WS_BORDER, WS_CHILD,
+    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_TABSTOP,
+    WS_VISIBLE,
 };
 
 use super::super::indicator::{Area, Event, Events, Seen, Words};
@@ -657,6 +658,14 @@ unsafe extern "system" fn procedure(
             }
             0
         }
+        // The window itself takes no keys: after Alt+Tab, Space has to press Stop.
+        WM_SETFOCUS => {
+            if let Some(shown) = &shown {
+                // SAFETY: the button of this window, on this thread.
+                unsafe { SetFocus(shown.stop) };
+            }
+            0
+        }
         // Alt+F4 or the taskbar's Close does not hide who has access.
         WM_CLOSE => 0,
         // Dragged by any part of it; a double click does not maximise it.
@@ -710,7 +719,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, GetForegroundWindow, IsWindow, PeekMessageW, BM_CLICK, MSG, PM_REMOVE,
         SW_MINIMIZE, WS_EX_TOOLWINDOW,
@@ -809,6 +818,12 @@ mod tests {
         // SAFETY: the button is a window of this thread.
         unsafe { SendMessageW(shown.stop, BM_CLICK, 0, 0) };
         until("Stop reports", &events, Event::Stop);
+        // What activating the window does, as Alt+Tab to it would.
+        // SAFETY: windows of this thread.
+        unsafe {
+            SetFocus(shown.window);
+            assert_eq!(GetFocus(), shown.stop, "the keyboard reaches Stop");
+        }
         // SAFETY: a window of this thread; Alt+F4 sends this.
         unsafe { SendMessageW(shown.window, WM_CLOSE, 0, 0) };
         // SAFETY: a query that accepts any handle value.

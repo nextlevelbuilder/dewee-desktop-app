@@ -91,9 +91,13 @@ impl Drop for Broker {
     }
 }
 
+/// The Credential Manager's name for the entry: the user, then the service.
+fn credential_name() -> String {
+    format!("computer-use-install-key.{BUILD}")
+}
+
 fn forget_install_key() {
-    // The Credential Manager's name for the entry: the user, then the service.
-    let target = format!("computer-use-install-key.{BUILD}");
+    let target = credential_name();
     let _ = Command::new("cmdkey")
         .arg(format!("/delete:{target}"))
         .stdout(Stdio::null())
@@ -124,6 +128,15 @@ fn the_broker_is_ready_keeps_its_key_and_stops_on_the_hotkey() {
     }
     let key = broker.public_key();
     assert!(key.starts_with("ed25519:"), "{key}");
+
+    // The key stays on this computer: it does not follow a roaming profile.
+    let listed = Command::new("cmdkey")
+        .arg(format!("/list:{}", credential_name()))
+        .output()
+        .expect("cmdkey runs");
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    println!("{listed}");
+    assert!(listed.contains("Local machine persistence"), "{listed}");
 
     // Ctrl+Alt+Shift+Period, as the person would press it.
     let pressed = Command::new("powershell")

@@ -317,11 +317,44 @@ mod platform {
         ProviderError, ProviderInfo,
     };
     use dewee_device_broker::TargetState;
-    use dewee_device_host::host::{run, ProviderSetup};
+    use dewee_device_host::host::{run, HostOptions, ProviderSetup};
+    use dewee_device_host::install_key::{KeyringStore, SecretStore, SecretStoreError};
     use dewee_device_protocol::TargetId;
     use dewee_provider_windows::{win, SystemProvider, WinProvider};
     use std::io;
     use std::process::ExitCode;
+    use zeroize::Zeroizing;
+
+    /// The Credential Manager, with every entry kept on this computer: the library writes
+    /// entries that follow a roaming profile to the person's other computers.
+    struct LocalCredentials {
+        store: KeyringStore,
+        service: String,
+    }
+
+    impl LocalCredentials {
+        fn keep_here(&self, entry: &str) -> Result<(), SecretStoreError> {
+            // The library's name for the entry: the user, then the service.
+            win::keep_credential_on_this_computer(&format!("{entry}.{}", self.service))
+                .then_some(())
+                .ok_or(SecretStoreError("secure store write failed"))
+        }
+    }
+
+    impl SecretStore for LocalCredentials {
+        fn get(&self, entry: &str) -> Result<Option<Zeroizing<String>>, SecretStoreError> {
+            let found = self.store.get(entry)?;
+            if found.is_some() {
+                self.keep_here(entry)?;
+            }
+            Ok(found)
+        }
+
+        fn set(&self, entry: &str, secret: &str) -> Result<(), SecretStoreError> {
+            self.store.set(entry, secret)?;
+            self.keep_here(entry)
+        }
+    }
 
     /// The provider with its stop hotkey, which stays registered as long as the provider
     /// does: the provider sends input only while it is.
@@ -411,7 +444,15 @@ mod platform {
             &events,
             io::stdout(),
             switch,
-            options("windows", relay),
+            HostOptions {
+                secrets: Box::new(|build| {
+                    Box::new(LocalCredentials {
+                        store: KeyringStore::new(build),
+                        service: build.to_owned(),
+                    })
+                }),
+                ..options("windows", relay)
+            },
             provider,
         ))
     }
