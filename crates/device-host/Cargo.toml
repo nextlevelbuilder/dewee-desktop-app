@@ -62,6 +62,10 @@ objc2 = { version = "0.6", default-features = false, features = ["std"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 dewee-provider-linux = { path = "../provider-linux" }
+# The virtual session: its processes are ended by signal, and its lock tells a stale one.
+rustix = { version = "1", features = ["process", "fs"] }
+# Asking the virtual screen whether its window manager has taken it over.
+x11rb = { version = "0.13", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 dewee-provider-windows = { path = "../provider-windows" }

@@ -21,7 +21,9 @@ export type ComputerUseUnavailable =
   | "provider-unavailable"
   | "failed"
   | "kept-ending"
-  | "gateway-address-refused";
+  | "gateway-address-refused"
+  /** The virtual screen only: no X server to run it on (Xvfb) is installed, or it would not start. */
+  | "virtual-display-missing";
 
 /** Why the device is not connected to the Gateway while Computer Use runs. */
 export type ComputerUseNotConnected =
@@ -79,6 +81,22 @@ export interface ComputerUseGrant {
   liveAgents: number;
 }
 
+/**
+ * The virtual screen (Linux): a second desktop beside the person's, with its own opt-in, grants
+ * and consent. It runs only while Computer Use on the computer itself does, and Stop, Pause,
+ * Resume and Try again reach both.
+ */
+export interface ComputerUseVirtualScreen {
+  optIn: boolean;
+  status: ComputerUseStatus;
+  unavailable?: ComputerUseUnavailable;
+  notConnected?: ComputerUseNotConnected;
+  stopped: boolean;
+  paused: boolean;
+  activeGrant?: ComputerUseGrant;
+  grantFailed?: ComputerUseGrantFailed;
+}
+
 export interface ComputerUseView {
   platform: ComputerUsePlatform;
   optIn: boolean;
@@ -107,6 +125,8 @@ export interface ComputerUseView {
   keepAwakeEnded?: ComputerUseKeepAwakeEnded;
   /** The person removed this computer in the app, which turned the opt-in off. */
   removedHere?: boolean;
+  /** Left out where this system has no virtual screen (any but Linux). */
+  virtualScreen?: ComputerUseVirtualScreen;
 }
 
 /** A macOS permission Computer Use needs. */
@@ -140,6 +160,11 @@ export interface ComputerUseHost {
   subscribe(listener: () => void): () => void;
   /** Turns the person's opt-in on this device on or off. Rejects when it could not be saved. */
   setOptIn(on: boolean): Promise<void>;
+  /**
+   * Turns the virtual screen's own opt-in on or off. Rejects when it could not be saved, or
+   * Computer Use itself is off. Absent in hosts without one.
+   */
+  setVirtualScreen?(on: boolean): Promise<void>;
   /** Stops everything at once. A local call: it never waits on the network. */
   stop(): void;
   /** Ends the agent's running action and starts no other until resume; access stays. */
@@ -192,6 +217,7 @@ const UNAVAILABLE: ReadonlySet<string> = new Set<ComputerUseUnavailable>([
   "failed",
   "kept-ending",
   "gateway-address-refused",
+  "virtual-display-missing",
 ]);
 const NOT_CONNECTED: ReadonlySet<string> = new Set<ComputerUseNotConnected>([
   "no-socket-configured",
@@ -233,6 +259,26 @@ function grantOf(raw: unknown): ComputerUseGrant | undefined {
   };
 }
 
+const unavailableOf = (v: unknown): ComputerUseUnavailable | undefined =>
+  str(v) ? (UNAVAILABLE.has(v) ? (v as ComputerUseUnavailable) : "failed") : undefined;
+
+function virtualScreenOf(raw: unknown): ComputerUseVirtualScreen | undefined {
+  if (!isRec(raw) || typeof raw.optIn !== "boolean" || !str(raw.status) || !STATUSES.has(raw.status)) return undefined;
+  const status = raw.status as ComputerUseStatus;
+  const unavailable = unavailableOf(raw.unavailable) ?? (status === "unavailable" ? "failed" : undefined);
+  const grant = grantOf(raw.activeGrant);
+  return {
+    optIn: raw.optIn,
+    status,
+    stopped: raw.stopped === true,
+    paused: raw.paused === true,
+    ...(unavailable ? { unavailable } : {}),
+    ...(str(raw.notConnected) && NOT_CONNECTED.has(raw.notConnected) ? { notConnected: raw.notConnected as ComputerUseNotConnected } : {}),
+    ...(grant ? { activeGrant: grant } : {}),
+    ...(str(raw.grantFailed) && GRANT_FAILED.has(raw.grantFailed) ? { grantFailed: raw.grantFailed as ComputerUseGrantFailed } : {}),
+  };
+}
+
 /** The host's view, checked: anything it does not know reads as off or is left out. */
 export function parseComputerUseView(raw: unknown): ComputerUseView | null {
   if (!isRec(raw) || typeof raw.optIn !== "boolean" || !str(raw.status) || !STATUSES.has(raw.status)) return null;
@@ -247,7 +293,8 @@ export function parseComputerUseView(raw: unknown): ComputerUseView | null {
   };
   if (raw.pausedBy === "person" || raw.pausedBy === "takeover") view.pausedBy = raw.pausedBy;
   if (raw.certificateRefused === true) view.certificateRefused = true;
-  if (str(raw.unavailable)) view.unavailable = UNAVAILABLE.has(raw.unavailable) ? (raw.unavailable as ComputerUseUnavailable) : "failed";
+  const unavailable = unavailableOf(raw.unavailable);
+  if (unavailable) view.unavailable = unavailable;
   if (view.status === "unavailable" && !view.unavailable) view.unavailable = "failed";
   if (str(raw.relay) && RELAYS.has(raw.relay)) view.relay = raw.relay as ComputerUseView["relay"];
   if (str(raw.notConnected) && NOT_CONNECTED.has(raw.notConnected)) view.notConnected = raw.notConnected as ComputerUseNotConnected;
@@ -265,6 +312,8 @@ export function parseComputerUseView(raw: unknown): ComputerUseView | null {
     view.keepAwakeEnded = raw.keepAwakeEnded as ComputerUseKeepAwakeEnded;
   }
   if (raw.removedHere === true) view.removedHere = true;
+  const virtualScreen = virtualScreenOf(raw.virtualScreen);
+  if (virtualScreen) view.virtualScreen = virtualScreen;
   return view;
 }
 

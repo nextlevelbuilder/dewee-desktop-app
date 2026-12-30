@@ -727,6 +727,7 @@ dependencies = [
  "keyring",
  "objc2",
  "rcgen",
+ "rustix",
  "rustls",
  "rustls-platform-verifier",
  "rustls-webpki",
@@ -735,6 +736,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "tungstenite",
+ "x11rb",
  "x509-cert",
  "zeroize",
 ]

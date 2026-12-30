@@ -38,6 +38,8 @@ pub enum Unavailable {
     /// The broker refused the Gateway address the server named, so it is not started again
     /// until the person tries again.
     GatewayAddressRefused,
+    /// The virtual screen's X server or bus is not installed or did not start.
+    VirtualDisplayMissing,
 }
 
 /// Why the device is not connected to the Gateway while the broker runs.
@@ -173,6 +175,45 @@ pub enum KeepAwakeEnded {
     Unavailable,
 }
 
+/// The virtual screen: a second desktop on this computer (Linux) that agents can be granted
+/// without reaching the person's own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VirtualScreen {
+    /// The person turned it on, on this device. Off unless they did.
+    pub opt_in: bool,
+    pub status: Status,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<Unavailable>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_connected: Option<NotConnected>,
+    pub stopped: bool,
+    pub paused: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_grant: Option<ActiveGrant>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_activity: Option<LastActivity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grant_failed: Option<GrantFailed>,
+}
+
+impl VirtualScreen {
+    /// What the virtual screen's supervisor shows, as part of the whole view.
+    pub fn of(view: &ComputerUseView) -> Self {
+        Self {
+            opt_in: view.opt_in,
+            status: view.status,
+            unavailable: view.unavailable,
+            not_connected: view.not_connected,
+            stopped: view.stopped,
+            paused: view.paused,
+            active_grant: view.active_grant.clone(),
+            last_activity: view.last_activity.clone(),
+            grant_failed: view.grant_failed,
+        }
+    }
+}
+
 /// The whole view, sent on every change.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -210,6 +251,9 @@ pub struct ComputerUseView {
     /// The person removed this computer in the app, which turned the opt-in off.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub removed_here: bool,
+    /// Only where this system can have one (Linux).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub virtual_screen: Option<VirtualScreen>,
 }
 
 impl ComputerUseView {
@@ -233,6 +277,7 @@ impl ComputerUseView {
             keep_awake: None,
             keep_awake_ended: None,
             removed_here: false,
+            virtual_screen: None,
         }
     }
 

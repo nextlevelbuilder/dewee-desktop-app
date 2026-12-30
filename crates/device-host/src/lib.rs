@@ -12,6 +12,7 @@
 //!   consent and a `computer.grant.create`.
 //! - [`host`]: the loop that ties the host's messages to the broker.
 //! - [`relay`]: the Gateway relay.
+//! - `virtual_session` (Linux): a second desktop on an X server and D-Bus bus of its own.
 //!
 //! Nothing runs a command unless the build is a beta against a non-production issuer (the
 //! `staging-build` feature), the server switch is on, the person opted in on this device,
@@ -24,6 +25,8 @@ pub mod install_key;
 pub mod ipc;
 pub mod output;
 pub mod relay;
+#[cfg(target_os = "linux")]
+pub mod virtual_session;
 
 /// True when this is a beta build compiled against a non-production issuer.
 pub const STAGING_BUILD: bool = cfg!(feature = "staging-build");

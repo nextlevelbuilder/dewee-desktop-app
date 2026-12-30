@@ -82,6 +82,7 @@
     "allow-computer-use-view",
     "allow-computer-use-sync",
     "allow-computer-use-set-opt-in",
+    "allow-computer-use-set-virtual-screen",
     "allow-computer-use-stop",
     "allow-computer-use-pause",
     "allow-computer-use-resume",

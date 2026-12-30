@@ -131,6 +131,11 @@ pub fn pause() -> HostLine {
     HostLine(String::from("{\"type\":\"pause\"}\n"))
 }
 
+/// Holds (`true`) or releases the broker's input while another broker's prompt is on screen.
+pub fn hold(on: bool) -> HostLine {
+    HostLine(format!("{}\n", json!({ "type": "hold", "on": on })))
+}
+
 /// The person's answer to a consent request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
@@ -391,6 +396,10 @@ pub enum BrokerEvent {
         at_ms: u64,
     },
     NeedTicket,
+    /// `hold` was applied.
+    Held {
+        on: bool,
+    },
     Error {
         code: String,
     },
@@ -426,6 +435,11 @@ struct KeyWire {
 struct ActivityWire {
     action: String,
     at_ms: u64,
+}
+
+#[derive(Deserialize)]
+struct HeldWire {
+    on: bool,
 }
 
 #[derive(Deserialize)]
@@ -479,6 +493,7 @@ pub fn parse_broker_line(line: &[u8]) -> BrokerEvent {
             at_ms: w.at_ms,
         }),
         "need_ticket" => Some(BrokerEvent::NeedTicket),
+        "held" => body::<HeldWire>(line).map(|w| BrokerEvent::Held { on: w.on }),
         "error" => body::<ErrorWire>(line).map(|w| BrokerEvent::Error { code: w.code }),
         "grant_failed" => {
             body::<ErrorWire>(line).map(|w| BrokerEvent::GrantFailed { code: w.code })
@@ -739,6 +754,10 @@ mod tests {
             }
         );
         assert_eq!(p(json!({"type": "need_ticket"})), BrokerEvent::NeedTicket);
+        assert_eq!(
+            p(json!({"type": "held", "on": true})),
+            BrokerEvent::Held { on: true }
+        );
         assert_eq!(
             p(json!({"type": "error", "code": "capability_off", "message": "computer use is off"})),
             BrokerEvent::Error {
