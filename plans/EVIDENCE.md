@@ -53,6 +53,10 @@ Refs #12, #519. Container and CI evidence only (Linux x86_64, 2026-12-30): **no 
 
 [Design and gates](../docs/ADAPTIVE-INTELLIGENCE.md). No existing acceptance status changed.
 
+## Computer Use CI evidence (not a gate pass)
+
+[`tests/e2e/computer-use-gateway`](../tests/e2e/computer-use-gateway/README.md) runs a real Gateway and the real Device Broker on Ubuntu 24.04 under Xvfb (X11), with the control plane, desktop host and model stood in for. On 2026-12-30, in a Linux container (not hardware), 19 of 19 checks passed with the broker of `c5868c17` and a Gateway built from its `dev` branch plus a then-unmerged fix that hands captures to the model; without that fix the vision check fails. It does not cover the desktop app, Wayland, macOS, Windows or human takeover, so CU-P2 (#18) stays NOT TESTED.
+
 ## Computer Use: keep awake and unenrolment (CI/VM only)
 
 2026-12-30, Linux container. Rust host tests with a fake broker, fake server and fake power controls; a stand-in D-Bus peer for the Linux inhibitor and lock reads; Vitest for the Settings and stop bar; `cargo clippy` for Linux, and for the macOS power module alone against `aarch64-apple-darwin`. **NOT TESTED** on a physical Mac or Linux desktop: whether the screen stays on and unlocked, whether a manual lock releases the hold, and unenrolment against staging. No gate status changes.
