@@ -9,12 +9,12 @@ mod support {
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use dewee_desktop_control::{
-    Bounds, Clock, DisplayId, DisplayInfo, FakeProvider, LiveDisplays, LiveTakeover,
+    Bounds, Clock, DisplayId, DisplayInfo, FakeProvider, Hook, LiveDisplays, LiveTakeover,
     TakeoverSupport,
 };
 use dewee_device_broker::{CONSENT_TTL_MS, MAX_CONSENTS};
 use dewee_device_host::broker::StopSwitch;
-use dewee_device_host::host::{run, Event, Exit, HostOptions};
+use dewee_device_host::host::{run, spawn_reader, Event, Exit, HostOptions};
 use dewee_device_host::install_key::{SecretStore, SecretStoreError};
 use dewee_device_host::ipc::parse_host_message;
 use dewee_device_host::relay::pin::pin_of;
@@ -26,7 +26,7 @@ use rustls::client::WebPkiServerVerifier;
 use rustls::{RootCertStore, ServerConfig, ServerConnection, StreamOwned};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
-use std::io::{Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -109,8 +109,30 @@ const DEBOUNCE: Duration = Duration::from_millis(300);
 const RETRY_MIN: Duration = Duration::from_millis(600);
 
 /// The broker, run as the binary runs it, with the test as its host.
+/// The host's end of the reader's input.
+struct Lines {
+    input: mpsc::Receiver<Value>,
+    left: Vec<u8>,
+}
+
+impl Read for Lines {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.left.is_empty() {
+            match self.input.recv() {
+                Ok(line) => self.left = format!("{line}\n").into_bytes(),
+                Err(_) => return Ok(0),
+            }
+        }
+        let n = buf.len().min(self.left.len());
+        buf[..n].copy_from_slice(&self.left[..n]);
+        self.left.drain(..n);
+        Ok(n)
+    }
+}
+
 struct Broker {
     events: Sender<Event>,
+    switch: StopSwitch,
     out: Output,
     seen: usize,
     thread: Option<JoinHandle<Exit>>,
@@ -156,6 +178,7 @@ impl Broker {
             let _ = stop.send(Event::Stop);
         });
         let relay = tx.clone();
+        let reader_switch = switch.clone();
         let out = Output::default();
         let writer = out.clone();
         // Built on the broker's thread, as the binary builds them: the secure-store
@@ -187,6 +210,7 @@ impl Broker {
         });
         let broker = Self {
             events: tx,
+            switch: reader_switch,
             out,
             seen: 0,
             thread: Some(thread),
@@ -198,6 +222,18 @@ impl Broker {
             "data_dir": data_dir, "server_switch_on": true, "device_opt_in": true,
         }));
         broker
+    }
+
+    /// Sends host messages through the reader, as the binary reads them: what the reader
+    /// does itself happens before the broker's thread gets to the line.
+    fn read_by_reader(&self) -> Sender<Value> {
+        let (lines, input) = mpsc::channel::<Value>();
+        let input = BufReader::new(Lines {
+            input,
+            left: Vec::new(),
+        });
+        spawn_reader(input, self.events.clone(), self.switch.clone()).unwrap();
+        lines
     }
 
     /// Sends a host message.
@@ -2410,4 +2446,59 @@ fn a_pin_refuses_a_plain_socket() {
     broker.expect(&mut None, is_pin_refusal);
     assert!(gateway.try_accept(Duration::from_millis(300)).is_none());
     broker.finish();
+}
+
+/// A command the old socket delivered does not run once the pins changed, even though the
+/// broker's thread gets to it before the `pins` line.
+#[test]
+fn a_command_queued_before_a_pin_change_is_handled_does_not_run() {
+    let (started, running) = mpsc::channel::<()>();
+    let (go, wait) = mpsc::channel::<()>();
+    let provider = FakeProvider {
+        during_input: Some(Hook(Box::new(move || {
+            started.send(()).unwrap();
+            wait.recv_timeout(WAIT).unwrap();
+        }))),
+        ..FakeProvider::default()
+    };
+    let (mut broker, _gateway, mut peer, _key) = attached(provider);
+    let id = grant(
+        &mut broker,
+        &mut peer,
+        1,
+        "control",
+        json!(["displays.list", "keyboard.type"]),
+        GENERATION,
+    );
+    let typing = |n: &str, action: &str, args: Value| {
+        command(n, &id, "control", action, args, EPOCH, GENERATION)
+    };
+    peer.event(
+        "computer.command",
+        typing("cmd-1", "keyboard.type", json!({"text": "hi"})),
+    );
+    running.recv_timeout(WAIT).unwrap();
+    peer.event(
+        "computer.command",
+        typing("cmd-2", "displays.list", json!({})),
+    );
+    // The relay's thread posts it behind the command still running.
+    peer.pump(Duration::from_millis(500));
+
+    let other = support::pki::Ca::root("Other Root");
+    let lines = broker.read_by_reader();
+    lines
+        .send(json!({"type": "pins", "pins": [pin(&other)]}))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    go.send(()).unwrap();
+    broker.expect(&mut None, is_pin_refusal);
+    let out = broker.finish();
+    let ran: Vec<Value> = out
+        .lines()
+        .into_iter()
+        .filter(|l| l["type"] == "activity")
+        .collect();
+    assert_eq!(ran.len(), 1, "{ran:#?}");
+    assert_eq!(ran[0]["command_id"], "cmd-1");
 }

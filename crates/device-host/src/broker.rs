@@ -171,6 +171,8 @@ struct Control {
     stopped_grants: Vec<GrantId>,
     /// The pins the current relay connects under, and the flag that stops it.
     socket: Option<(Vec<CertificatePin>, Arc<AtomicBool>)>,
+    /// The pins of the last `connect` or `pins` line read from the host.
+    read_pins: Option<Vec<CertificatePin>>,
 }
 
 struct StopInner {
@@ -312,6 +314,21 @@ impl StopSwitch {
         self.control().paused_by_person
     }
 
+    /// What the person did about `grant_id` or the device that a result of its command must
+    /// not get past: the code to answer with instead. A takeover is not one: the action
+    /// reports that itself.
+    fn overruled(&self, grant_id: &GrantId) -> Option<FailureCode> {
+        let control = self.control();
+        if control.stopped_grants.contains(grant_id) {
+            return Some(FailureCode::GrantRevoked);
+        }
+        match self.device_lane().state() {
+            LaneState::Stopped => Some(FailureCode::Stopped),
+            LaneState::Paused if control.paused_by_person => Some(FailureCode::Paused),
+            _ => None,
+        }
+    }
+
     /// Runs `resume` and lets actions run again, unless a pause was read that the broker
     /// has yet to handle: that pause came after this resume and overtakes it.
     fn resume_with<E>(&self, resume: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
@@ -326,14 +343,21 @@ impl StopSwitch {
         Ok(())
     }
 
-    /// The relay now connects under `pins`; `stop` ends it.
+    /// The relay now connects under `pins`; `stop` ends it. Pins read from the host since
+    /// its `connect` was queued end it at once.
     pub(crate) fn guard_socket(&self, pins: Vec<CertificatePin>, stop: Arc<AtomicBool>) {
-        self.control().socket = Some((pins, stop));
+        let mut control = self.control();
+        if control.read_pins.as_ref().is_some_and(|read| *read != pins) {
+            stop.store(true, Ordering::SeqCst);
+        }
+        control.socket = Some((pins, stop));
     }
 
     /// The server's pins are now `pins`: a relay under others sends nothing more.
     pub(crate) fn repin(&self, pins: &[CertificatePin]) {
-        if let Some((held, stop)) = &self.control().socket {
+        let mut control = self.control();
+        control.read_pins = Some(pins.to_vec());
+        if let Some((held, stop)) = &control.socket {
             if held != pins {
                 stop.store(true, Ordering::SeqCst);
             }
@@ -1520,6 +1544,17 @@ impl<P: DesktopProvider> Broker<P> {
             }
             _ => Err(RunError::Refused(FailureCode::CapabilityOff)),
         };
+        // A stop or pause that arrived while it ran wins: what it observed is not sent, and
+        // an action cut short before any input says why. What input did stays as it is.
+        let observation = action_access(parsed.action.as_str()) == Some(Access::Observe);
+        let result = match (self.switch.overruled(&parsed.command().grant_id), result) {
+            (Some(code), Ok(_)) if observation => Err(RunError::Refused(code)),
+            // A provider that is interrupted before its first event knows no better code.
+            (Some(code), Err(RunError::Refused(FailureCode::TargetUnavailable))) => {
+                Err(RunError::Refused(code))
+            }
+            (_, result) => result,
+        };
         self.switch.end();
         // Paused while it ran, and not by the person's pause: they took over.
         if !was_paused && self.is_paused() && !self.switch.paused_by_person() {
@@ -1561,5 +1596,25 @@ impl<P: DesktopProvider> Broker<P> {
         self.sync_stop();
         self.session.halt();
         self.store.shutdown(self.clock.now_ms())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The reader reads ahead of the broker's thread: pins it read after a `connect`
+    /// apply to the relay that `connect` starts later.
+    #[test]
+    fn a_relay_started_under_pins_already_replaced_is_stopped_at_once() {
+        let switch = StopSwitch::new(|| {});
+        switch.repin(&[]);
+        switch.repin(&[CertificatePin([1; 32])]);
+        let stale = Arc::new(AtomicBool::new(false));
+        switch.guard_socket(Vec::new(), Arc::clone(&stale));
+        assert!(stale.load(Ordering::SeqCst));
+        let current = Arc::new(AtomicBool::new(false));
+        switch.guard_socket(vec![CertificatePin([1; 32])], Arc::clone(&current));
+        assert!(!current.load(Ordering::SeqCst));
     }
 }

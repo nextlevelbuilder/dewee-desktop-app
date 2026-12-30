@@ -4788,7 +4788,7 @@ async fn enrols_the_install_key_and_fetches_a_relay_key_for_that_device() {
     use super::fake_server::FAKE_DEVICE;
     use super::session::ComputerEnrollment;
     let h = Harness::new(Browser::Approve).await;
-    h.sign_in().await;
+    let account = h.sign_in().await;
     let enrollment = ComputerEnrollment {
         public_key: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
         platform: "macos",
@@ -4796,7 +4796,7 @@ async fn enrols_the_install_key_and_fetches_a_relay_key_for_that_device() {
     };
     let device = h
         .manager
-        .computer_enroll("ws_acme", &enrollment)
+        .computer_enroll(&account.id, "ws_acme", &enrollment)
         .await
         .unwrap();
     assert_eq!(device, FAKE_DEVICE);
@@ -4845,10 +4845,10 @@ const ENROLMENT: super::session::ComputerEnrollment<'static> = super::session::C
 async fn a_sign_in_granted_computer_use_keeps_it_across_a_refresh() {
     use super::fake_server::FAKE_DEVICE;
     let h = Harness::new(Browser::Approve).await;
-    h.sign_in().await;
+    let account = h.sign_in().await;
     let device = h
         .manager
-        .computer_enroll("ws_acme", &ENROLMENT)
+        .computer_enroll(&account.id, "ws_acme", &ENROLMENT)
         .await
         .unwrap();
     assert_eq!(device, FAKE_DEVICE);
@@ -4869,12 +4869,12 @@ async fn a_sign_in_without_computer_use_is_asked_to_sign_in_again_and_keeps_ever
     // it on later does not add it to that sign-in.
     let h = Harness::new(Browser::Approve).await;
     h.server.with(|s| s.computer_use_on = false);
-    h.sign_in().await;
+    let account = h.sign_in().await;
     h.server.with(|s| s.computer_use_on = true);
 
     let refused = h
         .manager
-        .computer_enroll("ws_acme", &ENROLMENT)
+        .computer_enroll(&account.id, "ws_acme", &ENROLMENT)
         .await
         .unwrap_err();
     assert_eq!(failure_of(&refused), GatewayFailure::SignInAgain);
@@ -4894,7 +4894,7 @@ async fn a_sign_in_without_computer_use_is_asked_to_sign_in_again_and_keeps_ever
     assert_eq!(h.server.with(|s| s.refresh_calls), 1);
     let refused = h
         .manager
-        .computer_enroll("ws_acme", &ENROLMENT)
+        .computer_enroll(&account.id, "ws_acme", &ENROLMENT)
         .await
         .unwrap_err();
     assert_eq!(failure_of(&refused), GatewayFailure::SignInAgain);
@@ -6727,6 +6727,39 @@ async fn unenrols_only_as_the_account_that_enrolled() {
         .await
         .unwrap();
     assert_eq!(h.server.with(|s| s.unenrolled.len()), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_under_way_never_lends_its_token_to_the_account_being_left() {
+    let h = Harness::new(Browser::Approve).await;
+    let lan = h.sign_in().await;
+    h.server.with(|s| s.user = "minh".into());
+    let minh = h.sign_in().await;
+
+    // The switch holds the session while it reads the server check; `minh` is still shown.
+    h.server.with(|s| s.hold_meta = true);
+    let manager = h.manager.clone();
+    let target = lan.id.clone();
+    let switch = tokio::spawn(async move { manager.switch_to(&target).await });
+    h.server.arrived.notified().await;
+    let manager = h.manager.clone();
+    let left = minh.id.clone();
+    let unenrol = tokio::spawn(async move {
+        manager
+            .computer_unenroll(&left, &installation("ws_acme"))
+            .await
+    });
+    let manager = h.manager.clone();
+    let left = minh.id.clone();
+    let enrol =
+        tokio::spawn(async move { manager.computer_enroll(&left, "ws_acme", &ENROLMENT).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    h.server.proceed.notify_one();
+    switch.await.unwrap().unwrap();
+
+    assert_eq!(unenrol.await.unwrap().unwrap_err().code, "ACCOUNT_CHANGED");
+    assert_eq!(enrol.await.unwrap().unwrap_err().code, "ACCOUNT_CHANGED");
+    assert!(h.server.with(|s| s.unenrolled.is_empty()), "nothing sent");
 }
 
 #[tokio::test(flavor = "multi_thread")]

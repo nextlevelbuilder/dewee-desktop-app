@@ -172,6 +172,35 @@ async fn the_chosen_time_ends_the_hold() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_grant_past_its_expiry_is_not_held_for_though_the_broker_says_nothing() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.awake().await;
+    let mut ending = state(Some("g-1"), false);
+    let at = u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    ending["active_grant"]["expires_at_ms"] = json!(at + 400);
+    broker.send(ending).await;
+    h.until_held(0).await;
+    assert_eq!(h.power.taken.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lock_read_that_never_answers_releases() {
+    let mut h = harness(Setup {
+        lock_read_limit: Duration::from_millis(100),
+        ..Setup::default()
+    });
+    let _broker = h.awake().await;
+    h.power.silent.store(true, Ordering::SeqCst);
+    h.ended(Some(KeepAwakeEnded::Unavailable)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_person_turns_it_off() {
     let mut h = harness(Setup::default());
     let _broker = h.awake().await;

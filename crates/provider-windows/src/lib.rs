@@ -1,0 +1,54 @@
+//! The Windows desktop provider for the Dewee control session: GDI and `PrintWindow`
+//! captures, `SendInput` mouse and keyboard, window listing and focus, the clipboard,
+//! low-level hooks for the person's input and a `RegisterHotKey` stop hotkey. Nothing
+//! links it yet, and it is reached only through `dewee_desktop_control::ControlSession`,
+//! behind its enablement, grants, policy and stop lanes.
+//!
+//! - [`WinProvider`] holds every decision: what each action sends, where its input may
+//!   land, what is refused (lock screen, secure desktop, permission prompts, elevated
+//!   windows, password fields, Dewee Desktop's own windows) and what it must release. It
+//!   runs over a [`Backend`], so it is tested on every OS with an in-memory one.
+//! - On Windows, `win::System` is the real backend and `win::StopHotkey` the global stop
+//!   hotkey. Only the `win` module calls the OS, and only it may use `unsafe`: every block
+//!   has a `// SAFETY:` comment and the module exposes safe functions only.
+//!
+//! The provider never prompts and never drives a UAC or credential prompt, the lock screen
+//! or a password field: it refuses with the contract's codes instead. It never runs a
+//! process that would need elevation.
+//!
+//! Limits of this first version:
+//!
+//! - Windows has no way to post input to one process, so input goes to whatever has focus
+//!   or lies under the pointer. A window that takes the focus between the check and the
+//!   event receives that event; the check before the next one stops the action.
+//! - The password check asks UI Automation and the classic edit style. An app that draws
+//!   its own password box and reports it to neither is not recognised.
+//! - An app's id is its executable's file name, so two programs with the same file name
+//!   share it.
+//! - A broker that is killed outright cannot release what it holds: the key or button
+//!   stays down until it is pressed and released again.
+
+mod backend;
+mod image;
+mod keys;
+mod program;
+mod provider;
+mod state;
+mod synth;
+
+#[cfg(windows)]
+pub mod win;
+
+pub use backend::{
+    Backend, CaptureRequest, Desktop, HeldInput, InputEvent, MouseButton, Target, MAX_UNICODE_UNITS,
+};
+pub use dewee_provider_shared::{CaptureSource, OsRect, OwnProcesses};
+pub use image::Rgb;
+pub use program::may_start;
+pub use provider::{WinProvider, PROVIDER_NAME};
+pub use state::{desktop_state, hook_behind, parse_window_id, window_id};
+pub use synth::{absolute, synthesize, Synthetic};
+
+/// The provider over the real Windows backend.
+#[cfg(windows)]
+pub type SystemProvider = WinProvider<win::System>;

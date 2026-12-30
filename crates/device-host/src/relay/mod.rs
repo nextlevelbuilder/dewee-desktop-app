@@ -367,6 +367,11 @@ impl Relay {
         Arc::clone(&self.stop)
     }
 
+    /// True once something stopped this relay.
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
     /// Queues `body` for socket session `session`.
     pub fn send(&self, session: u64, body: Outbound) {
         // The thread ended only if it was stopped or the key was refused; either way

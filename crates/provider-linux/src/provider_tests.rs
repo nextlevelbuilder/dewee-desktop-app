@@ -708,6 +708,19 @@ fn a_drag_checks_both_ends_and_releases_where_it_started_if_the_drop_is_covered(
 }
 
 #[test]
+fn a_stop_that_lands_before_the_first_event_sends_nothing() {
+    for action in [type_text("abc"), drag()] {
+        let lane = Arc::new(StopLane::new());
+        let mut p =
+            LinuxProvider::new(TestBackend::new(SessionKind::X11)).interrupt_on(Arc::clone(&lane));
+        lane.pause();
+        let r = p.perform(&action, &[IN_FIXTURE, ALSO_IN_FIXTURE], &on_app(FIXTURE));
+        assert_eq!(r, Err(ProviderError::TargetGone));
+        assert!(p.backend.posted.is_empty());
+    }
+}
+
+#[test]
 fn a_stop_ends_typing_between_two_characters_and_releases_the_button_of_a_drag() {
     let lane = Arc::new(StopLane::new());
     let mut p =

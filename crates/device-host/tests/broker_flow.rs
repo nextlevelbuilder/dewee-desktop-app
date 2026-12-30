@@ -1431,3 +1431,30 @@ fn a_pause_or_a_stop_of_its_grant_interrupts_the_running_action() {
         during_typing(|switch, _| switch.stop_grant(&GrantId::new("g-other").unwrap()));
     assert_eq!((ran, after), (LaneState::Running, LaneState::Running));
 }
+
+/// What was read while the person stopped or paused is not sent on.
+#[test]
+fn a_stop_or_pause_that_lands_while_an_observation_runs_keeps_its_result_back() {
+    type Act = fn(&StopSwitch, &GrantId);
+    let cases: [(Act, &str); 3] = [
+        (|switch, grant| switch.stop_grant(grant), "grant_revoked"),
+        (|switch, _| switch.trip(), "stopped"),
+        (|switch, _| switch.pause(), "paused"),
+    ];
+    for (act, code) in cases {
+        let target: Arc<Mutex<Option<(StopSwitch, GrantId)>>> = Arc::default();
+        let set = Arc::clone(&target);
+        let provider = FakeProvider {
+            during_observation: Some(Hook(Box::new(move || {
+                let (switch, grant) = set.lock().unwrap().take().unwrap();
+                act(&switch, &grant);
+            }))),
+            ..FakeProvider::default()
+        };
+        let mut env = Env::with_provider(ON, provider);
+        let grant = env.consented_grant("req-1");
+        *target.lock().unwrap() = Some((env.switch.clone(), GrantId::new(grant.as_str()).unwrap()));
+        let message = env.run(&grant, "displays.list");
+        assert_eq!(failure(&message).as_deref(), Some(code));
+    }
+}

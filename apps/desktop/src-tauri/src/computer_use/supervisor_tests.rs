@@ -184,6 +184,7 @@ impl Gateway for FakeGateway {
 
     fn enroll(
         &self,
+        _account_id: String,
         workspace_id: String,
         public_key: String,
         platform: &'static str,
@@ -382,6 +383,8 @@ impl FakePicker {
 /// The system's power controls: what the lock says, and the holds now taken.
 struct FakePower {
     locked: Mutex<Option<bool>>,
+    /// Lock reads never answer.
+    silent: AtomicBool,
     refuse: AtomicBool,
     held: Arc<AtomicUsize>,
     taken: AtomicUsize,
@@ -391,6 +394,7 @@ impl Default for FakePower {
     fn default() -> Self {
         Self {
             locked: Mutex::new(Some(false)),
+            silent: AtomicBool::new(false),
             refuse: AtomicBool::new(false),
             held: Arc::default(),
             taken: AtomicUsize::new(0),
@@ -418,6 +422,9 @@ impl Power for FakePower {
     }
 
     fn locked(&self) -> keep_awake::Pending<Option<bool>> {
+        if self.silent.load(Ordering::SeqCst) {
+            return Box::pin(std::future::pending());
+        }
         let locked = *self.locked.lock().unwrap();
         Box::pin(async move { locked })
     }
@@ -463,6 +470,7 @@ struct Setup {
     result_shown: Duration,
     /// One minute of a chosen keep-awake time.
     keep_awake_minute: Duration,
+    lock_read_limit: Duration,
     /// Enrolments left by an earlier run, as (account, workspace, device) to remove.
     left_to_remove: Vec<(&'static str, &'static str, &'static str)>,
 }
@@ -478,6 +486,7 @@ impl Default for Setup {
             switch_poll: Duration::from_millis(60),
             result_shown: Duration::from_secs(30),
             keep_awake_minute: Duration::from_secs(60),
+            lock_read_limit: Duration::from_secs(30),
             left_to_remove: Vec::new(),
         }
     }
@@ -548,6 +557,7 @@ fn harness(setup: Setup) -> Harness {
     cfg.switch_poll = setup.switch_poll;
     cfg.keep_awake_tick = Duration::from_millis(20);
     cfg.keep_awake_minute = setup.keep_awake_minute;
+    cfg.lock_read_limit = setup.lock_read_limit;
     cfg.removal_retry = Duration::from_millis(60);
     cfg.indicator = IndicatorTimes {
         tick: Duration::from_millis(20),
@@ -1822,13 +1832,17 @@ async fn a_switch_read_that_failed_is_read_again() {
 }
 
 /// The broker's state, with `grant` live when there is one.
+/// An expiry far ahead: nothing is held for a grant already past its own.
+const GRANT_ENDS_MS: u64 = 4_102_444_800_000;
+
 fn state(grant: Option<&str>, stopped: bool) -> Value {
     let mut state =
         json!({"type": "state", "relay": "attached", "stopped": stopped, "paused": false});
     if let Some(id) = grant {
         state["active_grant"] = json!({"grant_id": id, "agent_id": "agent-1", "agent_name": "Bot",
             "mode": {"access": "control", "presence": "foreground"},
-            "resource": "desktop:dev-1", "actions": ["pointer.click"], "expires_at_ms": 9});
+            "resource": "desktop:dev-1", "actions": ["pointer.click"],
+            "expires_at_ms": GRANT_ENDS_MS});
     }
     state
 }
