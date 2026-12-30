@@ -650,6 +650,26 @@ impl Api {
         json_answer(resp).await
     }
 
+    /// A `DELETE` answered with no content (a Computer Use unenrolment).
+    pub async fn delete_no_content(
+        &self,
+        issuer: &Issuer,
+        path: &str,
+        token: &Secret,
+    ) -> Result<(), ApiError> {
+        let resp = self
+            .http(issuer)?
+            .delete(issuer.url(path))
+            .bearer_auth(token.expose())
+            .send()
+            .await
+            .map_err(send_error)?;
+        if !resp.status().is_success() {
+            return Err(read_error(resp).await);
+        }
+        Ok(())
+    }
+
     /// A `PATCH` with a JSON body: a spend cap change.
     pub async fn patch_json(
         &self,

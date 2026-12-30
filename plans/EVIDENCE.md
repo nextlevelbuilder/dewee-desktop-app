@@ -78,3 +78,7 @@ p95 on shared VMs varies between runs: macOS loaded ASCII typing measured 359.6 
 | Ubuntu 24.04 GNOME Wayland | Not run. From the code and the 46.x `gnome.portal` file: no GlobalShortcuts portal, so the Linux provider refuses all input there. |
 
 In one run (52715742994) neither AppImage job showed a window within 90 s; the next run did, with no change to the app. Cause not established. Linux Wayland, a physical keyboard, the person's-takeover path and multiple or HiDPI displays were not tested.
+
+## Computer Use: keep awake and unenrolment (CI/VM only)
+
+2026-12-30, Linux container. Rust host tests with a fake broker, fake server and fake power controls; a stand-in D-Bus peer for the Linux inhibitor and lock reads; Vitest for the Settings and stop bar; `cargo clippy` for Linux, and for the macOS power module alone against `aarch64-apple-darwin`. **NOT TESTED** on a physical Mac or Linux desktop: whether the screen stays on and unlocked, whether a manual lock releases the hold, and unenrolment against staging. No gate status changes.

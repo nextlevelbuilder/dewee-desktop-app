@@ -7,6 +7,7 @@ import { STOP_SHORTCUT } from "../../shell/device-control";
 import { AGENT_SLOT, AgentLine } from "./agent-name";
 import { useLaneStopShortcut } from "./controls";
 import { type ComputerUseGrant, type ComputerUseHost, type ComputerUsePlatform, type ComputerUseView, useComputerUseView } from "./host";
+import { KeepAwakeBarButton, KeepAwakeBarLine, KeepAwakeSetting } from "./keep-awake";
 import { computerUseMessages } from "./messages";
 import { PermissionSteps } from "./permission-steps";
 // The bar shares the sharing feature's status bar look, whichever screen loaded first.
@@ -82,6 +83,11 @@ function ComputerUseSectionBody({ host }: { host: ComputerUseHost }) {
       <b id="settings-computer-use">{t("section")}</b>
       <ToggleRow label={t("optIn")} hint={t("optInHint")} checked={view.optIn && !fixed} off={fixed} onChange={change} />
       {!fixed && <PermissionSteps host={host} view={view} />}
+      {view.removedHere && !view.optIn && (
+        <div className="s13" role="status">
+          {t("removedHere")}
+        </div>
+      )}
       <div className="row wrap s13" style={{ gap: 8 }}>
         <span className="grow" role="status">
           {statusLine(view, t)}
@@ -97,6 +103,7 @@ function ComputerUseSectionBody({ host }: { host: ComputerUseHost }) {
           {t("optInFailed")}
         </div>
       )}
+      <KeepAwakeSetting host={host} view={view} />
     </section>
   );
 }
@@ -198,6 +205,7 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
             {detail}
           </span>
           {view.indicator && !view.stopped && <span className="s13">{t(`indicator.${view.indicator}`)}</span>}
+          <KeepAwakeBarLine host={host} view={view} />
         </span>
         <span id={detailsId} className="small" hidden={compact}>
           <span aria-hidden="true">{t("stopAnywhere", { keys: global.keys })}</span>
@@ -234,6 +242,7 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
         )}
       </span>
       {/* Below Stop, so Stop keeps its place. */}
+      <KeepAwakeBarButton host={host} view={view} />
       {view.grantFailed && (
         <span className="row s13" style={{ gap: 8, flex: "1 1 100%" }}>
           <span className="grow" role="alert">

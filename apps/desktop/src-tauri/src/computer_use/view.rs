@@ -140,6 +140,29 @@ pub enum IndicatorNotice {
     NotShown,
 }
 
+/// The person's choice to keep the computer awake while an agent works.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeepAwake {
+    /// Unix milliseconds: it ends then at the latest.
+    pub until_ms: u64,
+    /// The system is being held awake now, which is only while an agent holds access.
+    pub holding: bool,
+}
+
+/// Why keeping awake ended without the person asking. Its own end with the agent's access,
+/// a stop or Computer Use turning off says nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum KeepAwakeEnded {
+    /// The time the person chose ran out.
+    Expired,
+    /// The screen was locked.
+    Locked,
+    /// This system would not keep the computer awake, or does not say when it is locked.
+    Unavailable,
+}
+
 /// The whole view, sent on every change.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -164,6 +187,13 @@ pub struct ComputerUseView {
     pub grant_failed: Option<GrantFailed>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub indicator: Option<IndicatorNotice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_awake: Option<KeepAwake>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_awake_ended: Option<KeepAwakeEnded>,
+    /// The person removed this computer in the app, which turned the opt-in off.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub removed_here: bool,
 }
 
 impl ComputerUseView {
@@ -182,6 +212,9 @@ impl ComputerUseView {
             last_activity: None,
             grant_failed: None,
             indicator: None,
+            keep_awake: None,
+            keep_awake_ended: None,
+            removed_here: false,
         }
     }
 
@@ -240,5 +273,20 @@ mod tests {
         );
         view.clear_broker();
         assert_eq!((view.grant_failed, view.indicator), (None, None));
+    }
+
+    #[test]
+    fn names_keep_awake_and_a_removal_for_the_webview() {
+        let mut view = ComputerUseView::off(Platform::Linux, false);
+        view.keep_awake = Some(KeepAwake {
+            until_ms: 5,
+            holding: true,
+        });
+        view.keep_awake_ended = Some(KeepAwakeEnded::Locked);
+        view.removed_here = true;
+        let shown = serde_json::to_value(&view).unwrap();
+        assert_eq!(shown["keepAwake"], json!({"untilMs": 5, "holding": true}));
+        assert_eq!(shown["keepAwakeEnded"], "locked");
+        assert_eq!(shown["removedHere"], true);
     }
 }

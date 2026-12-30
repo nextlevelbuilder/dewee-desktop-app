@@ -1,5 +1,5 @@
 //! What the supervisor asks of the server, as the signed-in person: the workspace's
-//! Computer Use switch, enrolment and relay keys. The person's access token stays inside the
+//! Computer Use switch, enrolment, unenrolment and relay keys. The person's access token stays inside the
 //! session manager; the supervisor only ever holds the relay key, which goes to the broker.
 
 use std::future::Future;
@@ -9,7 +9,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::auth::session::{
-    ClientError, ComputerEnrollment, ComputerTicket, SessionManager, SessionView,
+    ClientError, ComputerEnrollment, ComputerTicket, Installation, SessionManager, SessionView,
 };
 
 /// A future the supervisor can run on its own task.
@@ -47,14 +47,22 @@ pub trait Gateway: Send + Sync {
     fn sign_in_mark(&self) -> u64;
     /// Whether the workspace reports Computer Use `on`.
     fn server_switch(&self, workspace_id: String) -> Pending<Result<bool, GatewayFailure>>;
-    /// Enrols the install key and answers the device id.
+    /// Enrols the install key as `account_id` and answers the device id.
     fn enroll(
         &self,
+        account_id: String,
         workspace_id: String,
         public_key: String,
         platform: &'static str,
         broker_version: String,
     ) -> Pending<Result<String, GatewayFailure>>;
+    /// Unenrols an installation of `account_id` for good. One the server no longer has, or
+    /// one of a workspace the person is no longer in, is done with.
+    fn unenroll(
+        &self,
+        account_id: String,
+        installation: Installation,
+    ) -> Pending<Result<(), GatewayFailure>>;
     /// A relay key for the device.
     fn ticket(
         &self,
@@ -147,6 +155,7 @@ impl Gateway for SessionGateway {
 
     fn enroll(
         &self,
+        account_id: String,
         workspace_id: String,
         public_key: String,
         platform: &'static str,
@@ -160,9 +169,24 @@ impl Gateway for SessionGateway {
                 broker_version: &broker_version,
             };
             manager
-                .computer_enroll(&workspace_id, &enrollment)
+                .computer_enroll(&account_id, &workspace_id, &enrollment)
                 .await
                 .map_err(|e| failure_of(&e))
+        })
+    }
+
+    fn unenroll(
+        &self,
+        account_id: String,
+        installation: Installation,
+    ) -> Pending<Result<(), GatewayFailure>> {
+        let manager = self.0.clone();
+        Box::pin(async move {
+            match manager.computer_unenroll(&account_id, &installation).await {
+                // A removed member's installation is left to an owner or admin.
+                Err(e) if e.code == "TENANT_ACCESS_REVOKED" => Ok(()),
+                other => other.map_err(|e| failure_of(&e)),
+            }
         })
     }
 
