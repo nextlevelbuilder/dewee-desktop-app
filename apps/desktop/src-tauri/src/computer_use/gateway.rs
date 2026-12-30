@@ -47,9 +47,10 @@ pub trait Gateway: Send + Sync {
     fn sign_in_mark(&self) -> u64;
     /// Whether the workspace reports Computer Use `on`.
     fn server_switch(&self, workspace_id: String) -> Pending<Result<bool, GatewayFailure>>;
-    /// Enrols the install key and answers the device id.
+    /// Enrols the install key as `account_id` and answers the device id.
     fn enroll(
         &self,
+        account_id: String,
         workspace_id: String,
         public_key: String,
         platform: &'static str,
@@ -154,6 +155,7 @@ impl Gateway for SessionGateway {
 
     fn enroll(
         &self,
+        account_id: String,
         workspace_id: String,
         public_key: String,
         platform: &'static str,
@@ -167,7 +169,7 @@ impl Gateway for SessionGateway {
                 broker_version: &broker_version,
             };
             manager
-                .computer_enroll(&workspace_id, &enrollment)
+                .computer_enroll(&account_id, &workspace_id, &enrollment)
                 .await
                 .map_err(|e| failure_of(&e))
         })

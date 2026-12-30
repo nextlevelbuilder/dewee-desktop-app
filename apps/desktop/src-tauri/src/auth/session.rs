@@ -500,6 +500,9 @@ pub const NOT_SENT: &str = "not_sent";
 enum Call<'a> {
     Read(Option<&'a Running<'a>>),
     SideEffect,
+    /// A side effect made only with this account's token: refused unsent when another is
+    /// signed in by the time the token is read.
+    SideEffectAs(&'a str),
 }
 
 /// Wait for `work` unless `read` is cancelled first; then `work` is dropped, unsent or
@@ -1824,11 +1827,21 @@ impl SessionManager {
         F: Fn(Issuer, Secret) -> Fut,
         Fut: std::future::Future<Output = Result<T, ApiError>>,
     {
-        let (side_effect, read) = match kind {
-            Call::Read(read) => (false, read),
-            Call::SideEffect => (true, None),
+        let (side_effect, read, account) = match kind {
+            Call::Read(read) => (false, read, None),
+            Call::SideEffect => (true, None, None),
+            Call::SideEffectAs(account) => (true, None, Some(account)),
         };
         let (issuer, token, generation) = self.bearer(None).await?;
+        if let Some(account) = account {
+            // No session change since the token was read: the token is the shown account's.
+            let shown = self.snapshot();
+            let same =
+                matches!(&shown.session, SessionView::SignedIn { account: a } if a.id == account);
+            if !same || shown.generation != generation {
+                return Err(ClientError::account_changed());
+            }
+        }
         let answer = match unless_cancelled(read, request(issuer, token.clone())).await? {
             Err(e) if e.status() == Some(401) => {
                 let (issuer, token, _) = self.bearer(Some((generation, &token))).await?;
@@ -4122,6 +4135,7 @@ impl SessionManager {
     /// answer its device id. Enrolling the same key again answers the same device.
     pub async fn computer_enroll(
         &self,
+        account_id: &str,
         workspace_id: &str,
         enrollment: &ComputerEnrollment<'_>,
     ) -> Result<String, ClientError> {
@@ -4132,7 +4146,7 @@ impl SessionManager {
             "broker_version": enrollment.broker_version,
         });
         let answer = self
-            .post(path, body, Call::SideEffect)
+            .post(path, body, Call::SideEffectAs(account_id))
             .await
             .map_err(computer_error)?;
         enrolled_device(&answer).ok_or_else(computer_unreadable)
@@ -4211,16 +4225,11 @@ impl SessionManager {
         account_id: &str,
         installation: &Installation,
     ) -> Result<(), ClientError> {
-        let snapshot = self.snapshot();
-        if !matches!(&snapshot.session, SessionView::SignedIn { account } if account.id == account_id)
-        {
-            return Err(ClientError::account_changed());
-        }
         let path =
             unenrol_path(installation).ok_or_else(|| ClientError::invalid("invalid device id"))?;
         let api = &self.host.api;
         let answer = self
-            .call(Call::SideEffect, |issuer, token| {
+            .call(Call::SideEffectAs(account_id), |issuer, token| {
                 let path = path.clone();
                 async move { api.delete_no_content(&issuer, &path, &token).await }
             })

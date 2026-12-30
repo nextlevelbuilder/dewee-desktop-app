@@ -75,6 +75,8 @@ const MAX_QUEUED_CONSENTS: usize = 8;
 
 /// How often the lock and the time limit are checked while keeping awake is chosen.
 const KEEP_AWAKE_TICK: Duration = Duration::from_secs(2);
+/// The longest a lock read may take: past it, a lock could not be noticed.
+const LOCK_READ_LIMIT: Duration = Duration::from_secs(20);
 /// The shortest wait before a removal that failed is tried again.
 const REMOVAL_RETRY: Duration = Duration::from_secs(60);
 
@@ -121,6 +123,7 @@ pub struct Config {
     pub keep_awake_tick: Duration,
     /// One minute of the time the person chooses for keeping awake.
     pub keep_awake_minute: Duration,
+    pub lock_read_limit: Duration,
     pub removal_retry: Duration,
 }
 
@@ -154,6 +157,7 @@ impl Config {
             switch_poll: SWITCH_POLL,
             keep_awake_tick: KEEP_AWAKE_TICK,
             keep_awake_minute: Duration::from_secs(60),
+            lock_read_limit: LOCK_READ_LIMIT,
             removal_retry: REMOVAL_RETRY,
             indicator: IndicatorTimes {
                 tick: INDICATOR_TICK,
@@ -1181,7 +1185,7 @@ impl Actor {
         let tx = self.tx.clone();
         tokio::spawn(async move {
             let result = gateway
-                .enroll(workspace.clone(), key, platform, version)
+                .enroll(account.clone(), workspace.clone(), key, platform, version)
                 .await;
             let _ = tx.send(Input::Enrolled {
                 run,
@@ -1501,8 +1505,11 @@ impl Actor {
         if !awake.checking {
             awake.checking = true;
             let (power, tx) = (self.deps.power.clone(), self.tx.clone());
+            let limit = self.cfg.lock_read_limit;
             tokio::spawn(async move {
-                let locked = power.locked().await;
+                let locked = tokio::time::timeout(limit, power.locked())
+                    .await
+                    .unwrap_or(None);
                 let _ = tx.send(Input::ScreenLocked { token, locked });
             });
         }
@@ -1526,9 +1533,14 @@ impl Actor {
                 self.end_awake(None);
             } else {
                 awake.had_access |= access;
+                // Not held past the grant's own expiry while the broker has yet to report it.
+                let live = view
+                    .active_grant
+                    .as_ref()
+                    .is_some_and(|g| g.expires_at_ms > now_ms());
                 // Paused, or with the indicator not on screen, the agent can do nothing.
                 let wanted = awake.unlocked
-                    && access
+                    && live
                     && !view.paused
                     && view.indicator != Some(IndicatorNotice::NotShown);
                 if !wanted {
