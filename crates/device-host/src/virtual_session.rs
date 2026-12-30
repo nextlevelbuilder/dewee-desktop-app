@@ -26,6 +26,10 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use rustix::process::Pid;
+use x11rb::connection::Connection as _;
+use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+use x11rb::reexports::x11rb_protocol::parse_display::parse_display;
+use x11rb::rust_connection::{DefaultStream, RustConnection};
 use zeroize::Zeroizing;
 
 use self::processes::reap_adopted;
@@ -67,6 +71,8 @@ const WINDOW_MANAGERS: [(&str, &[&str]); 5] = [
 const BROKER_EXITS_WITHIN: Duration = Duration::from_millis(1500);
 /// How long the X server and the bus have to say they are ready.
 const START_WITHIN: Duration = Duration::from_secs(20);
+/// How long the window manager has to take the screen over before the session starts anyway.
+const WINDOW_MANAGER_WITHIN: Duration = Duration::from_secs(10);
 
 /// What the keeper needs besides the host's lines.
 pub struct KeeperOptions {
@@ -126,7 +132,6 @@ pub fn seeded_store() -> Option<SeededStore> {
 }
 
 /// The folders of one session, removed with it.
-#[derive(Debug)]
 struct Session {
     /// The session's random name.
     marker: String,
@@ -136,6 +141,8 @@ struct Session {
     data: PathBuf,
     /// Held while the keeper lives; a session whose lock is free is stale.
     _lock: File,
+    /// The X server's cookie, as written to the session's `Xauthority`.
+    cookie: [u8; 16],
 }
 
 /// The names [`new_marker`] makes. Nothing else in the sessions folder is touched.
@@ -220,6 +227,7 @@ impl Session {
             data,
             marker,
             _lock: lock,
+            cookie: random_bytes()?,
         };
         for dir in [
             session.home(),
@@ -228,7 +236,7 @@ impl Session {
         ] {
             private_dir(&dir)?;
         }
-        write_cookie(&session.authority(), &random_bytes()?)?;
+        write_cookie(&session.authority(), &session.cookie)?;
         Ok(session)
     }
 
@@ -406,18 +414,69 @@ fn start_programs(session: &Session) -> io::Result<Programs> {
         .args(["--session", "--nofork", "--nopidfile", "--print-address=1"])
         .arg(format!("--address={}", session.bus_address()));
     let (bus, _) = start_and_read_line(command)?;
-    let window_manager = WINDOW_MANAGERS.iter().find_map(|(name, args)| {
+    let mut window_manager = WINDOW_MANAGERS.iter().find_map(|(name, args)| {
         session_command(&find(name)?, &environment)
             .args(*args)
             .spawn()
             .ok()
     });
+    if let Some(manager) = window_manager.as_mut() {
+        wait_for_window_manager(number, &session.cookie, manager);
+    }
     Ok(Programs {
         xvfb,
         bus,
         window_manager,
         environment,
     })
+}
+
+/// Waits until the window manager has taken the screen over: a window a program maps while
+/// it is still starting can be left unshown for good.
+fn wait_for_window_manager(number: u16, cookie: &[u8], manager: &mut Child) {
+    let end = Instant::now() + WINDOW_MANAGER_WITHIN;
+    let screen = screen_connection(number, cookie);
+    while Instant::now() < end && matches!(manager.try_wait(), Ok(None)) {
+        if screen
+            .as_ref()
+            .is_some_and(|s| is_managed(s).unwrap_or(false))
+        {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    eprintln!("dewee-device-broker: virtual session: the window manager did not take over");
+}
+
+fn screen_connection(number: u16, cookie: &[u8]) -> Option<RustConnection> {
+    let display = parse_display(Some(&format!(":{number}"))).ok()?;
+    let address = display.connect_instruction().next()?;
+    let (stream, _) = DefaultStream::connect(&address).ok()?;
+    RustConnection::connect_to_stream_with_auth_info(
+        stream,
+        0,
+        b"MIT-MAGIC-COOKIE-1".to_vec(),
+        cookie.to_vec(),
+    )
+    .ok()
+}
+
+/// Whether a window manager has named itself on the root window, as it does once it has
+/// taken the screen.
+fn is_managed(screen: &RustConnection) -> Option<bool> {
+    let check = screen
+        .intern_atom(false, b"_NET_SUPPORTING_WM_CHECK")
+        .ok()?
+        .reply()
+        .ok()?
+        .atom;
+    let root = screen.setup().roots.first()?.root;
+    let property = screen
+        .get_property(false, root, check, AtomEnum::WINDOW, 0, 1)
+        .ok()?
+        .reply()
+        .ok()?;
+    Some(property.value_len > 0)
 }
 
 fn refuse(out: &mut impl Write, code: ErrorCode, message: &'static str) -> Exit {
@@ -667,6 +726,7 @@ mod tests {
             run: PathBuf::from("/run/user/1000/dewee-virtual/s"),
             data: PathBuf::from("/home/a/.local/share/app/computer-use-virtual/sessions/s"),
             _lock: File::open("/dev/null").unwrap(),
+            cookie: [0; 16],
         };
         let persons: HashMap<&str, &str> = [
             ("HOME", "/home/a"),

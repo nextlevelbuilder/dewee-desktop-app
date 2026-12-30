@@ -736,6 +736,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "tungstenite",
+ "x11rb",
  "x509-cert",
  "zeroize",
 ]
