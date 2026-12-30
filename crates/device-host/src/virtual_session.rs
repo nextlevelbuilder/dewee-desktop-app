@@ -202,8 +202,15 @@ fn reap_stale(run_base: &Path, data_base: &Path) {
             continue;
         }
         sweep(&marker, None);
-        let _ = fs::remove_dir_all(run_base.join(&marker));
-        let _ = fs::remove_dir_all(&data);
+        // Under the lock held here, so no other keeper takes the same session.
+        Session {
+            run: run_base.join(&marker),
+            data,
+            marker,
+            _lock: lock,
+            cookie: [0; 16],
+        }
+        .remove();
     }
 }
 
@@ -229,19 +236,23 @@ impl Session {
             _lock: lock,
             cookie: random_bytes()?,
         };
-        for dir in [
-            session.home(),
-            session.data.join("tmp"),
-            session.run.join("runtime"),
-        ] {
+        for dir in [session.home(), session.run.join("runtime")] {
             private_dir(&dir)?;
         }
+        // Not recursive: a folder of that name that is already there is not taken over.
+        fs::DirBuilder::new().mode(0o700).create(session.tmp())?;
         write_cookie(&session.authority(), &session.cookie)?;
         Ok(session)
     }
 
     fn home(&self) -> PathBuf {
         self.data.join("home")
+    }
+
+    /// The programs' temporary folder: directly under `/tmp`, as a socket a program makes in
+    /// it (a browser does) must fit the 107 bytes of a socket path.
+    fn tmp(&self) -> PathBuf {
+        Path::new("/tmp").join(format!("dewee-vs-{}", self.marker))
     }
 
     fn authority(&self) -> PathBuf {
@@ -253,6 +264,7 @@ impl Session {
     }
 
     fn remove(&self) {
+        let _ = fs::remove_dir_all(self.tmp());
         let _ = fs::remove_dir_all(&self.run);
         let _ = fs::remove_dir_all(&self.data);
     }
@@ -313,7 +325,10 @@ fn environment(
         ("XDG_CACHE_HOME", home.join(".cache").into()),
         ("XDG_STATE_HOME", home.join(".local/state").into()),
         ("XDG_RUNTIME_DIR", session.run.join("runtime").into()),
-        ("TMPDIR", session.data.join("tmp").into()),
+        ("TMPDIR", session.tmp().into()),
+        // tmux and screen look in /tmp and /run for the person's running server otherwise.
+        ("TMUX_TMPDIR", session.tmp().into()),
+        ("SCREENDIR", session.tmp().into()),
         ("XDG_DATA_DIRS", "/usr/local/share:/usr/share".into()),
         ("XDG_CONFIG_DIRS", "/etc/xdg".into()),
         ("DISPLAY", display.into()),
@@ -651,18 +666,14 @@ fn run_session(
             );
         }
     };
-    let exit = (|| {
-        let mut programs = match start_programs(&session) {
-            Ok(programs) => programs,
-            Err(e) => {
-                eprintln!("dewee-device-broker: virtual session: {e}");
-                return refuse(
-                    out,
-                    ErrorCode::VirtualDisplayUnavailable,
-                    "virtual display unavailable",
-                );
-            }
-        };
+    let ran = (|| {
+        let mut programs = start_programs(&session).map_err(|e| {
+            eprintln!("dewee-device-broker: virtual session: {e}");
+            (
+                ErrorCode::VirtualDisplayUnavailable,
+                "virtual display unavailable",
+            )
+        })?;
         match start_broker(
             &options.broker,
             &programs.environment,
@@ -670,20 +681,23 @@ fn run_session(
             hello_line,
             input,
         ) {
-            Ok(mut broker) => wait(&mut broker, &mut programs),
+            Ok(mut broker) => Ok(wait(&mut broker, &mut programs)),
             Err(e) => {
                 eprintln!("dewee-device-broker: virtual session: broker: {e}");
-                refuse(
-                    out,
+                Err((
                     ErrorCode::ProviderUnavailable,
                     "desktop provider unavailable",
-                )
+                ))
             }
         }
     })();
     sweep(&session.marker, Some(me));
     session.remove();
-    exit
+    // Said last: the host ends the keeper as soon as it reads why it failed.
+    match ran {
+        Ok(exit) => exit,
+        Err((code, message)) => refuse(out, code, message),
+    }
 }
 
 #[cfg(test)]
@@ -751,6 +765,14 @@ mod tests {
         assert_eq!(env["DISPLAY"], ":7");
         assert!(!env.contains_key("WAYLAND_DISPLAY"));
         assert!(!env.contains_key("SSH_AUTH_SOCK"));
+        // Room for a socket a browser makes in it, however long the app's data folder is.
+        let socket = "/.org.chromium.Chromium.XXXXXX/SingletonSocket";
+        assert!(
+            env["TMPDIR"].len() + socket.len() < 108,
+            "{}",
+            env["TMPDIR"]
+        );
+        assert_eq!(env["TMUX_TMPDIR"], env["TMPDIR"]);
         for (name, value) in &persons {
             if !matches!(*name, "LANG" | "USER") {
                 assert_ne!(env.get(name).map(String::as_str), Some(*value), "{name}");

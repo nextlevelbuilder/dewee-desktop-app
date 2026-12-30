@@ -59,6 +59,9 @@ pub const CONSENT_TIMEOUT: Duration = Duration::from_secs(120);
 pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long a stopped broker has to end on its own before it is ended.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
+/// How long a virtual broker ended while it starts has before it is ended: its window manager
+/// alone may take 10 seconds.
+const VIRTUAL_START_GRACE: Duration = Duration::from_secs(15);
 /// The longest wait for an ended virtual broker's stdout to close before the next is started
 /// all the same.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(6);
@@ -474,8 +477,7 @@ struct Awake {
     hold: Option<Hold>,
 }
 
-/// The person's last stop, pause or resume, to give a virtual broker that was not running
-/// when they asked.
+/// The person's stop, pause or resume.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Lane {
     Stop,
@@ -533,10 +535,20 @@ struct Actor {
     draining: Option<u64>,
     /// The virtual screen's access ended, so its broker is started afresh.
     recycle: bool,
+    /// The person's stop or pause of the virtual screen, until they resume: its brokers
+    /// come and go, and each new one starts running.
     lane: Option<Lane>,
     /// Another broker's prompt is on screen.
     hold: bool,
     hold_applied: Option<oneshot::Sender<()>>,
+}
+
+fn lane_wire(lane: Lane) -> HostLine {
+    match lane {
+        Lane::Stop => wire::stop(),
+        Lane::Pause => wire::pause(),
+        Lane::Resume => wire::resume(),
+    }
 }
 
 /// Starts the supervisor on the current Tokio runtime.
@@ -858,6 +870,10 @@ impl Actor {
                 if saved.is_ok() {
                     self.opt_in = on;
                     self.removed_here = false;
+                    // Turned on afresh, as the desktop is.
+                    if on {
+                        self.lane = None;
+                    }
                     self.reset();
                     if !on {
                         self.removal_after.clear();
@@ -932,22 +948,19 @@ impl Actor {
         }
     }
 
-    /// Sends the person's stop, pause or resume. A virtual broker that is not running yet
-    /// gets the last of them once it is.
+    /// Sends the person's stop, pause or resume. For the virtual screen a stop or pause is
+    /// also kept, for every broker started until they resume.
     fn lane_line(&mut self, lane: Lane) {
-        match self.broker.as_ref().filter(|b| b.ready_at.is_some()) {
-            Some(b) => b.send(match lane {
-                Lane::Stop => wire::stop(),
-                Lane::Pause => wire::pause(),
-                Lane::Resume => wire::resume(),
-            }),
-            None if self.cfg.screen == Screen::Virtual => {
+        if self.cfg.screen == Screen::Virtual {
+            self.lane = match lane {
+                Lane::Resume => None,
                 // A pause does not lift a stop.
-                if !(lane == Lane::Pause && self.lane == Some(Lane::Stop)) {
-                    self.lane = Some(lane);
-                }
-            }
-            None => {}
+                Lane::Pause if self.lane == Some(Lane::Stop) => self.lane,
+                other => Some(other),
+            };
+        }
+        if let Some(b) = self.broker.as_ref().filter(|b| b.ready_at.is_some()) {
+            b.send(lane_wire(lane));
         }
     }
 
@@ -1125,8 +1138,15 @@ impl Actor {
             }
         }
         drop(writer);
+        // A virtual broker still starting has its X server and bus up but nothing to end
+        // them if it is killed now: it is given the time to finish starting, and ends then.
+        let grace = if self.cfg.screen == Screen::Virtual && ready_at.is_none() {
+            VIRTUAL_START_GRACE
+        } else {
+            SHUTDOWN_GRACE
+        };
         tokio::spawn(async move {
-            tokio::time::sleep(SHUTDOWN_GRACE).await;
+            tokio::time::sleep(grace).await;
             process.kill();
         });
         if self.cfg.screen == Screen::Virtual {
@@ -1217,7 +1237,7 @@ impl Actor {
                 broker_version,
                 reads_windows,
             } if ready_at.is_none() => {
-                let hold = self.hold;
+                let (hold, lane) = (self.hold, self.lane);
                 if let Some(b) = self.current_mut(run) {
                     b.ready_at = Some(Instant::now());
                     b.broker_version = broker_version;
@@ -1226,9 +1246,9 @@ impl Actor {
                     if hold {
                         b.send(wire::hold(true));
                     }
-                }
-                if let Some(lane) = self.lane.take() {
-                    self.lane_line(lane);
+                    if let Some(lane) = lane {
+                        b.send(lane_wire(lane));
+                    }
                 }
             }
             BrokerEvent::Error { code } if ready_at.is_none() => {

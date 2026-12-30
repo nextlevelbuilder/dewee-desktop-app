@@ -93,6 +93,44 @@ async fn a_stop_before_it_is_ready_reaches_it_once_it_is() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_stop_stays_when_ending_its_access_starts_the_broker_afresh() {
+    let mut h = harness(virtual_setup());
+    let mut broker = with_access(&mut h).await;
+    h.handle.send(Command::Stop);
+    assert_eq!(broker.recv().await, json!({"type": "stop", "scope": "all"}));
+    // The stop revokes the grant, so the access ends and the screen is closed.
+    broker.send(state(None, true)).await;
+    assert_eq!(broker.recv().await, json!({"type": "shutdown"}));
+    drop(broker);
+    let mut next = h.next_broker().await;
+    next.start().await;
+    assert_eq!(next.recv().await, json!({"type": "stop", "scope": "all"}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pause_stays_over_a_broker_that_ended_until_the_person_resumes() {
+    let mut h = harness(virtual_setup());
+    let mut broker = with_access(&mut h).await;
+    h.handle.send(Command::Pause);
+    assert_eq!(broker.recv().await, json!({"type": "pause"}));
+    broker.send(state(None, false)).await;
+    assert_eq!(broker.recv().await, json!({"type": "shutdown"}));
+    drop(broker);
+    let mut next = h.next_broker().await;
+    next.start().await;
+    assert_eq!(next.recv().await, json!({"type": "pause"}));
+    h.handle.send(Command::Resume);
+    assert_eq!(next.recv().await, json!({"type": "resume"}));
+    h.handle.send(Command::Gate(false));
+    assert_eq!(next.recv().await, json!({"type": "shutdown"}));
+    drop(next);
+    h.handle.send(Command::Gate(true));
+    let mut last = h.next_broker().await;
+    last.start().await;
+    assert!(last.quiet().await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn its_prompt_says_which_screen_and_what_it_does_not_protect() {
     let mut h = harness(virtual_setup());
     let mut broker = with_access(&mut h).await;

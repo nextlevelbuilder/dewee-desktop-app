@@ -683,6 +683,7 @@ fn ending_the_session_or_killing_its_keeper_leaves_nothing_running() {
             marked(&marker).iter().any(|c| c.contains("sleep 300"))
         });
         let folders = [
+            PathBuf::from(&session.0["TMPDIR"]),
             PathBuf::from(&session.0["HOME"]),
             PathBuf::from(&session.0["XAUTHORITY"]),
         ];
