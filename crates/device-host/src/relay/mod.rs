@@ -30,7 +30,8 @@ pub mod pin;
 pub(crate) use link::SharedBackoff;
 pub mod wire;
 
-use crate::broker::{local_ms, CommandInputs, StopSwitch};
+use crate::broker::StopSwitch;
+use crate::broker::{local_ms, CommandInputs};
 use crate::host::Event;
 use crate::install_key::InstallKey;
 use crate::ipc::RelayKey;
@@ -362,14 +363,13 @@ pub struct RelayParams {
     pub capabilities: CapabilitiesSnapshot,
     /// The pins of the server `url` names; empty when it has none.
     pub pins: Vec<pin::CertificatePin>,
-    /// Told of a revoked grant by the relay's thread, so its running command ends between
-    /// two input events instead of when the broker's thread is next free.
-    pub switch: StopSwitch,
     /// How long to wait before the first attempt: after a refused relay key, the next
     /// key is tried no sooner than the backoff allows.
     pub first_delay: Duration,
     /// The backoff every attempt to reach the Gateway shares.
     pub(crate) backoff: SharedBackoff,
+    /// The broker's stop switch.
+    pub(crate) switch: StopSwitch,
 }
 
 /// A running relay. Dropping it stops its thread, which then closes its socket.
@@ -411,8 +411,8 @@ impl Relay {
             outbound: queue,
             stop: Arc::clone(&stop),
             cancelled: Arc::clone(&cancelled),
-            pins: params.pins,
             switch: params.switch,
+            pins: params.pins,
             pin_refused: Arc::new(AtomicBool::new(false)),
         };
         std::thread::Builder::new()

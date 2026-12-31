@@ -1122,8 +1122,8 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             displays: self.displays.clone(),
             capabilities: declared,
             pins: connect.pins.clone(),
-            switch: self.switch.clone(),
             backoff: self.backoff.clone(),
+            switch: self.switch.clone(),
             first_delay: self.retry_at.map_or(Duration::ZERO, |at| {
                 at.saturating_duration_since(Instant::now())
             }),

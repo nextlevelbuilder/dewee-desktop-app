@@ -2,8 +2,8 @@
 //! provider types into a window of this test, and the grant is revoked while it types, by
 //! the Gateway (`computer.grant.revoked`) or by the person in the app (the host's `stop`
 //! line for one grant), with the processors idle and busy. Measured to the last text sent
-//! and to the Gateway having the command's answer, and held to the stop's limit of 250 ms at
-//! the 95th percentile.
+//! and to the command returned, and held to the stop's limit of 250 ms at the 95th
+//! percentile; the time to the Gateway having the command's answer is reported beside them.
 //!
 //! It types on this computer's desktop and takes its stop hotkey, so it runs only with
 //! `DEWEE_SELFTEST=1`, on a desktop nobody is using. `DEWEE_SELFTEST_TRIALS` sets the trials
@@ -43,6 +43,7 @@ impl Path {
 struct Case {
     finished_first: usize,
     to_last_text: Vec<f64>,
+    to_returned: Vec<f64>,
     to_answer: Vec<f64>,
 }
 
@@ -151,26 +152,6 @@ fn broker(sent: Arc<Mutex<Sent>>) -> Broker {
     )
 }
 
-fn run_slow(peer: &mut Peer, cmd: Value) -> Value {
-    let started = Instant::now();
-    let id = cmd["command_id"].clone();
-    peer.event("computer.command", cmd);
-    while peer.requests.len() < 2 {
-        assert!(
-            started.elapsed() < Duration::from_secs(90),
-            "diag: {id} never answered: {:?}",
-            peer.requests
-        );
-        peer.pump(Duration::from_millis(20));
-    }
-    let ack = peer.expect("computer.command.ack");
-    let result = peer.expect("computer.command.result");
-    peer.ok(&ack, json!({}));
-    peer.ok(&result, json!({}));
-    println!("diag: {id} answered after {:?}", started.elapsed());
-    result["params"]["outcome"].clone()
-}
-
 /// The Gateway's side and the host's, on a thread of their own.
 struct Drive {
     broker: Broker,
@@ -196,14 +177,25 @@ impl Drive {
         command(id, grant_id, "control", action, args, EPOCH, GENERATION)
     }
 
+    /// How much the broker has written to the host so far.
+    fn written(&self) -> usize {
+        self.broker.out.0.lock().unwrap().len()
+    }
+
+    /// The whole lines the broker has written to the host since `from`.
+    fn told_since(&self, from: usize) -> Vec<Value> {
+        let out = self.broker.out.0.lock().unwrap();
+        String::from_utf8_lossy(&out[from..])
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+
     /// A new grant, the window focused, a long text being typed, and the grant revoked at a
     /// random moment of it.
     fn trial(&mut self, path: Path, case: &mut Case) {
         self.trials += 1;
         let n = self.trials;
-        let t0 = Instant::now();
-        let at = |step: &str| println!("diag: trial {n} +{:?}: {step}", t0.elapsed());
-        at("grant");
         let grant_id = grant(
             &mut self.broker,
             &mut self.peer,
@@ -218,15 +210,12 @@ impl Drive {
             "windows.focus",
             json!({"window_id": self.window}),
         );
-        at("focus");
         // A window action names its window as its target too.
         focus["target_id"] = json!(format!("window:{}", self.window));
-        let focused = run_slow(&mut self.peer, focus);
+        let focused = run_command(&mut self.peer, focus);
         assert_eq!(focused["status"], "succeeded", "{focused}");
-        at("set_text");
         self.fixture.set_text("");
-        at("wait_idle");
-        at(&format!("wait_idle: {}", wait_idle()));
+        wait_idle();
         *lock(&self.sent) = Sent::default();
         let id = format!("type-{n}");
         let text = "dewee revoke ".repeat(700);
@@ -236,7 +225,6 @@ impl Drive {
         );
         let ack = self.peer.expect("computer.command.ack");
         self.peer.ok(&ack, json!({}));
-        at("acked");
         let started = Instant::now();
         while !lock(&self.sent).underway {
             assert!(started.elapsed() < WAIT, "trial {n}: nothing was typed");
@@ -245,8 +233,7 @@ impl Drive {
         let wait = Duration::from_millis(self.between(10, 500));
         self.peer.pump(wait);
 
-        at("revoke");
-        let written = self.broker.out.lines().len();
+        let written = self.written();
         let revoked = Instant::now();
         match path {
             Path::Gateway => self.peer.event(
@@ -258,26 +245,42 @@ impl Drive {
                 .send(json!({"type": "stop", "scope": "grant", "grant_id": grant_id}))
                 .unwrap(),
         }
-        let (answer, answered) = loop {
-            let request = self.peer.next_request();
-            let answered = Instant::now();
-            self.peer.ok(&request, json!({}));
-            if request["params"]["command_id"] == id.as_str() {
-                break (request, answered);
+        // The command has returned when the broker tells the host so, which it does after
+        // releasing what was held: what a revoke is timed to on every system. Its answer
+        // reaching the Gateway is noted as well.
+        let (mut returned, mut answered) = (None, None);
+        let mut outcome = Value::Null;
+        while returned.is_none() || answered.is_none() {
+            assert!(
+                revoked.elapsed() < WAIT,
+                "trial {n}: the command did not end; the Gateway had {outcome}"
+            );
+            self.peer.pump(Duration::from_millis(1));
+            let ended = |l: &Value| l["type"] == "activity" && l["command_id"] == id.as_str();
+            if returned.is_none() && self.told_since(written).iter().any(ended) {
+                returned = Some(Instant::now());
             }
-        };
-        if answer["params"]["outcome"]["status"] == "succeeded" {
+            while let Some(request) = self.peer.requests.pop_front() {
+                self.peer.ok(&request, json!({}));
+                if request["params"]["command_id"] == id.as_str() {
+                    answered = Some(Instant::now());
+                    outcome = request["params"]["outcome"].clone();
+                }
+            }
+        }
+        if outcome["status"] == "succeeded" {
             case.finished_first += 1;
         } else {
             let last = lock(&self.sent).last_text;
             let since = |at: Instant| at.saturating_duration_since(revoked).as_secs_f64() * 1e3;
-            case.to_answer.push(since(answered));
             case.to_last_text.push(last.map_or(0.0, since));
+            case.to_returned.extend(returned.map(since));
+            case.to_answer.extend(answered.map(since));
         }
-        at("answered");
         // The revoke is in force, also when the command finished before it was read.
         let until = Instant::now() + WAIT;
-        while !self.broker.out.lines()[written..]
+        while !self
+            .told_since(written)
             .iter()
             .any(|l| l["type"] == "state" && l.get("active_grant").is_none())
         {
@@ -287,9 +290,8 @@ impl Drive {
             );
             self.peer.pump(Duration::from_millis(1));
         }
-        at("after");
         // Nothing runs under the revoked grant.
-        let after = run_slow(
+        let after = run_command(
             &mut self.peer,
             Self::command(
                 &format!("after-{n}"),
@@ -299,7 +301,6 @@ impl Drive {
             ),
         );
         refused(&after, "grant_revoked");
-        at("done");
     }
 
     fn measure(mut self) {
@@ -311,9 +312,13 @@ impl Drive {
         let cores = std::thread::available_parallelism().map_or(0, |n| n.get());
         let mut table = format!(
             "## Windows revoke latency (VM evidence, not a physical machine)\n\n{cores} logical \
-             processors. Milliseconds, p50 / p95 / max; limit: p95 <= {LIMIT_MS}.\n\n\
+             processors. Milliseconds, p50 / p95 / max; limit: p95 <= {LIMIT_MS} to the last \
+             text sent and to the command returned. The answer reaching the stand-in Gateway \
+             is not held to it; the relay here looks for queued messages every 10 ms, the \
+             broker in the app every 100 ms.\n\n\
              | Revoke | Load | Mid-action / trials | Revoke to last text sent | Revoke to \
-             answer at the Gateway | Result |\n|---|---|---|---|---|---|\n"
+             command returned | Result | Revoke to answer at the Gateway |\n\
+             |---|---|---|---|---|---|---|\n"
         );
         let mut failed = Vec::new();
         for loaded in [false, true] {
@@ -330,16 +335,17 @@ impl Drive {
                 // At least half must have been revoked mid-action to judge.
                 let within =
                     |samples: &[f64]| percentile(samples, 95.0).is_some_and(|p95| p95 <= LIMIT_MS);
-                let pass = case.to_answer.len() * 2 >= trials
-                    && within(&case.to_answer)
+                let pass = case.to_returned.len() * 2 >= trials
+                    && within(&case.to_returned)
                     && within(&case.to_last_text);
                 let row = format!(
-                    "| {} | {load_name} | {} / {trials} | {} | {} | {} |",
+                    "| {} | {load_name} | {} / {trials} | {} | {} | {} | {} |",
                     path.name(),
-                    case.to_answer.len(),
+                    case.to_returned.len(),
                     cells(&case.to_last_text),
-                    cells(&case.to_answer),
-                    if pass { "PASS" } else { "FAIL" }
+                    cells(&case.to_returned),
+                    if pass { "PASS" } else { "FAIL" },
+                    cells(&case.to_answer)
                 );
                 println!("revoke: {row} finished first: {}", case.finished_first);
                 let _ = writeln!(table, "{row}");

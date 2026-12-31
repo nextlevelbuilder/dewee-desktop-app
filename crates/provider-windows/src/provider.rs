@@ -806,7 +806,6 @@ impl<B: Backend> DesktopProvider for WinProvider<B> {
         points: &[OsPoint],
         focus: &FocusConstraint,
     ) -> Result<ActionOutput, ProviderError> {
-        let _slow = crate::Slow(std::time::Instant::now(), action.name());
         let point = |i: usize| points.get(i).copied().ok_or(ProviderError::TargetGone);
         Ok(match action {
             DesktopAction::ListDisplays => ActionOutput::Displays(self.backend.displays()),

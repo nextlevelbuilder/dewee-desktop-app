@@ -398,7 +398,6 @@ pub(super) fn raise(id: &WindowId, tag: usize) -> Result<(), ProviderError> {
     if app_process(window) != Some(pid) {
         return Err(ProviderError::TargetGone);
     }
-    let _slow = crate::Slow(std::time::Instant::now(), "raise");
     // SAFETY: both accept any handle value.
     unsafe {
         if IsIconic(window).as_bool() {

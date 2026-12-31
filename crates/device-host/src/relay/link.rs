@@ -380,10 +380,10 @@ pub(super) struct Link {
     pub outbound: Receiver<Queued>,
     pub stop: Arc<AtomicBool>,
     pub cancelled: Arc<CancelledCommands>,
+    /// Ends the running action as soon as the Gateway says its authority ended.
+    pub switch: StopSwitch,
     /// The server's pins; empty when it has none.
     pub pins: Vec<CertificatePin>,
-    /// The broker's stop control: see [`super::RelayParams::switch`].
-    pub switch: StopSwitch,
     /// Set when the last handshake was refused for the pins.
     pub pin_refused: Arc<AtomicBool>,
 }
@@ -1276,10 +1276,10 @@ impl Link {
                 }
                 true
             }
+            // What ends a grant takes effect here, at once: the broker's loop, which the
+            // event is also posted to, is busy while a command runs.
             Some(names::GRANT_REVOKED) => match wire::body::<wire::GrantRevokedEvent>(payload) {
                 Some(e) if ours(&e.device_id) => {
-                    // Here, at once: the broker's thread may be running that grant's
-                    // command, and hears of this only after it.
                     self.switch.stop_grant(&e.grant_id);
                     self.post(session, RelayEvent::GrantRevoked(e.grant_id))
                 }

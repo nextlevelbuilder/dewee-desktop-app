@@ -82,7 +82,6 @@ jobs:
         id: build
         run: cargo build --locked -p dewee-provider-windows --features selftest --example selftest-windows
       - name: Run the self-test
-        if: false # temporary: diagnosis
         timeout-minutes: 10
         env:
           DEWEE_SELFTEST: "1"
@@ -95,7 +94,7 @@ jobs:
       # The later steps measure and check on their own, so each reports whatever the others
       # found.
       - name: Measure stop latency
-        if: false # temporary: diagnosis
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 20
         env:
           DEWEE_SELFTEST: "1"
@@ -110,7 +109,7 @@ jobs:
       # The broker as the desktop app runs it: ready, its install key kept in Credential
       # Manager across a restart, and its stop hotkey pressed from another process.
       - name: Check the device broker on this desktop
-        if: false # temporary: diagnosis
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 10
         env:
           DEWEE_SELFTEST: "1"
@@ -130,11 +129,9 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p "$DEWEE_SELFTEST_OUT"
-          for run in 1 2 3; do
           cargo test --locked -p dewee-device-host --features staging-build --test relay_gateway \
             -- --exact windows_revoke::a_revoke_stops_typing_within_the_limit --nocapture \
-            2>&1 | tee "$DEWEE_SELFTEST_OUT/revoke-latency.log" || true
-          done
+            2>&1 | tee "$DEWEE_SELFTEST_OUT/revoke-latency.log"
           grep -q 'test result: ok\. 1 passed' "$DEWEE_SELFTEST_OUT/revoke-latency.log"
       - name: Keep the evidence
         if: ${{ !cancelled() }}

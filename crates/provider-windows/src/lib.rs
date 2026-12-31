@@ -61,12 +61,3 @@ pub use synth::{absolute, synthesize, Synthetic};
 /// The provider over the real Windows backend.
 #[cfg(windows)]
 pub type SystemProvider = WinProvider<win::System>;
-
-pub(crate) struct Slow(pub std::time::Instant, pub &'static str);
-impl Drop for Slow {
-    fn drop(&mut self) {
-        if self.0.elapsed() > std::time::Duration::from_millis(300) {
-            eprintln!("diag: provider {} took {:?}", self.1, self.0.elapsed());
-        }
-    }
-}
