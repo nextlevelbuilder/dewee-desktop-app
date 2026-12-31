@@ -131,6 +131,7 @@ mod role {
 // `AtspiStateType` bit numbers.
 pub(crate) mod state {
     pub const ACTIVE: u32 = 1;
+    pub const BUSY: u32 = 3;
     pub const CHECKED: u32 = 4;
     pub const DEFUNCT: u32 = 6;
     pub const EDITABLE: u32 = 7;
@@ -294,6 +295,12 @@ struct Walked {
     opens_menu: bool,
     /// A password field: nothing below it is read.
     secure: bool,
+    /// On screen. Only web content keeps objects that are not, to find a dialog in one.
+    shown: bool,
+    /// A web document, or inside one.
+    web: bool,
+    /// Something directly below it was not read.
+    unread: bool,
 }
 
 /// An application's objects, in the order a person would read them.
@@ -410,18 +417,26 @@ impl Target<'_> {
                 }
                 if tree.nodes.len() >= MAX_NODES || started.elapsed() > WALK_TIME {
                     tree.truncated = true;
+                    for left in queue.iter().map(|q| q.1).chain([parent]).flatten() {
+                        tree.nodes[left].unread = true;
+                    }
                     break;
                 }
                 let allowed = at.bus == root.bus
                     || *buses
                         .entry(at.bus.clone())
                         .or_insert_with(|| self.belongs(&at.bus, pid));
-                if !allowed || !seen.insert(at.clone()) {
+                if !allowed {
+                    tree.missed(parent);
+                    continue;
+                }
+                if !seen.insert(at.clone()) {
                     continue;
                 }
                 // An object that went away meanwhile, or does not answer, is left out.
                 let Ok(info) = self.a11y.node(&at) else {
                     tree.truncated = true;
+                    tree.missed(parent);
                     continue;
                 };
                 let shown = !has(&info, state::DEFUNCT)
@@ -435,9 +450,13 @@ impl Target<'_> {
                         holder.opens_menu = true;
                     }
                 }
-                if !shown {
+                // A web page can show a dialog from inside a wrapper that is itself not
+                // shown, so inside a web document everything is read.
+                let in_web = parent.is_some_and(|p| tree.nodes[p].web);
+                if !shown && (!in_web || has(&info, state::DEFUNCT)) {
                     continue;
                 }
+                let web = in_web || info.role == role::DOCUMENT_WEB;
                 let index = tree.nodes.len();
                 // Told before its children are read: a web engine publishes a revealed
                 // password again as the names of the text inside the field.
@@ -456,6 +475,9 @@ impl Target<'_> {
                     app,
                     opens_menu: false,
                     secure: password,
+                    shown,
+                    web,
+                    unread: false,
                 });
                 // What a password field holds inside is part of it.
                 if password {
@@ -463,6 +485,7 @@ impl Target<'_> {
                 }
                 if depth >= MAX_DEPTH {
                     tree.truncated = true;
+                    tree.missed(Some(index));
                     continue;
                 }
                 self.push_children(&mut tree, &mut queue, &at, Some(index), depth + 1)?;
@@ -495,6 +518,9 @@ impl Target<'_> {
         match self.a11y.children(at, MAX_CHILDREN, self.stopped) {
             Ok((children, more)) => {
                 tree.truncated |= more;
+                if more {
+                    tree.missed(parent);
+                }
                 queue.extend(children.into_iter().rev().map(|c| (c, parent, depth)));
                 Ok(())
             }
@@ -502,6 +528,7 @@ impl Target<'_> {
             // means there is nothing to work on.
             Err(_) if parent.is_some() => {
                 tree.truncated = true;
+                tree.missed(parent);
                 Ok(())
             }
             Err(A11yError::Gone) => Err(ProviderError::TargetGone),
@@ -511,6 +538,26 @@ impl Target<'_> {
 }
 
 impl Tree {
+    /// Something directly below `parent` was not read.
+    fn missed(&mut self, parent: Option<usize>) {
+        if let Some(p) = parent {
+            self.nodes[p].unread = true;
+        }
+    }
+
+    /// True when node `i` is web content whose page cannot be shown to have no modal dialog
+    /// open: a page can block itself with its own dialog, which no window shows, so one
+    /// that is still loading or was not read in full leaves nothing in it to act on.
+    fn web_unread(&self, i: usize) -> bool {
+        self.lineage(i)
+            .filter(|d| self.nodes[*d].info.role == role::DOCUMENT_WEB)
+            .any(|d| {
+                let document = &self.nodes[d];
+                has(&document.info, state::BUSY)
+                    || self.nodes[d..document.end].iter().any(|n| n.unread)
+            })
+    }
+
     /// True when the application publishes nothing below its windows: its toolkit has no
     /// accessibility tree, or has it switched off.
     pub fn bare(&self) -> bool {
@@ -586,7 +633,10 @@ impl Tree {
             return 0;
         };
         let mut h = DefaultHasher::new();
-        for n in &self.nodes[row..self.nodes[row].end] {
+        for n in self.nodes[row..self.nodes[row].end]
+            .iter()
+            .filter(|n| n.shown)
+        {
             n.info.name.hash(&mut h);
         }
         h.finish()
@@ -623,7 +673,7 @@ impl Tree {
             .nodes
             .iter()
             .position(|n| n.at.bus == bus && n.at.path == path)?;
-        (self.handle(i) == *handle).then_some(i)
+        (self.nodes[i].shown && self.handle(i) == *handle).then_some(i)
     }
 }
 
@@ -752,7 +802,8 @@ pub(crate) fn describe(
         && ((field && has(info, state::EDITABLE) && has_interface("EditableText")) || slider);
     let enabled = has(info, state::ENABLED)
         && has(info, state::SENSITIVE)
-        && tree.reachable(modal).contains(&i);
+        && tree.reachable(modal).contains(&i)
+        && !tree.web_unread(i);
     Ok(ElementNode {
         handle: tree.handle(i),
         window,
@@ -816,7 +867,8 @@ pub(crate) fn find(
     let started = Instant::now();
     for i in 0..tree.nodes.len() {
         let info = &tree.nodes[i].info;
-        if query.role.is_some_and(|r| r != element_role(info))
+        if !tree.nodes[i].shown
+            || query.role.is_some_and(|r| r != element_role(info))
             || wanted
                 .as_ref()
                 .is_some_and(|w| !info.name.to_lowercase().contains(w))

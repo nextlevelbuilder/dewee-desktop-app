@@ -12,7 +12,7 @@ use dewee_desktop_control::{
     BackgroundReason, BackgroundSupport, Bounds, Clock, DisplayId, DisplayInfo, FakeProvider, Hook,
     LiveDisplays, LiveTakeover, TakeoverSupport,
 };
-use dewee_device_broker::{CONSENT_TTL_MS, MAX_CONSENTS};
+use dewee_device_broker::{LaneState, CONSENT_TTL_MS, MAX_CONSENTS};
 use dewee_device_host::broker::StopSwitch;
 use dewee_device_host::host::{run, spawn_reader, Event, Exit, HostOptions};
 use dewee_device_host::install_key::{SecretStore, SecretStoreError};
@@ -359,6 +359,7 @@ impl Gateway {
                         ws,
                         requests: VecDeque::new(),
                         heartbeats: 0,
+                        pongs: 0,
                         answer_heartbeats: true,
                         answer_policy: true,
                         closed: false,
@@ -389,6 +390,8 @@ struct Peer<S: Read + Write = TcpStream> {
     ws: WebSocket<S>,
     requests: VecDeque<Value>,
     heartbeats: usize,
+    /// Pongs received.
+    pongs: usize,
     /// Heartbeats are answered as they come; when false they are kept as requests.
     answer_heartbeats: bool,
     /// Policy reads are answered as they come; when false they are kept as requests.
@@ -454,6 +457,7 @@ impl<S: Read + Write> Peer<S> {
                     eprintln!("fake gateway: the device closed the socket: {frame:?}");
                     self.closed = true;
                 }
+                Ok(Message::Pong(_)) => self.pongs += 1,
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(e))
                     if matches!(
@@ -496,6 +500,19 @@ impl<S: Read + Write> Peer<S> {
             assert!(!self.closed, "the socket closed waiting for a request");
             assert!(Instant::now() < until, "no request");
             self.pump(Duration::from_millis(20));
+        }
+    }
+
+    /// Waits until the device's relay has read everything sent so far: it answers a ping
+    /// only once it has read it, after what came before.
+    fn read_by_device(&mut self) {
+        let answered = self.pongs;
+        self.ws.send(Message::Ping(Default::default())).unwrap();
+        let until = Instant::now() + WAIT;
+        while self.pongs == answered {
+            assert!(!self.closed, "the socket closed waiting for a pong");
+            assert!(Instant::now() < until, "no pong");
+            self.pump(Duration::from_millis(5));
         }
     }
 
@@ -901,30 +918,42 @@ fn waiting_background_commands_run_in_order_within_the_queue_bound_and_honour_a_
 
 #[test]
 fn a_waiting_command_sent_again_after_its_cancel_still_does_not_run() {
-    let (release, held) = std::sync::mpsc::channel::<()>();
-    let (holding, is_holding) = std::sync::mpsc::channel::<()>();
+    let hold = || {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let (holding, is_holding) = std::sync::mpsc::channel::<()>();
+        let hook = Hook(Box::new(move || {
+            let _ = holding.send(());
+            let _ = held.recv_timeout(WAIT);
+        }));
+        (hook, is_holding, release)
+    };
+    let (first, holding_first, release_first) = hold();
+    let (second, holding_second, release_second) = hold();
     let mut provider = FakeProvider::with_background();
-    // The second command is held in the provider with the third waiting behind it.
-    provider.element_preflights_before_hook = 1;
-    provider.during_element_preflight = Some(Hook(Box::new(move || {
-        let _ = holding.send(());
-        let _ = held.recv_timeout(WAIT);
-    })));
+    provider.during_element_preflight = Some(first);
+    provider.during_next_element_preflight = Some(second);
     let (mut broker, _gateway, mut peer, _key) = attached(provider);
     background_grant(&mut broker, &mut peer);
     let find = |id: &str| element_command(id, FIXTURE_APP, "elements.find", json!({}));
-    for id in ["q-1", "q-2", "q-3"] {
-        peer.event("computer.command", find(id));
-    }
-    is_holding.recv_timeout(WAIT).expect("the second command");
+    // The second and third commands reach the broker while it is held in the first, so it
+    // takes both before it runs the second.
+    peer.event("computer.command", find("q-1"));
+    holding_first.recv_timeout(WAIT).expect("the first command");
+    peer.event("computer.command", find("q-2"));
+    peer.event("computer.command", find("q-3"));
+    peer.read_by_device();
+    release_first.send(()).unwrap();
+    // Now the second is held and the third waits behind it.
+    holding_second
+        .recv_timeout(WAIT)
+        .expect("the second command");
     peer.event(
         "computer.command.cancel",
         json!({"command_id": "q-3", "code": "cancelled"}),
     );
     peer.event("computer.command", find("q-3"));
-    // Both are with the broker before the held command goes on.
-    peer.pump(Duration::from_millis(300));
-    release.send(()).unwrap();
+    peer.read_by_device();
+    release_second.send(()).unwrap();
     let mut results = Vec::new();
     while results.len() < 3 {
         let frame = peer.next_request();
@@ -1602,6 +1631,243 @@ fn a_cancelled_command_never_starts_and_a_revoked_grant_stops_authorizing() {
         ),
     );
     refused(&outcome, "grant_revoked");
+    broker.finish();
+}
+
+/// A broker running `keyboard.type` under a grant, held in the middle of its input until
+/// the returned sender says to go on: the grant's id, and the command still in flight.
+fn typing_in_flight() -> (Broker, Gateway, Peer, String, mpsc::Sender<()>) {
+    let (started, running) = mpsc::channel::<()>();
+    let (go, wait) = mpsc::channel::<()>();
+    let provider = FakeProvider {
+        during_input: Some(Hook(Box::new(move || {
+            started.send(()).unwrap();
+            wait.recv_timeout(WAIT).unwrap();
+        }))),
+        ..FakeProvider::default()
+    };
+    let (mut broker, gateway, mut peer, _key) = attached(provider);
+    let grant_id = grant(
+        &mut broker,
+        &mut peer,
+        1,
+        "control",
+        json!(["displays.list", "keyboard.type"]),
+        GENERATION,
+    );
+    peer.event(
+        "computer.command",
+        command(
+            "cmd-1",
+            &grant_id,
+            "control",
+            "keyboard.type",
+            json!({"text": "hi"}),
+            EPOCH,
+            GENERATION,
+        ),
+    );
+    running.recv_timeout(WAIT).unwrap();
+    (broker, gateway, peer, grant_id, go)
+}
+
+/// Waits for the lane that ends a running action between two input events to be paused,
+/// while the broker's own thread is still inside the action.
+fn interrupted_within(broker: &Broker, peer: &mut Peer, limit: Duration) -> bool {
+    let lane = broker.switch.interrupt_lane();
+    let until = Instant::now() + limit;
+    while lane.state() == LaneState::Running {
+        if Instant::now() >= until {
+            return false;
+        }
+        peer.pump(Duration::from_millis(5));
+    }
+    true
+}
+
+/// The result of the command that was held, after its ACK.
+fn held_result(peer: &mut Peer) -> Value {
+    let ack = peer.expect("computer.command.ack");
+    let result = peer.expect("computer.command.result");
+    peer.ok(&ack, json!({}));
+    peer.ok(&result, json!({}));
+    result["params"]["outcome"].clone()
+}
+
+#[test]
+fn a_grant_the_gateway_revokes_ends_its_running_action_at_once() {
+    let (mut broker, _gateway, mut peer, grant_id, go) = typing_in_flight();
+    peer.event(
+        "computer.grant.revoked",
+        json!({"grant_id": grant_id, "device_id": DEVICE, "reason": "grant_revoked"}),
+    );
+    assert!(
+        interrupted_within(&broker, &mut peer, Duration::from_secs(2)),
+        "the revoke waited behind the running action"
+    );
+    go.send(()).unwrap();
+    held_result(&mut peer);
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "state" && l.get("active_grant").is_none()
+    });
+    let outcome = run_command(
+        &mut peer,
+        command(
+            "cmd-2",
+            &grant_id,
+            "control",
+            "displays.list",
+            json!({}),
+            EPOCH,
+            GENERATION,
+        ),
+    );
+    refused(&outcome, "grant_revoked");
+    assert_eq!(
+        broker.switch.interrupt_lane().state(),
+        LaneState::Running,
+        "other grants still run"
+    );
+    broker.finish();
+}
+
+#[test]
+fn a_fenced_lease_or_a_new_policy_epoch_ends_the_running_action_at_once() {
+    for (event, payload) in [
+        (
+            "computer.lease.fenced",
+            json!({"device_id": DEVICE, "lease_generation": GENERATION + 1,
+                   "reason": "stopped"}),
+        ),
+        (
+            "computer.policy.epoch",
+            json!({"device_id": DEVICE, "policy_epoch": EPOCH + 1}),
+        ),
+    ] {
+        let (broker, _gateway, mut peer, _grant_id, go) = typing_in_flight();
+        peer.event(event, payload);
+        assert!(
+            interrupted_within(&broker, &mut peer, Duration::from_secs(2)),
+            "{event} waited behind the running action"
+        );
+        go.send(()).unwrap();
+        held_result(&mut peer);
+        broker.finish();
+    }
+}
+
+/// The broker's loop takes events in order, so a command that was already waiting comes
+/// before the fence that ended it.
+#[test]
+fn a_command_already_waiting_when_the_lease_is_fenced_answers_stale() {
+    let (broker, _gateway, mut peer, grant_id, go) = typing_in_flight();
+    peer.event(
+        "computer.command",
+        command(
+            "cmd-2",
+            &grant_id,
+            "control",
+            "displays.list",
+            json!({}),
+            EPOCH,
+            GENERATION,
+        ),
+    );
+    peer.event(
+        "computer.lease.fenced",
+        json!({"device_id": DEVICE, "lease_generation": GENERATION + 1, "reason": "stopped"}),
+    );
+    assert!(interrupted_within(
+        &broker,
+        &mut peer,
+        Duration::from_secs(2)
+    ));
+    go.send(()).unwrap();
+    let mut outcomes = HashMap::new();
+    while outcomes.len() < 2 {
+        let request = peer.next_request();
+        if request["method"] == "computer.command.result" {
+            outcomes.insert(
+                request["params"]["command_id"].as_str().unwrap().to_owned(),
+                request["params"]["outcome"].clone(),
+            );
+        }
+        peer.ok(&request, json!({}));
+    }
+    refused(&outcomes["cmd-2"], "stale_generation");
+    broker.finish();
+}
+
+/// The relay reads ahead of the broker's loop, so the loop can reach a command after its
+/// lease was fenced and before it has taken the fence: the command must not start, also
+/// when its effect sends no input that a provider could be interrupted in.
+#[test]
+fn a_command_the_broker_reaches_after_the_fence_does_not_start() {
+    let (broker, _gateway, mut peer, grant_id, go) = typing_in_flight();
+    peer.event(
+        "computer.command",
+        command(
+            "cmd-2",
+            &grant_id,
+            "control",
+            "keyboard.type",
+            json!({"text": "after the fence"}),
+            EPOCH,
+            GENERATION,
+        ),
+    );
+    peer.event(
+        "computer.lease.fenced",
+        json!({"device_id": DEVICE, "lease_generation": GENERATION + 1, "reason": "stopped"}),
+    );
+    peer.read_by_device();
+    go.send(()).unwrap();
+    let mut outcomes = HashMap::new();
+    while outcomes.len() < 2 {
+        let request = peer.next_request();
+        if request["method"] == "computer.command.result" {
+            outcomes.insert(
+                request["params"]["command_id"].as_str().unwrap().to_owned(),
+                request["params"]["outcome"].clone(),
+            );
+        }
+        peer.ok(&request, json!({}));
+    }
+    refused(&outcomes["cmd-2"], "stale_generation");
+    broker.finish();
+}
+
+#[test]
+fn what_the_gateway_ends_for_others_leaves_the_running_action_alone() {
+    let (broker, _gateway, mut peer, _grant_id, go) = typing_in_flight();
+    for (event, payload) in [
+        (
+            "computer.grant.revoked",
+            json!({"grant_id": "g-other", "device_id": DEVICE, "reason": "grant_revoked"}),
+        ),
+        (
+            "computer.grant.revoked",
+            json!({"grant_id": "g-1", "device_id": "dev-other", "reason": "grant_revoked"}),
+        ),
+        (
+            "computer.lease.fenced",
+            json!({"device_id": DEVICE, "lease_generation": GENERATION, "reason": "taken_over"}),
+        ),
+        (
+            "computer.policy.epoch",
+            json!({"device_id": DEVICE, "policy_epoch": EPOCH}),
+        ),
+    ] {
+        peer.event(event, payload);
+    }
+    assert!(!interrupted_within(
+        &broker,
+        &mut peer,
+        Duration::from_millis(500)
+    ));
+    go.send(()).unwrap();
+    let outcome = held_result(&mut peer);
+    assert_eq!(outcome["status"], "succeeded", "{outcome}");
     broker.finish();
 }
 
@@ -2952,6 +3218,7 @@ impl TlsGateway {
                         ws,
                         requests: VecDeque::new(),
                         heartbeats: 0,
+                        pongs: 0,
                         answer_heartbeats: true,
                         answer_policy: true,
                         closed: false,

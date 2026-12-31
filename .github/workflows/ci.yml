@@ -48,9 +48,13 @@ jobs:
               - 'tests/smoke/**'
             rust:
               - 'apps/desktop/src-tauri/**'
+              # The shared crates the desktop host links, and the manifest they inherit from.
+              - 'crates/relay-url/**'
+              - 'crates/tls-pin/**'
+              - 'crates/Cargo.toml'
               # The desktop host embeds the view proxy and checks its origin rules against the shared vectors.
               - 'contracts/**'
-            # The shared Rust crates (their own Cargo workspace, not linked by the host).
+            # The shared Rust crates (their own Cargo workspace; the host links only the two above).
             crates:
               - 'crates/**'
               # Builds the device broker sidecar the macOS and Linux apps ship.

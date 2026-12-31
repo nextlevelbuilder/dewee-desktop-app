@@ -117,6 +117,14 @@ Refs #12, #519. Container and CI evidence only (Linux x86_64, 2026-12-30): **no 
 - Covered by fakes: the `pause` line and who paused, `pins` on `connect` and on a change, and the certificate refusal in the bar and Settings. The host and the broker were not run together.
 - Not covered: a real pinned server, a real takeover, and any macOS or Linux desktop.
 
+## Computer Use: one pin check for the app and the broker (container and CI only)
+
+Refs #12, #519. 2026-12-31. The broker's copy of the pin verifier is gone: the desktop host and the broker both check with `crates/tls-pin`, which is the desktop's verifier moved there. **No physical device**, `tls-pinning` stays off, and no gate or slice status changes.
+
+- Covered by tests: match, mismatch, a pin added while connected and a plain socket on the broker's relay over loopback TLS; the pinned clients and the certificate review of the desktop host; what the host hands the broker with and without the `tls-pinning` feature.
+- A pinned server's pins apply to the socket its relay ticket names, on any origin (#112: every connection made for that server). Covered by unit tests of what the host hands the broker.
+- Not covered: the desktop host and the broker run together, a pinned connection through an operating system's own trust store to a real Gateway, and a physical macOS, Windows or Linux desktop.
+
 ## Computer Use: workspace policy, refused consent and one prompt (CI/VM only)
 
 Refs #12, #547. 2026-12-30, Linux container: **no physical device**, and no gate or slice status above changes.
@@ -259,3 +267,15 @@ Refs #18. 2026-12-31, Linux container: **no physical device**, and no gate or sl
 - Element actions: macOS asks about the lock screen and prompts again immediately before a change; Windows now asks about them, the person and a stop again there. One Windows test fixture now places the person's pointer away from the application, as an unknown pointer counts as over it.
 - Each was reproduced by a failing test on the fake backends first. Ran: the tests of `dewee-provider-linux`, `dewee-provider-macos`, `dewee-provider-windows` and `dewee-provider-shared`; Clippy with `-D warnings` for the four, and for `aarch64-apple-darwin` and `x86_64-pc-windows-gnu`.
 - **NOT TESTED**: a physical computer, the macOS and Windows changes on their own systems (CI covers what it covers), and how long a real macOS program takes to turn secure input on.
+
+## Computer Use: revoke under load, web page dialogs, VM steps (CI/VM and Linux container only)
+
+Refs #17, #18. 2026-12-31: **no physical device**, and no gate or slice status above changes. The 250 ms budget is unchanged.
+
+- Fixed: a grant revoke, lease fence or new policy epoch from the Gateway took effect only once the running command had finished, so a long typed text went on after a revoke. It now ends the running action between two input events. Reproduced by failing tests first.
+- Revoke to "command returned, held input released", through the broker's own loop and relay with a Gateway played on the loopback, 40 trials a step, Linux container (4 cores, Xvfb, openbox, picom), p95: idle 4.3 to 25.9 ms across typing ASCII and Vietnamese, dragging, a stop of one grant on the device and a lease fence; with 8 CPU burners 12.2 to 85.2 ms (maximum of any trial 97.2 ms). On the hosted macOS VM (run 52970712428, Intel, 4 cores, 40 trials a step), p95: idle 7.5 to 29.2 ms (maximum 74.8 ms), with 8 CPU burners 87.6 to 133.6 ms (maximum 156.6 ms). On the hosted Linux VM of the same run: idle at most 7.9 ms, with 8 CPU burners at most 33.7 ms (maximum 39.3 ms).
+- Fixed: on Linux a modal dialog inside a wrapper that is not shown was not seen, and on macOS a dialog inside a wrapper blocked only what shared its parent; in both a button behind a web page's dialog could be pressed. A page that is loading or cannot be read in full now offers nothing to act on. Failing tests first; on Linux also with a real Chromium-based browser in the container, where the wrapper case failed without the fix.
+- Found by the first hosted Mac run and fixed: Chrome on macOS answers `AXModal` false for a dialog the page marks modal, so trusting that answer let a button behind it be pressed. Every dialog on a page now counts as modal. Safari says nothing, and was already refused behind all three kinds of dialog.
+- Seen on the hosted Mac and left as it is: in Safari a new value for a web text field was not seen to have replaced the old one and was answered `outcome_unknown`; in Chrome on macOS it was set and read back. Chrome on Linux offers no way to set a web field's text.
+- VM steps added: region captures (compared with the whole picture and clicked through) on both, two monitors on X11, takeover on macOS, and the same web page in Chrome and Safari on macOS and in Chrome on Linux.
+- **NOT TESTED**: a physical computer, a real Gateway, takeover on X11 by a real input device (the hosted X server offers only XTest, which the watch ignores by design), Firefox, Electron applications, and real HiDPI or multiple physical monitors.

@@ -1,0 +1,22 @@
+[package]
+name = "dewee-tls-pin"
+version = "0.0.0"
+description = "The server certificate pin check the Dewee desktop host and Device Broker share"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# No I/O and no crypto provider of its own: the caller hands in the base verifier and the
+# provider. rustls's `aws_lc_rs` gives the provider type both callers already build.
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
+# webpki builds the path through the pinned CA, x509-cert reads its validity and key, sha2
+# hashes the key. x509-cert 0.2 builds with this workspace's minimum Rust version.
+rustls-webpki = { version = "0.103", default-features = false, features = ["std"] }
+x509-cert = { version = "0.2", default-features = false, features = ["std"] }
+sha2 = "0.10"
+base64 = "0.22"
+
+[lints]
+workspace = true
