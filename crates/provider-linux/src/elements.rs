@@ -292,6 +292,8 @@ struct Walked {
     top: usize,
     /// Which application root it was found under.
     app: usize,
+    /// Its place among its parent's children.
+    place: usize,
     /// Activating it would open a menu.
     opens_menu: bool,
     /// A password field: nothing below it is read.
@@ -302,6 +304,35 @@ struct Walked {
     web: bool,
     /// Something directly below it was not read.
     unread: bool,
+}
+
+/// An object still to read.
+struct Pending {
+    at: ObjectRef,
+    parent: Option<usize>,
+    depth: usize,
+    /// Its place among its parent's children.
+    place: usize,
+    /// Which application root it was found under.
+    app: usize,
+    /// What it said of itself, when it was asked and then put off.
+    info: Option<NodeInfo>,
+}
+
+/// One walk under way.
+struct Walk {
+    tree: Tree,
+    /// Still to read, last first.
+    queue: Vec<Pending>,
+    /// What web pages do not show, read after everything that is shown, so that the limits
+    /// are never spent on it ahead of a dialog.
+    later: Vec<Pending>,
+    /// What is shown is being read, and the rest put off.
+    shown_first: bool,
+    seen: HashSet<ObjectRef>,
+    /// Whether a bus is the application's.
+    buses: HashMap<String, bool>,
+    started: Instant,
 }
 
 /// An application's objects, in the order a person would read them.
@@ -386,119 +417,169 @@ impl Target<'_> {
     }
 
     /// Reads the windows of `apps` and what is in them. An object that is not shown is left
-    /// out with everything below it.
+    /// out with everything below it, except in a web page.
     pub fn walk(&self, apps: Vec<AppRoot>, secure: &mut Secure) -> Result<Tree, ProviderError> {
-        let started = Instant::now();
-        let mut tree = Tree {
-            apps,
-            nodes: Vec::new(),
-            truncated: false,
+        let mut walk = Walk {
+            tree: Tree {
+                apps,
+                nodes: Vec::new(),
+                truncated: false,
+            },
+            queue: Vec::new(),
+            later: Vec::new(),
+            shown_first: true,
+            seen: HashSet::new(),
+            buses: HashMap::new(),
+            started: Instant::now(),
         };
-        let mut seen: HashSet<ObjectRef> = HashSet::new();
-        let mut buses: HashMap<String, bool> = HashMap::new();
-        for app in 0..tree.apps.len() {
-            let (root, pid) = (tree.apps[app].root.clone(), tree.apps[app].pid);
-            // Objects still to read, last first, with their parent's index and depth; and
-            // the nodes whose subtrees are still open.
-            let mut queue: Vec<(ObjectRef, Option<usize>, usize)> = Vec::new();
-            self.push_children(&mut tree, &mut queue, &root, None, 0)?;
+        for app in 0..walk.tree.apps.len() {
+            let root = walk.tree.apps[app].root.clone();
+            self.push_children(&mut walk, &root, None, app, 0)?;
             // Modal windows are read first, so that a walk cut short cannot miss the
             // dialog that blocks what it did read. The queue is taken from its end.
-            queue.sort_by_cached_key(|(at, ..)| {
+            let started = walk.started;
+            walk.queue.sort_by_cached_key(|pending| {
                 !(self.stopped)()
                     && started.elapsed() <= WALK_TIME
                     && self
                         .a11y
-                        .node(at)
+                        .node(&pending.at)
                         .is_ok_and(|n| has(&n, state::MODAL) && has(&n, state::SHOWING))
             });
-            while let Some((at, parent, depth)) = queue.pop() {
-                if (self.stopped)() {
-                    return Err(ProviderError::TargetGone);
-                }
-                if tree.nodes.len() >= MAX_NODES || started.elapsed() > WALK_TIME {
-                    tree.truncated = true;
-                    for left in queue.iter().map(|q| q.1).chain([parent]).flatten() {
-                        tree.nodes[left].unread = true;
-                    }
-                    break;
-                }
-                let allowed = at.bus == root.bus
-                    || *buses
-                        .entry(at.bus.clone())
-                        .or_insert_with(|| self.belongs(&at.bus, pid));
-                if !allowed {
-                    tree.missed(parent);
-                    continue;
-                }
-                if !seen.insert(at.clone()) {
-                    continue;
-                }
-                // An object that went away meanwhile, or does not answer, is left out.
-                let Ok(info) = self.a11y.node(&at) else {
-                    tree.truncated = true;
-                    tree.missed(parent);
-                    continue;
-                };
-                let shown = !has(&info, state::DEFUNCT)
-                    && has(&info, state::VISIBLE)
-                    && has(&info, state::SHOWING);
-                // A button holding a menu, shown or not, opens it when pressed.
-                if let Some(p) = parent {
-                    let holder = &mut tree.nodes[p];
-                    let in_menu = menu_like(holder.info.role) || holder.info.role == role::MENU_BAR;
-                    if menu_like(info.role) && !in_menu {
-                        holder.opens_menu = true;
-                    }
-                }
-                // A web page can show a dialog from inside a wrapper that is itself not
-                // shown, so inside a web document everything is read.
-                let in_web = parent.is_some_and(|p| tree.nodes[p].web);
-                if !shown && (!in_web || has(&info, state::DEFUNCT)) {
-                    continue;
-                }
-                let web = in_web || info.role == role::DOCUMENT_WEB;
-                let index = tree.nodes.len();
-                // Told before its children are read: a web engine publishes a revealed
-                // password again as the names of the text inside the field.
-                let password = info.role == role::PASSWORD_TEXT
-                    || secure.holds(&at)
-                    || (is_field(element_role(&info)) && self.typed_password(&at));
-                if password {
-                    secure.remember(&at);
-                }
-                tree.nodes.push(Walked {
-                    at: at.clone(),
-                    info,
-                    parent,
-                    end: index + 1,
-                    top: parent.map_or(index, |p| tree.nodes[p].top),
-                    app,
-                    opens_menu: false,
-                    secure: password,
-                    shown,
-                    web,
-                    unread: false,
-                });
-                // What a password field holds inside is part of it.
-                if password {
-                    continue;
-                }
-                if depth >= MAX_DEPTH {
-                    tree.truncated = true;
-                    tree.missed(Some(index));
-                    continue;
-                }
-                self.push_children(&mut tree, &mut queue, &at, Some(index), depth + 1)?;
-            }
+            self.read(&mut walk, secure)?;
+        }
+        // Then what web pages do not show, with what is left of the limits.
+        walk.shown_first = false;
+        walk.queue = std::mem::take(&mut walk.later);
+        walk.queue.reverse();
+        let out_of_turn = !walk.queue.is_empty();
+        self.read(&mut walk, secure)?;
+        let mut tree = walk.tree;
+        if out_of_turn {
+            tree.reorder();
         }
         // Subtree ends, from the last node up.
         for i in (0..tree.nodes.len()).rev() {
+            tree.nodes[i].end = tree.nodes[i].end.max(i + 1);
             if let Some(p) = tree.nodes[i].parent {
                 tree.nodes[p].end = tree.nodes[p].end.max(tree.nodes[i].end);
             }
         }
         Ok(tree)
+    }
+
+    /// Reads what is queued, and what is found under it, until the queue is empty or a
+    /// limit is reached.
+    fn read(&self, walk: &mut Walk, secure: &mut Secure) -> Result<(), ProviderError> {
+        while let Some(pending) = walk.queue.pop() {
+            if (self.stopped)() {
+                return Err(ProviderError::TargetGone);
+            }
+            let parent = pending.parent;
+            if walk.tree.nodes.len() >= MAX_NODES || walk.started.elapsed() > WALK_TIME {
+                walk.tree.truncated = true;
+                for left in walk.queue.drain(..).chain([pending]) {
+                    walk.tree.missed(left.parent);
+                }
+                break;
+            }
+            let Pending {
+                at,
+                depth,
+                place,
+                app,
+                info: asked,
+                ..
+            } = pending;
+            let info = match asked {
+                Some(info) => info,
+                None => {
+                    let (root, pid) = (&walk.tree.apps[app].root, walk.tree.apps[app].pid);
+                    let allowed = at.bus == root.bus
+                        || *walk
+                            .buses
+                            .entry(at.bus.clone())
+                            .or_insert_with(|| self.belongs(&at.bus, pid));
+                    if !allowed {
+                        walk.tree.missed(parent);
+                        continue;
+                    }
+                    if !walk.seen.insert(at.clone()) {
+                        continue;
+                    }
+                    // An object that went away meanwhile, or does not answer, is left out.
+                    let Ok(info) = self.a11y.node(&at) else {
+                        walk.tree.truncated = true;
+                        walk.tree.missed(parent);
+                        continue;
+                    };
+                    info
+                }
+            };
+            let shown = !has(&info, state::DEFUNCT)
+                && has(&info, state::VISIBLE)
+                && has(&info, state::SHOWING);
+            // A button holding a menu, shown or not, opens it when pressed.
+            if let Some(p) = parent {
+                let holder = &mut walk.tree.nodes[p];
+                let in_menu = menu_like(holder.info.role) || holder.info.role == role::MENU_BAR;
+                if menu_like(info.role) && !in_menu {
+                    holder.opens_menu = true;
+                }
+            }
+            // A web page can show a dialog from inside a wrapper that is itself not
+            // shown, so inside a web document everything is read.
+            let in_web = parent.is_some_and(|p| walk.tree.nodes[p].web);
+            if !shown && (!in_web || has(&info, state::DEFUNCT)) {
+                continue;
+            }
+            if !shown && walk.shown_first {
+                walk.later.push(Pending {
+                    at,
+                    parent,
+                    depth,
+                    place,
+                    app,
+                    info: Some(info),
+                });
+                continue;
+            }
+            let web = in_web || info.role == role::DOCUMENT_WEB;
+            let index = walk.tree.nodes.len();
+            // Told before its children are read: a web engine publishes a revealed
+            // password again as the names of the text inside the field.
+            let password = info.role == role::PASSWORD_TEXT
+                || secure.holds(&at)
+                || (is_field(element_role(&info)) && self.typed_password(&at));
+            if password {
+                secure.remember(&at);
+            }
+            walk.tree.nodes.push(Walked {
+                at: at.clone(),
+                info,
+                parent,
+                end: 0,
+                top: parent.map_or(index, |p| walk.tree.nodes[p].top),
+                app,
+                place,
+                opens_menu: false,
+                secure: password,
+                shown,
+                web,
+                unread: false,
+            });
+            // What a password field holds inside is part of it.
+            if password {
+                continue;
+            }
+            if depth >= MAX_DEPTH {
+                walk.tree.truncated = true;
+                walk.tree.missed(Some(index));
+                continue;
+            }
+            self.push_children(walk, &at, Some(index), app, depth + 1)?;
+        }
+        Ok(())
     }
 
     /// True when a web engine says the field takes a password.
@@ -510,26 +591,34 @@ impl Target<'_> {
 
     fn push_children(
         &self,
-        tree: &mut Tree,
-        queue: &mut Vec<(ObjectRef, Option<usize>, usize)>,
+        walk: &mut Walk,
         at: &ObjectRef,
         parent: Option<usize>,
+        app: usize,
         depth: usize,
     ) -> Result<(), ProviderError> {
         match self.a11y.children(at, MAX_CHILDREN, self.stopped) {
             Ok((children, more)) => {
-                tree.truncated |= more;
+                walk.tree.truncated |= more;
                 if more {
-                    tree.missed(parent);
+                    walk.tree.missed(parent);
                 }
-                queue.extend(children.into_iter().rev().map(|c| (c, parent, depth)));
+                let pending = children.into_iter().enumerate().rev();
+                walk.queue.extend(pending.map(|(place, at)| Pending {
+                    at,
+                    parent,
+                    depth,
+                    place,
+                    app,
+                    info: None,
+                }));
                 Ok(())
             }
             // A part that does not answer is missing; the application itself not answering
             // means there is nothing to work on.
             Err(_) if parent.is_some() => {
-                tree.truncated = true;
-                tree.missed(parent);
+                walk.tree.truncated = true;
+                walk.tree.missed(parent);
                 Ok(())
             }
             Err(A11yError::Gone) => Err(ProviderError::TargetGone),
@@ -539,6 +628,45 @@ impl Target<'_> {
 }
 
 impl Tree {
+    /// Puts nodes that were read out of turn back into reading order, so that everything
+    /// below a node follows it. Windows keep the order they were read in.
+    fn reorder(&mut self) {
+        let mut below: Vec<Vec<usize>> = vec![Vec::new(); self.nodes.len()];
+        let mut tops = Vec::new();
+        for (i, node) in self.nodes.iter().enumerate() {
+            match node.parent {
+                Some(p) => below[p].push(i),
+                None => tops.push(i),
+            }
+        }
+        for children in &mut below {
+            children.sort_by_key(|&i| self.nodes[i].place);
+        }
+        let mut order = Vec::with_capacity(self.nodes.len());
+        let mut stack: Vec<usize> = tops.into_iter().rev().collect();
+        while let Some(i) = stack.pop() {
+            order.push(i);
+            stack.extend(below[i].iter().rev());
+        }
+        let mut moved_to = vec![0; self.nodes.len()];
+        for (new, &old) in order.iter().enumerate() {
+            moved_to[old] = new;
+        }
+        let mut old: Vec<Option<Walked>> = std::mem::take(&mut self.nodes)
+            .into_iter()
+            .map(Some)
+            .collect();
+        self.nodes = order
+            .into_iter()
+            .filter_map(|i| old[i].take())
+            .map(|mut node| {
+                node.parent = node.parent.map(|p| moved_to[p]);
+                node.top = moved_to[node.top];
+                node
+            })
+            .collect();
+    }
+
     /// Something directly below `parent` was not read.
     fn missed(&mut self, parent: Option<usize>) {
         if let Some(p) = parent {

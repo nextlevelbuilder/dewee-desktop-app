@@ -758,6 +758,10 @@ impl<B: Backend> MacProvider<B> {
         let mut window_found = false;
         let mut failed = None;
         'search: for &pid in &pids {
+            if stopped() {
+                truncated = true;
+                break;
+            }
             let mut windows = match tree.ax.windows(pid) {
                 Ok(w) => w,
                 Err(e) => {
@@ -765,12 +769,25 @@ impl<B: Backend> MacProvider<B> {
                     continue;
                 }
             };
+            // Each step over the windows asks the application, so a stop ends between them.
+            if stopped() {
+                truncated = true;
+                break;
+            }
             // A sheet listed on its own is reached through its window first.
             windows.sort_by_key(|&w| tree.role(w) == "AXSheet");
+            if stopped() {
+                truncated = true;
+                break;
+            }
             let modal = modal_window(&mut tree, pid, &windows);
             for &window in &windows {
                 if visited.contains(&window) {
                     continue;
+                }
+                if stopped() {
+                    truncated = true;
+                    break 'search;
                 }
                 let Some(id) = window_id(&mut tree, pid, &windows, window) else {
                     continue;
@@ -922,6 +939,11 @@ impl<B: Backend> MacProvider<B> {
             .filter(|held| held.app == *app && pids.contains(&held.pid))
             .map(|held| (held.node, held.pid, held.print.clone()))
             .ok_or(ProviderError::TargetGone)?;
+        // Finding the application takes a while: a stop that landed meanwhile is followed
+        // by no question to it.
+        if stopped() {
+            return Err(ProviderError::TargetGone);
+        }
         let ax = backend
             .accessibility()
             .ok_or(ProviderError::UnsupportedAction)?;

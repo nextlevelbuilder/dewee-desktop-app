@@ -271,11 +271,13 @@ impl<B: Backend> MacProvider<B> {
         let focused = self.backend.keyboard_focus();
         // It may have landed while the application was answering.
         self.end_if_stopped(progress)?;
-        let own = focused.as_ref().is_some_and(|f| self.is_own(&f.app));
+        let own = focused
+            .as_ref()
+            .is_some_and(|f| f.to.app.as_str() == SYSTEM_ALERTS || self.own.contains(f.pid));
         self.refuse_own(own, progress)?;
         let allowed = match focus {
             FocusConstraint::Device => true,
-            _ => focused.is_some_and(|f| keys_allowed(focus, &f)),
+            _ => focused.is_some_and(|f| keys_allowed(focus, &f.to)),
         };
         if self.interrupted() || !allowed {
             return Err(self.abort(progress));

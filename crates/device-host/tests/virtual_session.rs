@@ -669,6 +669,9 @@ fn neither_session_reaches_the_others_screen_keyboard_pointer_or_clipboard() {
         .terminal("person-terminal", &typed_by_desktop);
     let _virtual_terminal = session.terminal("virtual-terminal", &typed_by_screen);
     let person_pointer = person.display.pointer();
+    // A broker counts the person as active for a second from when it starts watching, and
+    // refuses a session's first input until then.
+    std::thread::sleep(Duration::from_millis(1_100));
     screen.click(120, 90);
     screen.run(
         "keyboard.type",

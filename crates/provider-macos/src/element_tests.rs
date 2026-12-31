@@ -52,6 +52,10 @@ pub(super) struct FakeTree {
     infos_read: u32,
     /// This lane stops while the application in front is asked for.
     stops_on_front: Option<Arc<StopLane>>,
+    /// This lane stops while the application's processes are looked for.
+    stops_on_pids: Option<Arc<StopLane>>,
+    /// How often the application's windows were asked for.
+    windows_asked: u32,
     /// The batches of children copied: the element, from which child and how many.
     copied: Vec<(AxNode, usize, usize)>,
     /// This lane stops while a batch of children is copied.
@@ -157,6 +161,9 @@ impl FakeTree {
 
 impl AxTree for FakeTree {
     fn pids(&self, app: &AppId) -> Vec<i32> {
+        if let Some(lane) = &self.stops_on_pids {
+            lane.stop();
+        }
         if app.as_str() == APP || app.as_str() == BROWSER {
             self.pids.clone()
         } else {
@@ -177,6 +184,7 @@ impl AxTree for FakeTree {
         Some(self.screen.clone())
     }
     fn windows(&mut self, _pid: i32) -> Result<Vec<AxNode>, AxFault> {
+        self.windows_asked += 1;
         Ok(self.windows.clone())
     }
     fn foreign(&mut self, node: AxNode, _pid: i32) -> bool {
@@ -844,6 +852,26 @@ fn a_stop_ends_a_search_and_keeps_a_press_from_starting() {
         Err(ProviderError::TargetGone)
     );
     assert!(tree(&mut p).pressed.is_empty());
+}
+
+#[test]
+fn a_stop_while_the_application_is_found_is_followed_by_no_question_about_its_windows() {
+    let mut t = FakeTree::new();
+    t.button(1, 2, "Save");
+    let lane = Arc::new(StopLane::new());
+    let mut p = provider(t).interrupt_on(Arc::clone(&lane));
+    let save = named(&find(&mut p), "Save").handle;
+    let asked = tree(&mut p).windows_asked;
+    let read = tree(&mut p).infos_read;
+    tree(&mut p).stops_on_pids = Some(lane);
+    let found = find(&mut p);
+    assert!(found.elements.is_empty() && found.truncated);
+    assert_eq!(
+        p.press_element(&app(), &save),
+        Err(ProviderError::TargetGone)
+    );
+    assert_eq!(tree(&mut p).windows_asked, asked);
+    assert_eq!(tree(&mut p).infos_read, read);
 }
 
 #[test]

@@ -2,7 +2,7 @@
 //! they may land, and what is released.
 
 use super::*;
-use crate::backend::{CaptureSource, KeyboardFocus, StackedWindow};
+use crate::backend::{CaptureSource, Focused, KeyboardFocus, StackedWindow};
 use dewee_desktop_control::{
     DisplayId, DisplayInfo, KeyCombo, PixelPoint, TakeoverSupport, WindowId, WindowInfo,
 };
@@ -113,7 +113,25 @@ fn window(id: &str, app: &str, b: Bounds, display: &str, focused: bool) -> Windo
     }
 }
 
+fn fixture_pid(app: &AppId) -> Option<i32> {
+    match app.as_str() {
+        FIXTURE => Some(FIXTURE_PID),
+        OTHER => Some(OTHER_PID),
+        _ => None,
+    }
+}
+
 impl TestBackend {
+    /// Keyboard focus as the operating system answers it, the process with it.
+    fn focused(&self, app: AppId, window: Option<WindowId>) -> Focused {
+        // A panel's process may be one no test names; it is nobody's own.
+        let pid = fixture_pid(&app).unwrap_or(1);
+        Focused {
+            to: KeyboardFocus { app, window },
+            pid,
+        }
+    }
+
     pub(super) fn new() -> Self {
         Self {
             displays: vec![
@@ -221,7 +239,7 @@ impl Backend for TestBackend {
         self.window_stack()
             .and_then(|stack| dewee_provider_shared::topmost_at(&stack, at).cloned())
     }
-    fn keyboard_focus(&self) -> Option<KeyboardFocus> {
+    fn keyboard_focus(&self) -> Option<Focused> {
         self.focus_queries.set(self.focus_queries.get() + 1);
         if let Some(lane) = &self.stops_on_focus {
             lane.stop();
@@ -230,17 +248,11 @@ impl Backend for TestBackend {
             return None;
         }
         if let Some(app) = &self.panel_focus {
-            return Some(KeyboardFocus {
-                app: app.clone(),
-                window: None,
-            });
+            return Some(self.focused(app.clone(), None));
         }
         let windows = self.windows.borrow();
         let w = windows.iter().find(|w| w.focused)?;
-        Some(KeyboardFocus {
-            app: w.app.clone(),
-            window: Some(w.id.clone()),
-        })
+        Some(self.focused(w.app.clone(), Some(w.id.clone())))
     }
     fn on_main_thread(&self) -> bool {
         self.main_thread
@@ -279,11 +291,7 @@ impl Backend for TestBackend {
         if self.stopped_apps.contains(app) {
             return None;
         }
-        match app.as_str() {
-            FIXTURE => Some(FIXTURE_PID),
-            OTHER => Some(OTHER_PID),
-            _ => None,
-        }
+        fixture_pid(app)
     }
     fn window_pid(&self, id: &WindowId) -> Option<i32> {
         if let Some(pid) = self.window_pids.get(id.as_str()) {
@@ -858,6 +866,16 @@ fn no_query_starts_once_a_stop_has_landed() {
     assert_eq!(r, Err(ProviderError::TargetGone));
     assert_eq!(p.backend.hit_queries.get(), 0);
     assert!(p.backend.posted.is_empty());
+}
+
+#[test]
+fn typing_asks_no_application_for_its_process_per_piece() {
+    let mut p = MacProvider::new(TestBackend::new());
+    let r = p.perform(&type_text(&"a".repeat(200)), &[], &on_app(FIXTURE));
+    assert!(r.is_ok(), "{r:?}");
+    assert!(p.backend.focus_queries.get() > 1);
+    // The one lookup is of the constrained app, before the action.
+    assert_eq!(p.backend.pid_queries.get(), 1);
 }
 
 #[test]

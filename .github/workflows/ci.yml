@@ -417,6 +417,11 @@ jobs:
       - if: runner.os == 'Linux'
         timeout-minutes: 5
         run: xvfb-run -a cargo test --locked -p dewee-provider-linux --lib x11::input -- --ignored
+      # Asking whether another program holds the keyboard or pointer takes and drops a
+      # grab: none of the person's keys or clicks may be lost to it.
+      - if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: xvfb-run -a cargo test --locked -p dewee-provider-linux --lib x11::tree -- --ignored
       # The Linux provider on a real X server (Xvfb, no window manager): XTest input into its
       # own window, refusals, the clipboard, and the stop hotkey pressed through XTest.
       - if: runner.os == 'Linux'

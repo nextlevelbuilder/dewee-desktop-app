@@ -674,6 +674,51 @@ fn web_content_that_cannot_be_read_in_full_offers_nothing_to_act_on() {
 }
 
 #[test]
+fn a_page_s_hidden_content_never_costs_the_reading_of_a_dialog_after_it() {
+    let f = fixture();
+    let (_, content) = page(&f);
+    // More than one walk reads, none of it shown, ahead of a dialog the application draws
+    // inside its own window.
+    for i in 0..10 {
+        let hidden = f
+            .bus
+            .add(&content, &format!("/doc/main/{i}"), role::SECTION, "");
+        f.bus.state_off(&hidden, state::SHOWING);
+        for j in 0..500 {
+            let path = format!("/doc/main/{i}/{j}");
+            let item = f.bus.add(&hidden, &path, role::LABEL, "item");
+            f.bus.state_off(&item, state::SHOWING);
+        }
+    }
+    let dialog = f.bus.add(&f.window, "/ask", role::DIALOG, "Delete?");
+    f.bus.state_on(&dialog, state::MODAL);
+    f.bus.button(&dialog, "/ask/yes", "Yes");
+
+    let mut p = f.provider();
+    let elements = find(&mut p);
+    assert!(named(&elements, "Yes").enabled);
+    assert!(!named(&elements, "Save").enabled);
+    // And the page, not read in full, offers nothing either.
+    assert!(!named(&elements, "Buy").enabled);
+}
+
+#[test]
+fn hidden_content_read_late_is_still_listed_where_it_stands() {
+    let f = fixture();
+    let (_, content) = page(&f);
+    let wrapper = f.bus.add(&content, "/doc/main/w", role::SECTION, "");
+    f.bus.state_off(&wrapper, state::SHOWING);
+    f.bus.button(&wrapper, "/doc/main/w/inside", "Inside");
+    f.bus.button(&content, "/doc/main/after", "After");
+
+    let mut p = f.provider();
+    let elements = find(&mut p);
+    let place = |name: &str| elements.iter().position(|e| e.name == name).unwrap();
+    assert!(place("Buy") < place("Inside"));
+    assert!(place("Inside") < place("After"));
+}
+
+#[test]
 fn a_handle_names_one_object_and_never_what_took_its_place() {
     let f = fixture();
     let mut p = f.provider();

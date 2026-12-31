@@ -1,9 +1,10 @@
 //! How soon a revoke stops real input on a Windows desktop: the broker with the Windows
 //! provider types into a window of this test, and the grant is revoked while it types, by
 //! the Gateway (`computer.grant.revoked`) or by the person in the app (the host's `stop`
-//! line for one grant), with the processors idle and busy. Measured to the last text sent
-//! and to the command returned, and held to the stop's limit of 250 ms at the 95th
-//! percentile; the time to the Gateway having the command's answer is reported beside them.
+//! line for one grant), with the processors idle and busy. Measured to the last text sent,
+//! to the command returned and to the Gateway having the command's answer, each held to the
+//! stop's limit of 250 ms at the 95th percentile. The relay looks for queued messages as
+//! seldom as the app's does.
 //!
 //! It types on this computer's desktop and takes its stop hotkey, so it runs only with
 //! `DEWEE_SELFTEST=1`, on a desktop nobody is using. `DEWEE_SELFTEST_TRIALS` sets the trials
@@ -121,7 +122,8 @@ fn lock(sent: &Mutex<Sent>) -> std::sync::MutexGuard<'_, Sent> {
 
 /// The broker as the binary builds it on Windows, telling `sent` of the text it sends.
 fn broker(sent: Arc<Mutex<Sent>>) -> Broker {
-    Broker::with_factory(
+    Broker::polled(
+        RelayOptions::default().poll,
         "windows",
         // This Gateway answers heartbeats only between the test's own waits on the window,
         // which take seconds with the processors busy.
@@ -313,9 +315,8 @@ impl Drive {
         let mut table = format!(
             "## Windows revoke latency (VM evidence, not a physical machine)\n\n{cores} logical \
              processors. Milliseconds, p50 / p95 / max; limit: p95 <= {LIMIT_MS} to the last \
-             text sent and to the command returned. The answer reaching the stand-in Gateway \
-             is not held to it; the relay here looks for queued messages every 10 ms, the \
-             broker in the app every 100 ms.\n\n\
+             text sent, to the command returned and to the answer at the stand-in Gateway, \
+             with the relay polling as the app's does.\n\n\
              | Revoke | Load | Mid-action / trials | Revoke to last text sent | Revoke to \
              command returned | Result | Revoke to answer at the Gateway |\n\
              |---|---|---|---|---|---|---|\n"
@@ -337,7 +338,8 @@ impl Drive {
                     |samples: &[f64]| percentile(samples, 95.0).is_some_and(|p95| p95 <= LIMIT_MS);
                 let pass = case.to_returned.len() * 2 >= trials
                     && within(&case.to_returned)
-                    && within(&case.to_last_text);
+                    && within(&case.to_last_text)
+                    && within(&case.to_answer);
                 let row = format!(
                     "| {} | {load_name} | {} / {trials} | {} | {} | {} | {} |",
                     path.name(),

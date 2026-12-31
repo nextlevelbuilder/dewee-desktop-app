@@ -107,6 +107,16 @@ pub const MAX_UNICODE_UNITS: usize = 20;
 
 pub use dewee_provider_shared::{CaptureSource, KeyboardFocus, OsRect, StackedWindow};
 
+/// Where keyboard input goes, and the process that has it. Answered together, so a typed
+/// chunk does not look the application up again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Focused {
+    /// The application and window with keyboard focus.
+    pub to: KeyboardFocus,
+    /// The application's process.
+    pub pid: i32,
+}
+
 /// One capture: the part of `source` to show, and the image to make of it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CaptureRequest {
@@ -166,7 +176,7 @@ pub trait Backend: 'static {
     /// Where keyboard input goes now, read from the OS (the frontmost app's
     /// `AXFocusedWindow`), not inferred from the window order. `None` when it cannot be
     /// read.
-    fn keyboard_focus(&self) -> Option<KeyboardFocus>;
+    fn keyboard_focus(&self) -> Option<Focused>;
     /// True on the main thread. Input and waits are refused there: the main thread runs
     /// the app's event loop, which delivers the stop hotkey, so a stop could not end them.
     fn on_main_thread(&self) -> bool;
