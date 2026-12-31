@@ -83,8 +83,8 @@ pub use grant_request::{
 pub use plain_text::{is_plain_text, is_refused_in_plain_text};
 pub use provider::{
     topmost_window_at, ActionOutput, AppInfo, Bounds, DesktopProvider, DisplayInfo, EntryKind,
-    FocusConstraint, FolderEntry, Frame, Permission, ProviderError, ProviderInfo, TakeoverSupport,
-    WindowInfo,
+    FocusConstraint, FolderEntry, Frame, Permission, Picture, ProviderError, ProviderInfo,
+    TakeoverSupport, WindowBinding, WindowInfo,
 };
 pub use session::{Clock, ControlSession, Enablement, Received, Request, RunError};
 pub use workspace_rules::RuleRisk;

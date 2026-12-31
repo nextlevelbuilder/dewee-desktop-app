@@ -21,5 +21,6 @@
   "elements.find": "screen",
   "elements.read": "screen",
   "elements.press": "input",
-  "elements.set_value": "input"
+  "elements.set_value": "input",
+  "elements.capture": "screen"
 }

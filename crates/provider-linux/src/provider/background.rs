@@ -5,11 +5,13 @@ use super::LinuxProvider;
 use crate::accessibility::Accessibility;
 use crate::backend::{Backend, FocusedApp, Hit, SessionKind};
 use crate::elements::{self, Secure, Target, Tree};
+use crate::ids::window_owner;
 use crate::names::names_match;
 use dewee_desktop_control::{
     AppId, BackgroundReason, BackgroundSupport, ElementAction, ElementHandle, ElementNode,
-    ElementQuery, FoundElements, ProviderError, SessionType,
+    ElementQuery, FoundElements, ProviderError, SessionType, WindowBinding, WindowId, WindowInfo,
 };
+use dewee_device_protocol::ELEMENT_CAPTURE_ACTION;
 use std::sync::Arc;
 
 /// The person's input this recent over a window of an app means they are using it.
@@ -157,9 +159,13 @@ impl<B: Backend> LinuxProvider<B> {
     pub(super) fn support(&self) -> BackgroundSupport {
         let mut support = if self.backend.accessibility().is_some() {
             let mut actions: Vec<&'static str> = ElementAction::NAMES.to_vec();
-            // Without the stop shortcut nothing is changed, as no input is sent.
+            if !self.backend.pictures_windows() {
+                actions.retain(|a| *a != ELEMENT_CAPTURE_ACTION);
+            }
+            // Without the stop shortcut nothing is changed, as no input is sent. A picture
+            // changes nothing.
             if !self.backend.stop_hotkey_active() {
-                actions.retain(|a| matches!(*a, "elements.find" | "elements.read"));
+                actions.retain(|a| !matches!(*a, "elements.press" | "elements.set_value"));
             }
             BackgroundSupport {
                 actions,
@@ -210,6 +216,77 @@ impl<B: Backend> LinuxProvider<B> {
         }
         .roots()
         .map(drop)
+    }
+
+    /// The binding of `window`, one of `app`'s, when a picture of it can be taken now.
+    /// Refuses as an element action does, and a window that is not `app`'s, is minimised or
+    /// is one of Dewee's own.
+    pub(super) fn bind_picture(
+        &mut self,
+        app: &AppId,
+        window: &WindowId,
+    ) -> Result<WindowBinding, ProviderError> {
+        if !self.backend.pictures_windows() {
+            return Err(ProviderError::UnsupportedEnvironment);
+        }
+        self.check_elements(app)?;
+        let shown = self.shown_window(app, window)?;
+        if self.is_own(&shown.id) {
+            return Err(ProviderError::OwnWindow);
+        }
+        if shown.minimized {
+            return Err(ProviderError::TargetGone);
+        }
+        self.backend.bind_window(&shown)
+    }
+
+    /// The window of the screen that `window` names: itself, or, for a window of the
+    /// accessibility tree, the one of the same process with the same title. When more or
+    /// fewer than one can be meant, none is.
+    fn shown_window(
+        &mut self,
+        app: &AppId,
+        window: &WindowId,
+    ) -> Result<WindowInfo, ProviderError> {
+        let mut windows: Vec<WindowInfo> = self.backend.windows();
+        windows.retain(|w| w.app == *app);
+        let Some(named) = window.as_str().strip_prefix("ax.") else {
+            return windows
+                .into_iter()
+                .find(|w| w.id == *window)
+                .ok_or(ProviderError::TargetGone);
+        };
+        let a11y = self.accessibility()?;
+        if elements::window_app(a11y.as_ref(), window.as_str()).as_ref() != Some(app) {
+            return Err(ProviderError::TargetGone);
+        }
+        let mut parts = named.split('.');
+        let pid: Option<i32> = parts.next().and_then(|p| p.parse().ok());
+        let start: Option<u64> = parts.next().and_then(|p| p.parse().ok());
+        windows.retain(|w| {
+            window_owner(&w.id).is_some_and(|o| Some(o.pid) == pid && Some(o.start) == start)
+        });
+        let boot = a11y.boot().ok_or(ProviderError::TargetGone)?.to_owned();
+        let tree = self.tree(a11y.as_ref(), app)?;
+        let tops = tree.windows(&boot);
+        let name = tops
+            .iter()
+            .find(|(id, _)| id == window)
+            .map(|(_, name)| name.clone())
+            .ok_or(ProviderError::TargetGone)?;
+        let same_process = format!("ax.{}.{}.", pid.unwrap_or(0), start.unwrap_or(0));
+        let in_process = tops
+            .iter()
+            .filter(|(id, _)| id.as_str().starts_with(&same_process))
+            .count();
+        let titled: Vec<usize> = (0..windows.len())
+            .filter(|i| !name.is_empty() && windows[*i].title == name)
+            .collect();
+        match titled[..] {
+            [one] => Ok(windows.swap_remove(one)),
+            [] if windows.len() == 1 && in_process == 1 => Ok(windows.swap_remove(0)),
+            _ => Err(ProviderError::TargetGone),
+        }
     }
 
     pub(super) fn find_in(

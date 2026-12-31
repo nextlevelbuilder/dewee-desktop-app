@@ -103,7 +103,7 @@ pub struct Prompt {
 /// fixed order, so one prompt states everything it asks for. An action this app has no
 /// words for is named as it is.
 fn wants(actions: &[String], locale: Locale) -> Vec<String> {
-    const KINDS: [(&[&str], &str, &str); 11] = [
+    const KINDS: [(&[&str], &str, &str); 12] = [
         (&["screen.capture"], "see the screen", "xem màn hình"),
         (
             &["displays.list", "apps.list", "windows.list"],
@@ -159,6 +159,11 @@ fn wants(actions: &[String], locale: Locale) -> Vec<String> {
             &["elements.press", "elements.set_value"],
             "press buttons and fill in fields in this app, without your mouse or keyboard",
             "nhấn nút và điền ô nhập trong ứng dụng này, không dùng chuột hay bàn phím của bạn",
+        ),
+        (
+            &["elements.capture"],
+            "take pictures of this app's windows, even ones covered by other windows",
+            "chụp ảnh các cửa sổ của ứng dụng này, kể cả khi bị cửa sổ khác che",
         ),
     ];
     let asked = |name: &&str| actions.iter().any(|a| a == name);
@@ -630,6 +635,10 @@ fn preview_parts(
             }
         }
         "elements.press" => lines.extend(element_lines(action, target, locale)),
+        "elements.capture" => lines.push(line(
+            "The agent gets the picture, with everything that window shows.".into(),
+            "Agent sẽ nhận ảnh chụp, gồm mọi thứ đang hiện trong cửa sổ đó.".into(),
+        )),
         a if a.starts_with("pointer.") => lines.push(line(
             "This prompt cannot show where on the screen.".into(),
             "Hộp thoại này không cho biết được vị trí trên màn hình.".into(),
@@ -684,6 +693,10 @@ fn doing(action: &str, locale: Locale) -> String {
         "elements.set_value" => (
             "replace what is in a field of an app",
             "thay nội dung một ô nhập của một ứng dụng",
+        ),
+        "elements.capture" => (
+            "take a picture of a window of an app",
+            "chụp ảnh một cửa sổ của một ứng dụng",
         ),
         other => {
             let other = plain(other, 64);
@@ -1580,6 +1593,33 @@ mod tests {
         let vi = prompt(&request, Locale::Vi, stop_keys(Os::Linux)).message;
         assert!(vi.contains("• nhấn nút và điền ô nhập trong ứng dụng này"));
         assert!(!vi.contains("elements."), "{vi}");
+    }
+
+    #[test]
+    fn a_request_for_window_pictures_says_pictures_in_both_languages() {
+        let request = ConsentRequest {
+            mode: Mode {
+                access: "observe".into(),
+                presence: "background".into(),
+            },
+            resource: "app:org.editor".into(),
+            actions: ["elements.find", "elements.read", "elements.capture"]
+                .map(String::from)
+                .into(),
+            ..request(None)
+        };
+        let en = prompt(&request, Locale::En, stop_keys(Os::Linux)).message;
+        assert!(en.contains("• take pictures of this app's windows"), "{en}");
+        assert!(!en.contains("elements."), "{en}");
+        let vi = prompt(&request, Locale::Vi, stop_keys(Os::Linux)).message;
+        assert!(vi.contains("• chụp ảnh các cửa sổ của ứng dụng này"), "{vi}");
+        // A request without them says nothing of pictures.
+        let without = ConsentRequest {
+            actions: vec!["elements.find".into(), "elements.read".into()],
+            ..request
+        };
+        let en = prompt(&without, Locale::En, stop_keys(Os::Linux)).message;
+        assert!(!en.contains("picture"), "{en}");
     }
 
     #[test]

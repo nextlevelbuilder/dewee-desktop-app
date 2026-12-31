@@ -391,6 +391,7 @@ impl Gateway {
                         answer_policy: true,
                         closed: false,
                         declared: None,
+                        refuses_pictures: false,
                         policy: None,
                         rules: None,
                         displays: reported(&FakeProvider::default().displays),
@@ -428,6 +429,8 @@ struct Peer<S: Read + Write = TcpStream> {
     /// The capability declaration received last. A Gateway without the policy method is
     /// an older one, which refuses it.
     declared: Option<Value>,
+    /// A Gateway from before window pictures: it refuses a declaration that offers them.
+    refuses_pictures: bool,
     /// The workspace policy's effects and epoch, answered as asked for. `None` is a Gateway
     /// without `computer.device.policy`.
     policy: Option<(u64, Value)>,
@@ -466,9 +469,14 @@ impl<S: Read + Write> Peer<S> {
                     } else if frame["method"] == "computer.device.capabilities" {
                         assert_eq!(frame["params"]["device_id"], DEVICE);
                         self.declared = Some(frame["params"].clone());
+                        let pictures = frame["params"]["background"]["actions"]
+                            .as_array()
+                            .is_some_and(|a| a.contains(&json!("elements.capture")));
                         match self.policy {
-                            Some(_) => self.ok(&frame, json!({})),
-                            None => self.fail(&frame, "INVALID_REQUEST"),
+                            Some(_) if !(pictures && self.refuses_pictures) => {
+                                self.ok(&frame, json!({}))
+                            }
+                            _ => self.fail(&frame, "INVALID_REQUEST"),
                         }
                     } else if frame["method"] == "computer.device.rules" && self.answer_policy {
                         assert_eq!(frame["params"], json!({"device_id": DEVICE}));
@@ -824,7 +832,12 @@ fn a_device_without_background_actions_says_so_and_asks_the_person_nothing() {
 /// The background grant `g-bg`, consented to in the host and created at the Gateway's
 /// generation.
 fn background_grant(broker: &mut Broker, peer: &mut Peer) {
-    peer.event("computer.grant.request", background_request("req-bg"));
+    background_grant_of(broker, peer, background_request("req-bg"));
+}
+
+/// [`background_grant`] of what `request` asks for.
+fn background_grant_of(broker: &mut Broker, peer: &mut Peer, request: Value) {
+    peer.event("computer.grant.request", request);
     let prompt = broker.expect(&mut Some(&mut *peer), |l| l["type"] == "consent_request");
     assert_eq!(prompt["mode"]["presence"], "background");
     broker.host(
@@ -1285,19 +1298,79 @@ fn a_change_in_background_support_is_declared_again() {
     let first = declaration(&mut peer, 0);
     assert_eq!(first["background"]["reason"], "permission_missing");
 
+    // A Gateway that knows the policy methods takes pictures too.
+    peer.policy = Some((EPOCH, effects("allow")));
     *live.lock().unwrap() = support;
-    let granted = declaration(&mut peer, 4);
+    let granted = declaration(&mut peer, 5);
     assert_eq!(granted["background"]["isolation"], "application");
 
     drop(peer);
     let mut peer = gateway.accept();
+    peer.policy = Some((EPOCH, effects("allow")));
     peer.attach(&key, GENERATION, "running", json!([]));
     broker.expect(&mut Some(&mut peer), is_state("attached"));
-    declaration(&mut peer, 4);
+    declaration(&mut peer, 5);
 
     *live.lock().unwrap() = BackgroundSupport::unsupported(BackgroundReason::PermissionMissing);
     let removed = declaration(&mut peer, 0);
     assert_eq!(removed["background"]["reason"], "permission_missing");
+    broker.finish();
+}
+
+#[test]
+fn a_gateway_from_before_window_pictures_is_told_of_the_elements_alone() {
+    let support = FakeProvider::with_background().background;
+    let live = Arc::new(Mutex::new(BackgroundSupport::unsupported(
+        BackgroundReason::PermissionMissing,
+    )));
+    let provider = FakeProvider {
+        live_background: Some(Arc::clone(&live)),
+        ..FakeProvider::default()
+    };
+    let (broker, _gateway, mut peer, _key) = attached(provider);
+    peer.policy = Some((EPOCH, effects("allow")));
+    peer.refuses_pictures = true;
+    *live.lock().unwrap() = support;
+    let until = Instant::now() + WAIT;
+    loop {
+        let actions = peer
+            .declared
+            .as_ref()
+            .and_then(|d| d["background"]["actions"].as_array());
+        if actions.is_some_and(|a| a.len() == 4) {
+            assert!(!actions.unwrap().contains(&json!("elements.capture")));
+            break;
+        }
+        assert!(Instant::now() < until, "not declared again: {actions:?}");
+        peer.pump(Duration::from_millis(20));
+    }
+    broker.finish();
+}
+
+#[test]
+fn a_window_picture_runs_through_the_relay_under_its_own_grant() {
+    let (mut broker, _gateway, mut peer, _key) = attached(FakeProvider::with_background());
+    let mut request = background_request("req-bg");
+    request["actions"] = json!(["elements.find", "elements.read", "elements.capture"]);
+    background_grant_of(&mut broker, &mut peer, request);
+    let cmd = element_command(
+        "cmd-pic",
+        "window:fixture-1",
+        "elements.capture",
+        json!({"window_id": "fixture-1", "max_width": 320}),
+    );
+    let outcome = run_command(&mut peer, cmd);
+    assert_eq!(outcome["status"], "succeeded", "{outcome}");
+    let output = outcome["output"].as_object().unwrap();
+    assert_eq!(output["window_id"], "fixture-1");
+    assert_eq!(output["width"], 320);
+    assert_eq!(output["image"]["mime"], "image/png");
+    let mut members: Vec<&str> = output.keys().map(String::as_str).collect();
+    members.sort_unstable();
+    assert_eq!(
+        members,
+        ["captured_at_ms", "height", "image", "width", "window_id"]
+    );
     broker.finish();
 }
 
@@ -3253,6 +3326,7 @@ impl TlsGateway {
                         answer_policy: true,
                         closed: false,
                         declared: None,
+                        refuses_pictures: false,
                         policy: None,
                         rules: None,
                         displays: reported(&FakeProvider::default().displays),

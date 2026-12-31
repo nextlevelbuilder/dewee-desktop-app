@@ -58,18 +58,23 @@ const ACTIONS: [&str; 4] = [
     "elements.set_value",
 ];
 /// How long a toolkit has to act on what it was told.
-const SETTLE: Duration = Duration::from_millis(400);
+pub(crate) const SETTLE: Duration = Duration::from_millis(400);
 
 // ---------------------------------------------------------------- the GTK processes
 
-struct Gtk {
+pub(crate) struct Gtk {
     child: Child,
     input: ChildStdin,
     answers: mpsc::Receiver<String>,
 }
 
 impl Gtk {
-    fn open(role: &str, title: &str, at: (i32, i32), accessible: bool) -> Result<Self, String> {
+    pub(crate) fn open(
+        role: &str,
+        title: &str,
+        at: (i32, i32),
+        accessible: bool,
+    ) -> Result<Self, String> {
         let python = std::env::var("DEWEE_SELFTEST_PYTHON").unwrap_or_else(|_| "python3".into());
         let mut command = Command::new(python);
         command
@@ -115,7 +120,7 @@ impl Gtk {
         serde_json::from_str(&line).map_err(|e| e.to_string())
     }
 
-    fn ask(&mut self, request: Value) -> Result<Value, String> {
+    pub(crate) fn ask(&mut self, request: Value) -> Result<Value, String> {
         writeln!(self.input, "{request}").map_err(|e| e.to_string())?;
         self.input.flush().map_err(|e| e.to_string())?;
         self.answer()
@@ -137,7 +142,7 @@ impl Drop for Gtk {
 
 /// What must stay as the person left it.
 #[derive(Debug, PartialEq, Eq)]
-struct Seen {
+pub(crate) struct Seen {
     focus: Window,
     active: Vec<u32>,
     pointer: (i16, i16),
@@ -145,13 +150,13 @@ struct Seen {
 }
 
 /// The person's side of the X server, on a connection of its own.
-struct Desk {
-    conn: RustConnection,
-    root: Window,
+pub(crate) struct Desk {
+    pub(crate) conn: RustConnection,
+    pub(crate) root: Window,
 }
 
 impl Desk {
-    fn open() -> Result<Self, String> {
+    pub(crate) fn open() -> Result<Self, String> {
         let (conn, screen) = x11rb::connect(None).map_err(|e| e.to_string())?;
         let root = conn.setup().roots[screen].root;
         Ok(Self { conn, root })
@@ -163,7 +168,7 @@ impl Desk {
         Ok(reply.map_err(|e| e.to_string())?.atom)
     }
 
-    fn seen(&self) -> Result<Seen, String> {
+    pub(crate) fn seen(&self) -> Result<Seen, String> {
         let text = |e: &dyn std::fmt::Display| e.to_string();
         let focus = self.conn.get_input_focus().map_err(|e| text(&e))?;
         let focus = focus.reply().map_err(|e| text(&e))?.focus;
@@ -288,12 +293,12 @@ impl Typing {
 // ---------------------------------------------------------------- a control session
 
 /// A control session with background grants, one for each application.
-struct Session {
-    session: ControlSession<LinuxProvider<X11System>>,
+pub(crate) struct Session {
+    pub(crate) session: ControlSession<LinuxProvider<X11System>>,
     store: GrantStore,
     policy: Policy,
     clock: Clock,
-    apps: Vec<AppId>,
+    pub(crate) apps: Vec<AppId>,
     lane: Arc<StopLane>,
     stopped_at: Arc<Mutex<Option<Instant>>>,
     sent: u32,
@@ -359,6 +364,15 @@ fn app_of(system: &X11System, title: &str) -> Result<AppId, String> {
 
 impl Session {
     fn open(titles: &[&str], more: &[&str]) -> Result<Self, String> {
+        Self::granting(titles, more, &ACTIONS)
+    }
+
+    /// A session whose grants, one for each application, name `actions`.
+    pub(crate) fn granting(
+        titles: &[&str],
+        more: &[&str],
+        actions: &[&str],
+    ) -> Result<Self, String> {
         let mut store = GrantStore::new();
         let lane = Arc::clone(store.device_lane());
         let stopped_at = Arc::new(Mutex::new(None));
@@ -383,7 +397,7 @@ impl Session {
                 session_id: SessionId::new("selftest-session").expect("session id"),
                 mode: background(),
                 resource: resource(app),
-                actions: ACTIONS
+                actions: actions
                     .iter()
                     .map(|a| ActionName::new(*a).expect("action name"))
                     .collect(),
@@ -425,7 +439,12 @@ impl Session {
     }
 
     /// Runs `action` on application `app`, with `args`.
-    fn run(&mut self, app: usize, action: &str, args: Value) -> Result<ActionOutput, RunError> {
+    pub(crate) fn run(
+        &mut self,
+        app: usize,
+        action: &str,
+        args: Value,
+    ) -> Result<ActionOutput, RunError> {
         self.sent += 1;
         let now = self.clock.now_ms();
         let Value::Object(args) = args else {
@@ -473,7 +492,7 @@ impl Session {
     }
 }
 
-fn describe(e: &RunError) -> String {
+pub(crate) fn describe(e: &RunError) -> String {
     match e {
         RunError::Refused(code) => format!("refused: {}", code.as_str()),
         other => format!("{other:?}"),
@@ -613,7 +632,13 @@ fn capability_step(run: &mut Run) -> Result<String, String> {
         support.os_version,
         support.os_build
     );
-    if support.actions == ACTIONS && support.session.as_str() == "x11" {
+    let listed: Vec<&str> = support
+        .actions
+        .iter()
+        .copied()
+        .filter(|a| *a != "elements.capture")
+        .collect();
+    if listed == ACTIONS && support.session.as_str() == "x11" {
         Ok(detail)
     } else {
         Err(detail)

@@ -1,6 +1,6 @@
 //! The control session: the only path from a command to a provider.
 
-use crate::action::{combine_risk, AppId, DesktopAction, WindowId};
+use crate::action::{combine_risk, AppId, DesktopAction, ImageFormat, WindowId};
 use crate::capture::CaptureRegistry;
 use crate::command::check_command;
 use crate::elements::{
@@ -8,7 +8,9 @@ use crate::elements::{
     ElementRegistry, ElementTarget, ElementView, Recorded,
 };
 use crate::files::{check_files_command, is_files_command, FolderProvider};
-use crate::provider::{ActionOutput, DesktopProvider, FocusConstraint, Frame, ProviderError};
+use crate::provider::{
+    ActionOutput, DesktopProvider, FocusConstraint, Frame, Picture, ProviderError, WindowBinding,
+};
 use crate::workspace_rules::{keep_out, AppRules};
 use dewee_device_broker::{
     execute_guarded, Admission, Approval, AuthorityContext, GrantStore, Policy, PolicyRequest,
@@ -535,6 +537,13 @@ impl<P: DesktopProvider> ControlSession<P> {
         };
         let provider = self.provider.get_mut();
         provider.preflight_elements(&app).map_err(refusal)?;
+        // A window that cannot be pictured is refused before the person is asked anything.
+        let bound = match &action {
+            ElementAction::Capture { window, .. } => {
+                Some(provider.bind_window(&app, window).map_err(refusal)?)
+            }
+            _ => None,
+        };
         if control && provider.person_using(&app) {
             return Err(FailureCode::Busy.into());
         }
@@ -569,15 +578,46 @@ impl<P: DesktopProvider> ControlSession<P> {
         };
         ctx.target = resolver.resolve(&cmd.target_id);
         ctx.now_ms = run.clock.now_ms();
+        let deadline = cmd.local_deadline_ms(ctx.received_at_ms);
+        // Before and after a picture: the lanes still run and the deadline has not passed.
+        let keep_going = || {
+            run.store.lanes_running(cmd, &run.admission)?;
+            if run.clock.now_ms() > deadline {
+                return Err(FailureCode::DeadlineExceeded);
+            }
+            Ok(())
+        };
         let outcome = execute_guarded(run.store, pass, &resolver, cmd, &ctx, |_grant| {
             let provider = &mut *cell.borrow_mut();
             if control && provider.person_using(&app) {
                 return Err(FailureCode::Busy.into());
             }
+            if let (
+                ElementAction::Capture {
+                    window,
+                    max_width,
+                    format,
+                },
+                Some(bound),
+            ) = (&action, bound)
+            {
+                let shot = PictureRequest {
+                    app: &app,
+                    window,
+                    bound,
+                    max_width: *max_width,
+                    format: *format,
+                };
+                return picture(provider, &shot, &keep_going)
+                    .map(|p| ElementOutcome::Pictured(window.clone(), p));
+            }
             perform_element(provider, &app, &action, recorded.as_ref())
         })?;
         match outcome? {
             ElementOutcome::Done => Ok(ActionOutput::Done),
+            ElementOutcome::Pictured(window, picture) => {
+                Ok(ActionOutput::WindowPicture { window, picture })
+            }
             ElementOutcome::Read(node) => {
                 let id = self.record_element(&cmd.resource, &node, run.now)?;
                 Ok(ActionOutput::Element(ElementView::of(id, &node)))
@@ -772,7 +812,67 @@ impl ResolveTarget for Folders<'_> {
 enum ElementOutcome {
     Found(Vec<ElementNode>, bool),
     Read(ElementNode),
+    Pictured(WindowId, Picture),
     Done,
+}
+
+/// One `elements.capture`: the window of `app` to picture and its binding as preflight saw
+/// it.
+struct PictureRequest<'a> {
+    app: &'a AppId,
+    window: &'a WindowId,
+    bound: WindowBinding,
+    max_width: Option<u32>,
+    format: ImageFormat,
+}
+
+/// Takes the picture `shot` asks for, kept only when the window is bound to the same
+/// process and is still `app`'s both before and after it. A picture over
+/// [`MAX_CAPTURE_IMAGE_BYTES`] is taken again as JPEG, lower in quality and then narrower,
+/// as a capture is (see [`fit_capture`]).
+fn picture<P: DesktopProvider>(
+    provider: &mut P,
+    shot: &PictureRequest<'_>,
+    keep_going: &dyn Fn() -> Result<(), FailureCode>,
+) -> Result<Picture, RunError> {
+    let PictureRequest {
+        app,
+        window,
+        bound,
+        max_width,
+        format,
+    } = *shot;
+    let same = |provider: &mut P| -> Result<(), RunError> {
+        keep_going()?;
+        let now = provider.bind_window(app, window).map_err(refusal)?;
+        if now != bound || !window_of(provider, window, app) {
+            return Err(FailureCode::TargetUnavailable.into());
+        }
+        Ok(())
+    };
+    let fits = |p: &Picture| (1..=MAX_CAPTURE_IMAGE_BYTES).contains(&p.data.len());
+    same(provider)?;
+    let mut taken = provider
+        .picture_window(app, &bound, max_width, format, 100)
+        .map_err(refusal)?;
+    let first_width = taken.width;
+    for attempt in 0..MAX_RECAPTURES {
+        let width = first_width >> (attempt / JPEG_QUALITIES.len());
+        if fits(&taken) || width < MIN_CAPTURE_WIDTH {
+            break;
+        }
+        same(provider)?;
+        let quality = JPEG_QUALITIES[attempt % JPEG_QUALITIES.len()];
+        taken = provider
+            .picture_window(app, &bound, Some(width), ImageFormat::Jpeg, quality)
+            .map_err(refusal)?;
+    }
+    if !fits(&taken) {
+        return Err(refusal(ProviderError::CaptureTooLarge));
+    }
+    // The window the picture shows is still the one that was granted.
+    same(provider)?;
+    Ok(taken)
 }
 
 /// Whether `window` belongs to `app` right now.

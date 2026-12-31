@@ -5,7 +5,8 @@
 //! empty output of an input action follow the action table's own fields; no fixture pins
 //! them. The `files.*` outputs follow the folder contract: `{entries, truncated}`,
 //! `{content_base64, size_bytes, truncated}` and `{bytes_written}`. The `elements.*` outputs
-//! follow the background element contract (ADR-039 §13).
+//! follow the background element contract (ADR-039 §13); a window picture has its window
+//! and image and no `capture_id`, scale or cursor.
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -14,6 +15,13 @@ use serde_json::{json, Map, Value};
 
 fn bounds(b: &Bounds) -> Value {
     json!({ "x": b.x, "y": b.y, "width": b.width, "height": b.height })
+}
+
+fn mime(format: ImageFormat) -> &'static str {
+    match format {
+        ImageFormat::Png => "image/png",
+        ImageFormat::Jpeg => "image/jpeg",
+    }
 }
 
 /// One element of an `elements.*` result: its value and flags only where they apply.
@@ -48,14 +56,13 @@ pub fn encode_output(output: &ActionOutput, at_ms: u64) -> Option<Map<String, Va
     let value = match output {
         ActionOutput::Frame(_) => return None,
         ActionOutput::Capture { capture_id, frame } => {
-            let mime = match frame.format {
-                ImageFormat::Png => "image/png",
-                ImageFormat::Jpeg => "image/jpeg",
-            };
             let t = &frame.transform;
             let mut out = json!({
                 "capture_id": capture_id.as_str(),
-                "image": { "mime": mime, "data_base64": STANDARD.encode(&frame.data) },
+                "image": {
+                    "mime": mime(frame.format),
+                    "data_base64": STANDARD.encode(&frame.data),
+                },
                 "width": t.width,
                 "height": t.height,
                 "scale_factor": t.scale,
@@ -124,6 +131,16 @@ pub fn encode_output(output: &ActionOutput, at_ms: u64) -> Option<Map<String, Va
             "truncated": truncated,
         }),
         ActionOutput::Element(e) => element(e),
+        ActionOutput::WindowPicture { window, picture } => json!({
+            "window_id": window.as_str(),
+            "image": {
+                "mime": mime(picture.format),
+                "data_base64": STANDARD.encode(&picture.data),
+            },
+            "width": picture.width,
+            "height": picture.height,
+            "captured_at_ms": at_ms,
+        }),
         ActionOutput::Text(text) => json!({ "text": text }),
         ActionOutput::Done => json!({}),
     };
@@ -148,6 +165,25 @@ mod tests {
         );
         let v: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         v["outcome"]["output"].clone()
+    }
+
+    #[test]
+    fn a_window_picture_matches_the_pinned_fixture() {
+        let want = fixture_output("device.result.elements.capture.json");
+        let data = STANDARD
+            .decode(want["image"]["data_base64"].as_str().unwrap())
+            .unwrap();
+        let output = ActionOutput::WindowPicture {
+            window: dewee_desktop_control::WindowId::new("w-4711").unwrap(),
+            picture: dewee_desktop_control::Picture {
+                format: ImageFormat::Png,
+                data,
+                width: 1,
+                height: 1,
+            },
+        };
+        let got = encode_output(&output, 1_764_921_600_250).unwrap();
+        assert_eq!(Value::Object(got), want);
     }
 
     #[test]

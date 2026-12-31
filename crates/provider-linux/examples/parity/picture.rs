@@ -31,6 +31,11 @@ impl Picture {
         })
     }
 
+    /// How many pixels are `colour`.
+    pub fn count(&self, colour: [u8; 3]) -> usize {
+        self.pixels.iter().filter(|p| **p == colour).count()
+    }
+
     /// Whether `part` is what this picture shows from `(x, y)`. A few pixels may differ, as
     /// a text caret does between two captures. A part of one colour proves nothing.
     pub fn holds(&self, part: &Self, x: u32, y: u32) -> Result<String, String> {

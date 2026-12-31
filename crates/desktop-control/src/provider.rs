@@ -361,6 +361,48 @@ impl fmt::Debug for FolderEntry {
     }
 }
 
+/// Which window a picture is of: the process that owns it, when that process started, and
+/// the window's own handle. The session reads it before and after a picture, and keeps no
+/// picture of a window whose binding changed, so a recycled process id or window handle is
+/// never pictured as the granted application.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowBinding {
+    /// The owning process.
+    pub pid: u32,
+    /// When it started, in the platform's own unit.
+    pub started: u64,
+    /// The window's handle (X11 window, `HWND` or `CGWindowID`).
+    pub handle: u64,
+}
+
+/// A picture of one window's own content, held in memory only. It has no transform: nothing
+/// can point into it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Picture {
+    /// Encoded image format.
+    pub format: ImageFormat,
+    /// Encoded image bytes.
+    pub data: Vec<u8>,
+    /// Width of the image in pixels.
+    pub width: u32,
+    /// Height of the image in pixels.
+    pub height: u32,
+}
+
+impl fmt::Debug for Picture {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Pixels show what the window shows; never print them.
+        write!(
+            f,
+            "Picture({:?}, {}x{}, [{} bytes])",
+            self.format,
+            self.width,
+            self.height,
+            self.data.len()
+        )
+    }
+}
+
 /// A captured image, held in memory only, with how its pixels map to the OS.
 #[derive(Clone, PartialEq)]
 pub struct Frame {
@@ -438,6 +480,13 @@ pub enum ActionOutput {
     },
     /// `elements.read`: one element.
     Element(ElementView),
+    /// `elements.capture`: the picture of one window.
+    WindowPicture {
+        /// The window shown.
+        window: WindowId,
+        /// The image.
+        picture: Picture,
+    },
     /// The action ran; observe again to see its effect.
     Done,
 }
@@ -479,6 +528,9 @@ impl fmt::Debug for ActionOutput {
                 elements.len()
             ),
             Self::Element(e) => f.debug_tuple("Element").field(e).finish(),
+            Self::WindowPicture { picture, .. } => {
+                f.debug_tuple("WindowPicture").field(picture).finish()
+            }
             Self::Done => f.write_str("Done"),
         }
     }
@@ -562,6 +614,38 @@ pub trait DesktopProvider {
         value: &str,
     ) -> Result<(), ProviderError> {
         let _ = (app, handle, value);
+        no_background()
+    }
+
+    /// The binding of `window`, one of `app`'s windows, when a picture of its own content
+    /// can be taken now, with no effect and no permission prompt. Refuses a window that is
+    /// not `app`'s, is closed, minimised, hidden or cannot be rendered
+    /// ([`ProviderError::TargetGone`]), a protected surface, Dewee Desktop's own windows
+    /// ([`ProviderError::OwnWindow`]), and a missing screen recording permission
+    /// ([`ProviderError::OsPermissionMissing`]), which stops pictures only.
+    fn bind_window(
+        &mut self,
+        app: &AppId,
+        window: &WindowId,
+    ) -> Result<WindowBinding, ProviderError> {
+        let _ = (app, window);
+        no_background()
+    }
+
+    /// A picture of the window `binding` names, at most `max_width` pixels wide, encoded as
+    /// `format` (`quality` 1 to 100 for JPEG). It is made from that window's own content,
+    /// never cut out of the screen, so nothing lying over it appears; it does not activate,
+    /// raise, move or focus anything. A window that renders blank or not at all is
+    /// [`ProviderError::TargetGone`], never a picture of what is behind or above it.
+    fn picture_window(
+        &mut self,
+        app: &AppId,
+        binding: &WindowBinding,
+        max_width: Option<u32>,
+        format: ImageFormat,
+        quality: u8,
+    ) -> Result<Picture, ProviderError> {
+        let _ = (app, binding, max_width, format, quality);
         no_background()
     }
 

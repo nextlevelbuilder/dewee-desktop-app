@@ -23,7 +23,9 @@ PASSWORD = "selftest-password"
 count = {"saved": 0, "confirmed": 0, "deleted": 0}
 widgets = {}
 
-window = Gtk.Window(title=title)
+# What covers another window is one the window manager does not place.
+kind = Gtk.WindowType.POPUP if role == "cover" else Gtk.WindowType.TOPLEVEL
+window = Gtk.Window(type=kind, title=title)
 window.connect("destroy", Gtk.main_quit)
 box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
 
@@ -127,7 +129,35 @@ def big():
     window.add(scrolled)
 
 
-{"app": app, "person": person, "big": big}[role]()
+def plain(colour, mark=None):
+    """A window of one colour, with a patch of `mark` when given."""
+    style = Gtk.CssProvider()
+    css = f"window {{ background: {colour}; }}"
+    fixed = Gtk.Fixed()
+    if mark:
+        css += f" #mark {{ background: {mark}; }}"
+        patch = Gtk.EventBox()
+        patch.set_name("mark")
+        patch.set_size_request(90, 70)
+        fixed.put(patch, 40, 40)
+    style.load_from_data(css.encode())
+    Gtk.StyleContext.add_provider_for_screen(
+        Gdk.Screen.get_default(), style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+    )
+    window.add(fixed)
+
+
+def painted():
+    plain("#00a000", "#0000c0")
+
+
+def cover():
+    plain("#ff8c00")
+    window.set_size_request(440, 400)
+
+
+roles = {"app": app, "person": person, "big": big, "painted": painted, "cover": cover}
+roles[role]()
 window.set_default_size(360, 300 if role != "app" else 600)
 window.move(x, y)
 window.show_all()
@@ -169,6 +199,15 @@ def command(source, _condition):
         answer({})
     elif name == "relabel":
         widgets["row"].set_text(request["text"])
+        answer({})
+    elif name == "iconify":
+        window.iconify()
+        answer({})
+    elif name == "deiconify":
+        window.present()
+        answer({})
+    elif name == "move":
+        window.move(request["x"], request["y"])
         answer({})
     elif name == "copy":
         clipboard.set_text(request["text"], -1)
