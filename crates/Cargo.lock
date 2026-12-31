@@ -722,6 +722,7 @@ dependencies = [
  "dewee-provider-macos",
  "dewee-provider-windows",
  "dewee-relay-url",
+ "dewee-tls-pin",
  "ed25519-dalek",
  "getrandom 0.2.17",
  "keyring",
@@ -730,7 +731,6 @@ dependencies = [
  "rustix",
  "rustls",
  "rustls-platform-verifier",
- "rustls-webpki",
  "serde",
  "serde_json",
  "sha2",
@@ -836,6 +836,17 @@ name = "dewee-relay-url"
 version = "0.0.0"
 dependencies = [
  "http",
+]
+
+[[package]]
+name = "dewee-tls-pin"
+version = "0.0.0"
+dependencies = [
+ "base64",
+ "rustls",
+ "rustls-webpki",
+ "sha2",
+ "x509-cert",
 ]
 
 [[package]]

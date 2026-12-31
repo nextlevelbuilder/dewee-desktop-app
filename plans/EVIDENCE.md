@@ -117,6 +117,13 @@ Refs #12, #519. Container and CI evidence only (Linux x86_64, 2026-12-30): **no 
 - Covered by fakes: the `pause` line and who paused, `pins` on `connect` and on a change, and the certificate refusal in the bar and Settings. The host and the broker were not run together.
 - Not covered: a real pinned server, a real takeover, and any macOS or Linux desktop.
 
+## Computer Use: one pin check for the app and the broker (container and CI only)
+
+Refs #12, #519. 2026-12-31. The broker's copy of the pin verifier is gone: the desktop host and the broker both check with `crates/tls-pin`, which is the desktop's verifier moved there. **No physical device**, `tls-pinning` stays off, and no gate or slice status changes.
+
+- Covered by tests: match, mismatch, a pin added while connected and a plain socket on the broker's relay over loopback TLS; the pinned clients and the certificate review of the desktop host; what the host hands the broker with and without the `tls-pinning` feature.
+- Not covered: the desktop host and the broker run together, a pinned connection through an operating system's own trust store to a real Gateway, and a physical macOS, Windows or Linux desktop.
+
 ## Computer Use: workspace policy, refused consent and one prompt (CI/VM only)
 
 Refs #12, #547. 2026-12-30, Linux container: **no physical device**, and no gate or slice status above changes.

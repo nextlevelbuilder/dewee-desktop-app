@@ -4586,6 +4586,33 @@ async fn an_organizations_pin_applies_from_the_start_only_in_a_build_that_pins()
         .any(|line| line.contains("not enforced")));
 }
 
+/// What the device broker is handed for its relay socket follows the build, as
+/// `auth_commands` wires it: an organization's pin reaches the socket only in a build with
+/// `tls-pinning`. CI runs this with the feature and without it.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_build_with_tls_pinning_hands_the_relay_socket_its_pin() {
+    let world = World::new();
+    let server = world.server();
+    let issuer = Issuer::parse(&server.origin()).unwrap();
+    let h = Harness::elsewhere(
+        Browser::Ignore,
+        pinned_by_organization_to(issuer.as_str(), world.pin()),
+        Elsewhere {
+            api: world.api(),
+            issuer: issuer.clone(),
+            pinning: super::tls_pins::BUILD_ALLOWS,
+        },
+    )
+    .await;
+    let ws_url = format!("{}/ws", issuer.as_str().replacen("https", "wss", 1));
+    let expected = if cfg!(feature = "tls-pinning") {
+        vec![world.pin().to_string()]
+    } else {
+        Vec::new()
+    };
+    assert_eq!(h.manager.relay_pins(&ws_url), expected);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pinned_server_unreachable_at_its_preflight_never_opens_the_browser() {
     let world = World::new();
