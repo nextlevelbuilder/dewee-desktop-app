@@ -2,6 +2,8 @@
 
 Status: owner-approved product direction, 2026-11-29. Design only; dependency selection and releases require evidence. Goal and provider decision: accepted by the coordinator under the owner's delegation (2026-12-05); see ADR 0007 and the [screen-lock decision](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7435306211). Agents control the whole computer through the desktop app; B (delegated foreground) is the main line, macOS and Linux first. Providers merge dark; use needs a staging-only server switch plus on-device consent. [ADR 0007](adr/0007-device-broker.md), [Dewee client #12](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12), an upstream request.
 
+What works on which system, and how far each has been run: [capability matrix](COMPUTER-USE-CAPABILITIES.md).
+
 ## Product modes
 
 | Mode | Scope | Sequence |
@@ -146,7 +148,9 @@ The broker now writes `state` whenever `stopped`, `paused`, `paused_by`, the gra
 
 A pause the person asked for is reported to the Gateway as `paused` without a reason, which does not fence the lease; a takeover is reported with `taken_over`, which does.
 
-In the desktop app the stop bar has **Pause** beside Stop, which becomes **Resume** while paused or stopped, and the bar says who paused when the broker knows. The host passes as `pins` those of the server whose ticket named `ws_url`, wherever that socket is, or else those this app holds the socket's origin to ([the rule](DESKTOP-SIGN-IN.md#certificate-pins); pins apply only in a build that applies them), and a `certificate_pin` refusal is said in the bar and in Settings. The app does not stop one grant yet.
+In the desktop app the stop bar has **Pause** beside Stop, which becomes **Resume** while paused or stopped, and the bar says who paused when the broker knows. The host passes as `pins` those of the server whose ticket named `ws_url`, wherever that socket is, or else those this app holds the socket's origin to ([the rule](DESKTOP-SIGN-IN.md#certificate-pins); pins apply only in a build that applies them), and a `certificate_pin` refusal is said in the bar and in Settings. The bar also ends one grant and keeps the others: **End access** when one grant is live, or **End access…** to choose from the list when there are several, the virtual screen's included. The host takes only a grant the broker listed in `grants`, sends that broker the per-grant stop, then revokes the grant through the client API under one idempotency key, asking again while the server cannot be reached (5 attempts). If the server is never told, the broker still refuses the grant and the server ends it when it expires. The row says Ending… until the broker's list drops it. A broker that lists no grants gets no button.
+
+On the web and desktop Devices screen, each online computer's row says when it is paused or stopped there, how many access requests and approvals wait for an answer there, that an agent is working, and how many actions wait their turn. The screen reads the list again every 15 seconds while a computer is online. These come from the device list of a Gateway that reports them; an older one shows none of these lines.
 
 ## Adaptive concurrency
 
