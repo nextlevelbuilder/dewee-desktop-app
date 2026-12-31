@@ -129,12 +129,16 @@ impl LanePool {
         self.lanes.iter().position(|l| l.running.is_none())
     }
 
-    /// True while a lane runs the command `id`.
-    pub(crate) fn runs(&self, id: &CommandId) -> bool {
-        self.lanes
-            .iter()
-            .filter_map(|l| l.running.as_ref())
-            .any(|r| &r.command.command().command_id == id)
+    /// The command `id` came again, on the socket session `session`. When a lane runs it,
+    /// it goes on as it is and its result is sent there: true then. On a new socket it has
+    /// already been cut short, as the old one ended.
+    pub(crate) fn answer_on(&mut self, id: &CommandId, session: u64) -> bool {
+        let running = self
+            .lanes
+            .iter_mut()
+            .filter_map(|l| l.running.as_mut())
+            .find(|r| &r.command.command().command_id == id);
+        running.map(|r| r.session = session).is_some()
     }
 
     /// Hands `running` to the free lane `lane`. Gives it back when that lane's thread is

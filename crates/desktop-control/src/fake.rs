@@ -157,6 +157,9 @@ pub struct FakeProvider {
     /// Milliseconds since human input that the fake reports; by default longer than any
     /// clock has run.
     pub human_idle_ms: Option<u64>,
+    /// Run while the next press or new value is being acted on, once, before
+    /// [`Self::element_error`] is returned.
+    pub during_element_effect: Option<Hook>,
     /// When set, what `human_idle_ms` becomes while the next input action runs, once: the
     /// person using the mouse then, or the watch ending (`None`).
     pub idle_during_input: Option<Option<u64>>,
@@ -308,6 +311,7 @@ impl Default for FakeProvider {
             idle_during_input: None,
             input_error: None,
             during_input: None,
+            during_element_effect: None,
             during_observation: None,
             supported: DesktopAction::NAMES.to_vec(),
             takeover: TakeoverSupport::Reliable,
@@ -872,6 +876,9 @@ impl DesktopProvider for FakeProvider {
     fn press_element(&mut self, _app: &AppId, handle: &ElementHandle) -> Result<(), ProviderError> {
         self.performed.push("elements.press");
         self.check_os_prompt()?;
+        if let Some(hook) = self.during_element_effect.take() {
+            (hook.0)();
+        }
         if let Some(error) = self.element_error.take() {
             return Err(error);
         }
@@ -889,6 +896,9 @@ impl DesktopProvider for FakeProvider {
     ) -> Result<(), ProviderError> {
         self.performed.push("elements.set_value");
         self.check_os_prompt()?;
+        if let Some(hook) = self.during_element_effect.take() {
+            (hook.0)();
+        }
         if let Some(error) = self.element_error.take() {
             return Err(error);
         }

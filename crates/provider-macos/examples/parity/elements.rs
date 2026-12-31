@@ -438,7 +438,7 @@ fn look(system: &System, apps: &[AppId]) -> Seen {
             .map(|a| a.processIdentifier()),
         focus: system
             .keyboard_focus()
-            .map(|f| format!("{} {:?}", f.app, f.window)),
+            .map(|f| format!("{} {:?}", f.to.app, f.to.window)),
         cursor: system.cursor().map(|c| (c.x, c.y)),
         clipboard: NSPasteboard::generalPasteboard().changeCount(),
         order: system
