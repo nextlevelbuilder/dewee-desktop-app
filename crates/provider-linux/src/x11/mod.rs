@@ -23,6 +23,7 @@ use crate::backend::{
     Backend, CaptureRequest, GrabOwner, Hit, InputEvent, KeyboardFocus, Keysym, MouseButton,
     SessionKind,
 };
+use crate::names::{DesktopEntry, RunningApp};
 use dewee_desktop_control::{
     AppId, AppInfo, DisplayInfo, OsPoint, ProviderError, TakeoverSupport, WindowInfo,
 };
@@ -329,6 +330,10 @@ impl Backend for X11System {
 
     fn drawn_apps(&self) -> Option<Vec<AppId>> {
         self.conn.drawn_apps()
+    }
+
+    fn app_names(&self) -> (Vec<DesktopEntry>, Vec<RunningApp>) {
+        (apps::installed(), self.conn.running_apps())
     }
 
     fn window_at(&self, at: OsPoint) -> Hit {

@@ -264,6 +264,10 @@ mod platform {
         fn drawn_apps(&self) -> Option<Vec<AppId>> {
             each!(self, p => p.drawn_apps())
         }
+
+        fn app_aliases(&self, apps: &[AppId]) -> Vec<Vec<AppId>> {
+            each!(self, p => p.app_aliases(apps))
+        }
     }
 
     fn provider(setup: ProviderSetup<'_>) -> Result<LinuxDesktop, String> {

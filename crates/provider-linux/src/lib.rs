@@ -23,6 +23,7 @@ mod backend;
 mod ids;
 pub mod image;
 mod keys;
+mod names;
 pub mod pipewire_version;
 mod provider;
 
@@ -39,6 +40,7 @@ pub use ids::{
     boot_tag, linux_app_id, process_start_ticks, same_host, window_id, window_owner, window_xid,
     ProcessKey,
 };
+pub use names::{DesktopEntry, RunningApp};
 pub use provider::{LinuxProvider, PROVIDER_NAME};
 
 /// The provider over the X11 backend.

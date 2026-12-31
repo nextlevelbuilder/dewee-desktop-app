@@ -122,6 +122,8 @@ pub struct FakeProvider {
     pub windows: Vec<WindowInfo>,
     /// Apps drawing a panel or popup that is not among [`Self::windows`].
     pub panels: Vec<AppId>,
+    /// Other ids an application appears under, as (its name in a rule, another id).
+    pub aliases: Vec<(AppId, AppId)>,
     /// Apps.
     pub apps: Vec<AppInfo>,
     /// Cursor position in global OS coordinates.
@@ -219,6 +221,7 @@ impl Default for FakeProvider {
                 display("side", 1440, 1.0, false),
             ],
             panels: Vec::new(),
+            aliases: Vec::new(),
             windows: vec![
                 window(
                     "fixture-1",
@@ -726,5 +729,17 @@ impl DesktopProvider for FakeProvider {
                 .chain(self.panels.iter().cloned())
                 .collect(),
         )
+    }
+
+    fn app_aliases(&self, apps: &[AppId]) -> Vec<Vec<AppId>> {
+        apps.iter()
+            .map(|app| {
+                self.aliases
+                    .iter()
+                    .filter(|(name, _)| name == app)
+                    .map(|(_, other)| other.clone())
+                    .collect()
+            })
+            .collect()
     }
 }

@@ -882,6 +882,13 @@ impl<B: Backend> DesktopProvider for LinuxProvider<B> {
         self.backend.drawn_apps()
     }
 
+    fn app_aliases(&self, apps: &[AppId]) -> Vec<Vec<AppId>> {
+        let (entries, running) = self.backend.app_names();
+        apps.iter()
+            .map(|app| crate::names::aliases(app, &entries, &running))
+            .collect()
+    }
+
     fn display_generation(&self) -> u64 {
         let mut h = DefaultHasher::new();
         for d in self.backend.displays() {
