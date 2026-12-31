@@ -10,6 +10,8 @@
 //! on the pad sends nothing to either.
 //!
 //! It presses the stop hotkey itself and replaces the clipboard's contents.
+//!
+//! The background element actions are in `elements.rs`.
 
 // The pad's view is an Objective-C class of this example's own.
 #![allow(unsafe_code)]
@@ -18,16 +20,17 @@ use crate::common::{
     ms, same_text, trials, Load, Outcome, Report, Rng, StopRun, CJK, EMOJI, SAMPLES,
     VIETNAMESE_NFC, VIETNAMESE_NFD,
 };
-use crate::macos::{describe, grant, policy, Runner, ON};
+use crate::macos::{describe, grant, grant_in, policy, Runner, ON};
 use dewee_desktop_control::{
     ActionOutput, AppId, AppInfo, Bounds, Clock, ControlSession, DisplayInfo, OsPoint,
     ProviderError, RunError, TakeoverSupport, WindowId, WindowInfo,
 };
 use dewee_device_broker::{GrantStore, LaneState, StopLane};
-use dewee_device_protocol::{FailureCode, ResourceRef};
+use dewee_device_protocol::{FailureCode, Presence, ResourceRef};
 use dewee_provider_macos::mac::{permissions, run_until, StopHotkey, System};
 use dewee_provider_macos::{
-    Backend, CaptureRequest, InputEvent, KeyboardFocus, MacProvider, OwnProcesses, StackedWindow,
+    AxTree, Backend, CaptureRequest, InputEvent, KeyboardFocus, MacProvider, OsRelease,
+    OwnProcesses, StackedWindow,
 };
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, Sel};
@@ -46,6 +49,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+#[path = "elements.rs"]
+mod elements;
 
 /// Where the pad's window is, from the screen's bottom left.
 const PAD_ORIGIN: NSPoint = NSPoint::new(60.0, 390.0);
@@ -228,6 +234,9 @@ fn main_menu(app: &NSApplication) {
 /// The child run: one window of `kind`, answering JSON-line commands on standard input
 /// until it closes.
 pub(crate) fn fixture(kind: &str) -> ExitCode {
+    if kind == elements::ROLE {
+        return elements::fixture();
+    }
     let Some(main) = MainThreadMarker::new() else {
         eprintln!("fixture: must start on the main thread");
         return ExitCode::FAILURE;
@@ -670,6 +679,14 @@ impl Backend for Tap {
         self.inner.window_pid(window)
     }
 
+    fn os_release(&self) -> Option<OsRelease> {
+        self.inner.os_release()
+    }
+
+    fn accessibility(&mut self) -> Option<&mut dyn AxTree> {
+        self.inner.accessibility()
+    }
+
     fn post(&mut self, event: &InputEvent, to: Option<i32>) -> Result<(), ProviderError> {
         let posted = self.inner.post(event, to);
         let release = matches!(event, InputEvent::MouseUp { .. } | InputEvent::KeyUp { .. });
@@ -756,6 +773,11 @@ struct Session {
 impl Session {
     /// A new grant store, lane and provider: a stopped lane never runs again.
     fn open(slot: &HotkeySlot) -> Result<Self, String> {
+        Self::open_with(slot, None)
+    }
+
+    /// As [`Session::open`], also granting the background element actions on `app`.
+    fn open_with(slot: &HotkeySlot, app: Option<&ResourceRef>) -> Result<Self, String> {
         let mut store = GrantStore::new();
         let lane = Arc::clone(store.device_lane());
         let stopped_at = Arc::new(Mutex::new(None));
@@ -784,6 +806,17 @@ impl Session {
                 clock.now_ms(),
             )?;
         }
+        if let Some(app) = app {
+            grant_in(
+                Presence::Background,
+                &mut store,
+                &consents,
+                elements::EL_GRANT,
+                elements::EL_ACTIONS,
+                app,
+                clock.now_ms(),
+            )?;
+        }
         let run = Runner {
             session: ControlSession::new(provider, ON),
             store,
@@ -792,6 +825,7 @@ impl Session {
             resource,
             target: "screen".into(),
             grant: DESK_GRANT,
+            presence: Presence::Foreground,
             sent: 0,
         };
         // The start of the input watch counts as the person's input, and the first input
@@ -1691,9 +1725,12 @@ fn steps(report: &mut Report, slot: &HotkeySlot) -> Result<(), String> {
         }
         typing_steps(report, &mut Session::open(slot)?, &mut text);
         drop(s);
+        if let Err(e) = elements::steps(report, slot, &mut text) {
+            report.step("background element actions", Outcome::Fail(e));
+        }
         stop_steps(report, slot, &mut text, &mut pad);
     } else {
-        for step in ["keyboard.key", "keyboard.type", "stop hotkey"] {
+        for step in ["keyboard.key", "keyboard.type", "stop hotkey", "elements.*"] {
             report.step(step, Outcome::Skip("Accessibility is not granted".into()));
         }
     }

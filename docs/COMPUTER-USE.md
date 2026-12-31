@@ -22,7 +22,7 @@ Dewee Gateway authoritative for tenant, identity, delegation, ACL, policy, appro
 | Files | `crates/provider-files` on cap-std: one folder the person picks, opened as a directory handle; list, read and write below it only. See [Folder access](#folder-access) |
 | Desktop | Native providers on public OS APIs, reachable only through the broker's policy path. Cua Driver and computer-use-rs NO-GO as bundled dependencies |
 | macOS | ScreenCaptureKit capture, CGEvent input, AX semantics where useful; Screen Recording and Accessibility granted by the person in System Settings; no private SPI or self-approved prompts |
-| Windows | GDI and `PrintWindow` capture, `SendInput`, low-level hooks for takeover and a registered stop hotkey in `crates/provider-windows` ([what it does and refuses](../crates/README.md)). Linked into the broker on Windows, which beta builds bundle; public-beta and stable Windows builds carry no broker. UI Automation is used only to refuse password fields; semantic control and the Job Object kill path of the P0 sketch are not built |
+| Windows | GDI and `PrintWindow` capture, `SendInput`, low-level hooks for takeover and a registered stop hotkey in `crates/provider-windows` ([what it does and refuses](../crates/README.md)). Linked into the broker on Windows, which beta builds bundle; public-beta and stable Windows builds carry no broker. UI Automation refuses password fields and reads the elements of the [background element actions](#windows-provider) on classic Win32 controls; semantic control of other toolkits and the Job Object kill path of the P0 sketch are not built |
 | Linux | Wayland: xdg-desktop-portal RemoteDesktop and ScreenCast (compositor consent, PipeWire frames). X11: XTest plus capture behind in-app consent. AT-SPI semantics optional |
 | Alternatives | DSH lifecycle reference, not runtime. A Cua sidecar needs the hardening in ADR 0007 and a new owner decision |
 
@@ -134,6 +134,8 @@ Broker to host, new members of `state`:
 | `grants` | Every live grant, strongest first, at most 32 (`active_grant.live_grants` counts them all): `grant_id`, `agent_id`, `agent_name` (untrusted, may be absent), `mode`, `resource`, `actions`, `expires_at_ms`. Left out when there is none. This is what a per-grant stop names |
 | `relay_refusal` | `certificate_pin` while the socket is down because the server's certificate did not match the pins |
 
+Broker to host, `approval_request` for an element action also carries `target {role, name}`: the contract's role and the name the application gives the element, which may be empty. A host that does not know the member skips it.
+
 The broker now writes `state` whenever `stopped`, `paused`, `paused_by`, the grants or `relay_refusal` change, so a takeover shows at once.
 
 **Taking over during an action.** Where the provider watches the person's input (macOS, X11, Windows), it checks between every two input events, so between two typed chunks and two drag steps. When the person used the mouse or keyboard after the action began, or the watch that was running ended, nothing but releases goes out; a drag is released where it had got to and is not moved back. An action that had sent nothing is refused `taken_over`; one that had sent part of its input is `outcome_unknown`; one that had completed keeps its result. In each case Computer Use pauses (`paused_by: takeover`) and the Gateway is told `taken_over`. Wayland reports no input of the person's, so a running action there ends only on stop or pause.
@@ -150,7 +152,7 @@ Start serialized; enable parallel control only after proof of provider/resource 
 
 ## Background element actions
 
-The first stage of collaborative mode: an agent works on the buttons and fields of one application through the platform's accessibility interface while the person keeps using the computer. The contract is ADR-039 §13 in the Gateway repository, copied here as fixtures. **The Linux provider offers it** ([below](#linux-at-spi)); it has run only in virtual machines and containers. Where a provider offers nothing, the installation declares nothing, the Gateway answers agents `unsupported_environment`, and nothing falls back to the pointer, the keyboard or the foreground.
+The first stage of collaborative mode: an agent works on the buttons and fields of one application through the platform's accessibility interface while the person keeps using the computer. The contract is ADR-039 §13 in the Gateway repository, copied here as fixtures. **The [macOS provider](#macos-provider), the [Windows one](#windows-provider) (classic Win32 controls only) and the [Linux one](#linux-at-spi) offer it**; they have run only in virtual machines and containers. Where a provider offers nothing, the installation declares nothing, the Gateway answers agents `unsupported_environment`, and nothing falls back to the pointer, the keyboard or the foreground.
 
 | Action | Access | What it does |
 |---|---|---|
@@ -165,7 +167,7 @@ What the broker does:
 - A background grant names one application (`app:<id>`) and holds only element actions. The person consents in the same native dialog, which says what the agent may do in that application. Stop, pause, revoke, expiry, the policy epoch, the lease generation and the access indicator apply as to any grant.
 - Element ids (`el-` and 32 hex digits) are the broker's. They are bound to the application they were found in, expire after 15 minutes, and the provider's own handle never leaves the device. Before every read or effect the element is read again: gone, disabled or changed is `target_unavailable`, a secure field is `secure_input`.
 - A background control action on an application the person is using is refused `busy`.
-- Workspace policy applies through the `screen` (find, read) and `input` (press, set value) capabilities, and application rules apply to the granted application. An approval prompt says what it cannot show (which button or field) and shows a new value as the agent's marked text.
+- Workspace policy applies through the `screen` (find, read) and `input` (press, set value) capabilities, and application rules apply to the granted application. An approval prompt names the application, and the element's role and name, which the broker reads from the element when the request arrives (`preflight_elements`, then `read_element`; no command is running then). The name is the application's own and is shown escaped, on one line, and said to be unchecked; a value is never shown, apart from the agent's new value as marked text. When the element is gone or changed, is a secure field, or cannot be read, no prompt opens and the Gateway's request expires unanswered. The Gateway still sends only the element id, so the wire contract is unchanged.
 - Background commands are acknowledged and then queued (32 at most, 8 per agent session), run one at a time, after every event that was already waiting, so a stop, pause, revoke or cancel always comes first. Each takes a lock on its application under the desktop, shared to observe and exclusive to act (`crates/device-broker/src/locks.rs`). Foreground commands run as they arrive, as before.
 
 Not part of this stage: a picture of the application's window, per-window, tab or document locks, more than one background action at a time, and any choice of applications in the Desktop or web UI.
@@ -181,7 +183,7 @@ A handle names one object, not a position in the tree: when the object is gone t
 | `background_support()` | The actions that work on this system (`find` and `read` at least, or none with a reason), OS version and build, session and compositor. No effect and no permission prompt |
 | `preflight_elements(app)` | Checks the accessibility permission, lock screen and permission prompts. Refuses Dewee Desktop itself |
 | `find_elements(app, query)` | At most `query.limit` elements of `app`, changing nothing. A secure element is marked and its value is never read |
-| `read_element(app, handle)` | The element as it is now, or `TargetGone` |
+| `read_element(app, handle)` | The element as it is now, or `TargetGone`. Also called, after `preflight_elements`, when the person is about to be asked to approve an action on the element, so its `role` and `name` are what the prompt shows |
 | `press_element(app, handle)` | Presses once; `FailedAfterStart` when it may have happened |
 | `set_element_value(app, handle, value)` | Replaces the value; `FailedAfterStart` when it may have changed |
 | `person_using(app)` | True when `app` is in front or had the person's pointer or keys in the last moments, and when the provider cannot tell |
@@ -197,9 +199,43 @@ Rules for all of them:
 |---|---|---|
 | macOS | Accessibility (`AXUIElement`): `AXUIElementPerformAction` with `kAXPressAction`, setting `kAXValueAttribute` | Which applications come forward on their own when pressed; secure text fields; apps that expose a tree only while active |
 | Linux ([done](#linux-at-spi), VM only) | AT-SPI2 over the accessibility bus: the `Action`, `EditableText` and `Value` interfaces | Toolkits without a tree or with the bus off; X11 and Wayland both, since AT-SPI does not use the display server for this |
-| Windows | UI Automation: `InvokePattern` and `ValuePattern` | Which controls take the foreground when invoked; elevated windows; UWP and Chromium trees |
+| Windows | UI Automation to read, the controls' own messages to act ([why](#windows-provider)) | Which controls take the foreground when invoked; elevated windows; UWP and Chromium trees |
+
+### macOS provider
+
+`crates/provider-macos` (`src/provider/elements.rs` decides, `src/mac/ax.rs` calls `AXUIElement`). It needs the Accessibility permission and declares `permission_missing` without it.
+
+| Rule | How |
+|---|---|
+| A handle names one object | It stands for one `AXUIElement`, with its role, subrole, identifier and, in a table row or list item, a digest of that item's text, so a row view an application reuses for other data is `target_unavailable`. It must also still be shown by each of its ancestors |
+| Behind a dialog | Everything beside an `AXSheet` or `AXModal` child, and every window but the frontmost `AXModal` one, is reported not enabled and is not acted on. When a window of the application cannot be read, this counts as blocked |
+| Secure fields | `AXSecureTextField` or `AXContainsProtectedContent`: the value is never asked for, nothing inside is looked at, and press and set value are `secure_input`. A field seen as secure stays so when its text is later revealed |
+| Other programs' views | An element that another process shows inside the application, such as the system's open and save panel, a share extension or a sign-in view, is neither listed nor acted on; only helpers inside the application's bundle and WebKit web content count as the application. Not tried against such a view on a Mac |
+| Press not offered | Pop-up buttons, combo boxes, menu buttons and menu items (a menu takes the keyboard and pointer), full screen and zoom buttons (they move the person to another space), and every link but an `http`/`https` link in a web page of a known web browser (any other opens another application in front, a web link in a mail or chat program included) |
+| Set value | Text fields, text areas and combo boxes whose `AXValue` can be set. The value is read back; when it differs the outcome is unknown |
+| The person comes first | The application is `busy` while it is in front, for two seconds after, while their pointer is on one of its windows and they are using the mouse or keyboard, and when any of this cannot be told. It is asked again immediately before a change |
+
+Limits, each of which refuses or lists nothing: only windows `windows.list` reports, so not a minimised or hidden application, another space, or a modal panel above the normal window level (its own buttons cannot be pressed); an application that builds its tree only for an announced assistive technology (some Electron and Chromium apps) shows little, as the provider does not set `AXManualAccessibility`; an application may still come forward on its own when one of its buttons is pressed, which the provider cannot know beforehand; setting a value replaces it without the typing events the application may expect; a password field an application does not mark as secure cannot be told from any other.
 
 A provider is done when, on a real machine, the foreground window, pointer position and clipboard are unchanged after every action (sampled before and after), the person can keep typing in another application throughout, and stop takes effect within 250 ms at the 95th percentile.
+
+### Windows provider
+
+`crates/provider-windows` (`src/provider/elements.rs` decides, `src/win/elements.rs` reads with UI Automation and acts with the controls' own messages). An element is a control that has a window of its own, or a top-level window, of a classic Win32 class: push button, check box, radio button, edit, rich edit, static text, combo box, list, list view, tree view, tab strip, slider, link and dialog. This follows ADR 0007: the semantic path stays off WPF, WinUI, UWP, browser, Electron and WebView2 content, and an application with no classic control is `unsupported_environment`. An elevated broker offers nothing, and press and set value need the stop hotkey.
+
+| Rule | How |
+|---|---|
+| A handle names one object | The window it is in, its window handle, process, thread, control id and class. A control that was destroyed, or whose handle Windows gave to another, is `target_unavailable` |
+| Behind a dialog | A control is not enabled, and is not acted on, when it or a window around it is disabled, when an owner of its window is disabled and its window is not that owner's newest popup, or when UI Automation reports a modal window over it |
+| Password fields | UI Automation's `IsPassword`, the edit control's password style, or a password character; when UI Automation cannot say, the field counts as one. The value is never read, and press and set value are `secure_input` |
+| Press | On push buttons, check boxes and radio buttons: the parent gets `WM_COMMAND` with `BN_CLICKED`, after the check mark is set for an automatic check box or radio button. Only where UI Automation takes the control for a classic one, and only when the parent belongs to the same process as the control; the other radio buttons of a group are cleared under the same rule. Split buttons are not pressed (a menu takes the keyboard) |
+| Set value | `WM_SETTEXT` on edit controls that are not read-only. A single line refuses a line break |
+| A press that brings the application forward | Windows cannot be told beforehand. The foreground is watched for 200 ms after each action; when the application came forward and the person did not bring it, the outcome is unknown and that control is not offered for press again while the broker runs. The foreground is not taken back |
+| The person comes first | The application is `busy` while it is in front, was in front while they used the mouse or keyboard in the last 3 seconds, while their pointer is over it and they moved it, and when any of this cannot be told |
+
+UI Automation is not used to act. On a hosted Windows 11 runner `Invoke`, `Toggle`, `Select` and `SetValue` each brought the classic fixture to the front, the three tried with the foreground lock at its longest included: the pattern sets the focus on the element first. The P0 measurement behind ADR 0007 used a fixture created with `WS_EX_NOACTIVATE`, so it did not show this.
+
+Limits, each of which refuses or lists nothing: items inside lists, trees, tab strips and menus are positions, not objects, so they are not elements; rich edit values are read but not set; only windows `windows.list` reports; a button that acts on mouse input rather than `BN_CLICKED` does nothing when pressed; setting a value sends no typing, and a multi-line edit does not tell its application that it changed; an application's own code runs on a press and can still come forward once, or open a menu or window over the person's; one find walks for at most 3 seconds, so a window with many controls is listed in part and marked truncated (narrow it by window or role). Run on a hosted Windows virtual machine only (`examples/selftest-windows.rs`), not on a person's computer.
 
 ### Linux (AT-SPI)
 

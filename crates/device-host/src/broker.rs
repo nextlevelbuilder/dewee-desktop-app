@@ -1264,6 +1264,12 @@ impl<P: DesktopProvider> Broker<P> {
         if until_ms <= now {
             return Ok(ApprovalAsk::Expired);
         }
+        // An element action is put to the person only with what the element is, read from
+        // it now. One that cannot be named opens no prompt, and the request expires.
+        let target = match request.preview.element_id.as_deref() {
+            Some(id) => Some(self.session.element_target(&request.resource, id, now)?),
+            None => None,
+        };
         let prompt = ApprovalPrompt {
             approval_id: request.approval_id.clone(),
             agent_name: request.agent_name.clone(),
@@ -1271,6 +1277,7 @@ impl<P: DesktopProvider> Broker<P> {
             action: request.action.clone(),
             folder_label,
             preview: Some(Box::new(request.preview.clone())),
+            target,
             wait_ms: until_ms - now,
         };
         self.approvals.push_back(PendingApproval {

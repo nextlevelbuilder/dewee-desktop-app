@@ -8,13 +8,13 @@
 //! trusted, and it ends. The keeper then starts a new one, and the gap counts as the
 //! person's input.
 
-use crate::state::hook_behind;
+use crate::state::{hook_behind, Activity};
 use dewee_provider_shared::{InputLog, InputWatch};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount;
@@ -23,9 +23,10 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW,
-    SetWindowsHookExW, UnhookWindowsHookEx, HC_ACTION, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT,
-    PM_NOREMOVE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT, WM_USER,
+    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
+    PeekMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, HC_ACTION,
+    KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT,
+    WM_USER,
 };
 
 /// How long a hook gets to see the newest input before it counts as gone.
@@ -35,19 +36,31 @@ struct State {
     log: InputLog,
     own_tag: usize,
     marks: Arc<AtomicU64>,
+    activity: Arc<Mutex<Activity>>,
     /// The tick count when a hook last ran.
     last_seen: AtomicU32,
     lost: AtomicBool,
 }
 
 impl State {
-    fn saw(&self, extra: usize) {
+    fn saw(&self, extra: usize, mouse: bool) {
         // SAFETY: a query with no arguments and no precondition.
         let now = unsafe { GetTickCount() };
         self.last_seen.store(now, Ordering::Release);
         self.log.input(extra as i64);
         if extra != self.own_tag {
             self.marks.fetch_add(1, Ordering::SeqCst);
+            // The window in front when they did it: the application they are at.
+            // SAFETY: queries that accept any handle value.
+            let front = unsafe {
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+                i32::try_from(pid).unwrap_or(0)
+            };
+            self.activity
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .note(front, mouse, Instant::now());
         }
     }
 }
@@ -58,11 +71,11 @@ thread_local! {
     static STATE: RefCell<Option<Arc<State>>> = const { RefCell::new(None) };
 }
 
-fn saw(extra: usize) {
+fn saw(extra: usize, mouse: bool) {
     STATE.with(|state| {
         if let Ok(state) = state.try_borrow() {
             if let Some(state) = state.as_ref() {
-                state.saw(extra);
+                state.saw(extra, mouse);
             }
         }
     });
@@ -72,7 +85,7 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
     if code == HC_ACTION as i32 && lparam.0 != 0 {
         // SAFETY: for HC_ACTION, lparam points to a KBDLLHOOKSTRUCT alive for this call.
         let event = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-        saw(event.dwExtraInfo);
+        saw(event.dwExtraInfo, false);
     }
     // SAFETY: passes on exactly what this hook received.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
@@ -82,7 +95,7 @@ unsafe extern "system" fn on_mouse(code: i32, wparam: WPARAM, lparam: LPARAM) ->
     if code == HC_ACTION as i32 && lparam.0 != 0 {
         // SAFETY: for HC_ACTION, lparam points to a MSLLHOOKSTRUCT alive for this call.
         let event = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-        saw(event.dwExtraInfo);
+        saw(event.dwExtraInfo, true);
     }
     // SAFETY: passes on exactly what this hook received.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
@@ -154,11 +167,16 @@ pub(super) struct Watch {
 
 impl Watch {
     /// Installs the hooks, or `None` when Windows refuses them.
-    pub(super) fn start(own_tag: usize, marks: Arc<AtomicU64>) -> Option<Self> {
+    pub(super) fn start(
+        own_tag: usize,
+        marks: Arc<AtomicU64>,
+        activity: Arc<Mutex<Activity>>,
+    ) -> Option<Self> {
         let state = Arc::new(State {
             log: InputLog::new(own_tag as i64),
             own_tag,
             marks,
+            activity,
             last_seen: AtomicU32::new(0),
             lost: AtomicBool::new(false),
         });

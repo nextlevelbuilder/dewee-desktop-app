@@ -3,7 +3,8 @@ name: Computer Use on Windows
 # Runs the Windows provider's self-test (crates/provider-windows/examples/selftest-windows.rs)
 # on a real Windows desktop, that of the hosted runner: it opens its own window and drives it
 # through the control session with real SendInput, captures, the clipboard and the stop
-# hotkey. The captured images and the log are kept as artifacts. Then it starts the device
+# hotkey, and runs the background element actions on a second window of its own, Character Map
+# and Edge. The captured images and the log are kept as artifacts. Then it starts the device
 # broker itself, as the desktop app does (crates/device-host/tests/windows_broker.rs). This is
 # evidence from a CI virtual machine, not from a person's computer: lock screen, UAC and
 # elevated-window refusals are not exercised here. It runs when the provider, the broker or

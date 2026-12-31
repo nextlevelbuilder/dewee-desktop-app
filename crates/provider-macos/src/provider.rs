@@ -4,9 +4,10 @@
 use crate::backend::{Backend, CaptureRequest, Flags, InputEvent, MouseButton, MAX_UNICODE_UNITS};
 use crate::keys;
 use dewee_desktop_control::{
-    ActionOutput, AppId, Bounds, Button, CaptureTarget, DesktopAction, DesktopProvider,
-    DisplayInfo, FocusConstraint, Frame, ImageFormat, Key, Modifier, OsPoint, Permission,
-    ProviderError, ProviderInfo, Region,
+    ActionOutput, AppId, BackgroundSupport, Bounds, Button, CaptureTarget, DesktopAction,
+    DesktopProvider, DisplayInfo, ElementHandle, ElementNode, ElementQuery, FocusConstraint,
+    FoundElements, Frame, ImageFormat, Key, Modifier, OsPoint, Permission, ProviderError,
+    ProviderInfo, Region,
 };
 use dewee_device_broker::{LaneState, Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
@@ -19,6 +20,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
+
+mod elements;
 
 /// The provider's name, as the broker reports it on attach.
 pub const PROVIDER_NAME: &str = "macos-native";
@@ -67,6 +70,8 @@ pub struct MacProvider<B: Backend> {
     interrupt: Option<Arc<StopLane>>,
     /// Processes whose windows input never reaches: Dewee Desktop and this broker.
     own: OwnProcesses,
+    /// The elements background actions handed out.
+    handles: elements::Handles,
 }
 
 /// The bundle id of the system process that shows `CFUserNotification` alerts, Dewee
@@ -102,6 +107,7 @@ impl<B: Backend> MacProvider<B> {
             pointer: None,
             interrupt: None,
             own: OwnProcesses::of_this_process(),
+            handles: elements::Handles::default(),
         }
     }
 
@@ -711,6 +717,47 @@ impl<B: Backend> DesktopProvider for MacProvider<B> {
         }
     }
 
+    fn background_support(&self) -> BackgroundSupport {
+        self.background()
+    }
+
+    fn preflight_elements(&mut self, app: &AppId) -> Result<(), ProviderError> {
+        self.element_guard(app).map(|_| ())
+    }
+
+    fn find_elements(
+        &mut self,
+        app: &AppId,
+        query: &ElementQuery,
+    ) -> Result<FoundElements, ProviderError> {
+        self.find(app, query)
+    }
+
+    fn read_element(
+        &mut self,
+        app: &AppId,
+        handle: &ElementHandle,
+    ) -> Result<ElementNode, ProviderError> {
+        self.inspect(app, handle).map(|(node, _)| node)
+    }
+
+    fn press_element(&mut self, app: &AppId, handle: &ElementHandle) -> Result<(), ProviderError> {
+        self.press_at(app, handle)
+    }
+
+    fn set_element_value(
+        &mut self,
+        app: &AppId,
+        handle: &ElementHandle,
+        value: &str,
+    ) -> Result<(), ProviderError> {
+        self.set_value_at(app, handle, value)
+    }
+
+    fn person_using(&mut self, app: &AppId) -> bool {
+        self.person_is_using(app)
+    }
+
     fn preflight(&mut self, action: &DesktopAction) -> Result<(), ProviderError> {
         let stoppable = action.uses_input() || matches!(action, DesktopAction::Wait { .. });
         if stoppable && self.backend.on_main_thread() {
@@ -1042,6 +1089,9 @@ impl<B: Backend> Drag for Dragging<'_, B> {
     }
 }
 
+#[cfg(test)]
+#[path = "element_tests.rs"]
+mod element_tests;
 #[cfg(test)]
 #[path = "provider_tests.rs"]
 mod tests;

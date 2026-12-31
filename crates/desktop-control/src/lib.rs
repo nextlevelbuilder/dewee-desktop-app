@@ -64,7 +64,7 @@ pub use command::{check_command, parse_desktop_command};
 pub use elements::{
     check_elements_command, is_elements_command, parse_elements_command, BackgroundReason,
     BackgroundSupport, ElementAction, ElementHandle, ElementNode, ElementQuery, ElementRole,
-    ElementView, FoundElements, SessionType, ELEMENT_TTL_MS, MAX_HELD_ELEMENTS,
+    ElementTarget, ElementView, FoundElements, SessionType, ELEMENT_TTL_MS, MAX_HELD_ELEMENTS,
 };
 #[cfg(any(test, feature = "fake"))]
 pub use fake::{FakeProvider, Held, Hook, LiveDisplays, LiveTakeover, FAKE_TYPE_CHUNK};

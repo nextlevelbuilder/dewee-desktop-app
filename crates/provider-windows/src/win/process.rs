@@ -21,7 +21,7 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows::Win32::System::Registry::{
-    RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
+    RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
 };
 use windows::Win32::System::SystemInformation::{GetSystemDirectoryW, GetWindowsDirectoryW};
 use windows::Win32::System::Threading::{
@@ -63,6 +63,58 @@ pub(super) fn snapshot() -> HashMap<i32, (i32, String)> {
         more = unsafe { Process32NextW(*handle, &mut entry) };
     }
     all
+}
+
+/// The Windows version (`10.0`) and build, where the registry says. The version APIs
+/// answer an older one to a program without a matching manifest.
+pub(super) fn os_version() -> (Option<String>, Option<String>) {
+    let key = wide("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
+    let number = |name: &str| {
+        let name = wide(name);
+        let mut value = 0u32;
+        let mut bytes = std::mem::size_of::<u32>() as u32;
+        // SAFETY: both strings are NUL-terminated and the value is writable for `bytes`
+        // bytes; RRF_RT_REG_DWORD allows only a number.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                PCWSTR(key.as_ptr()),
+                PCWSTR(name.as_ptr()),
+                RRF_RT_REG_DWORD,
+                None,
+                Some((std::ptr::addr_of_mut!(value)).cast()),
+                Some(&mut bytes),
+            )
+        };
+        (status == ERROR_SUCCESS).then_some(value)
+    };
+    let text = |name: &str| {
+        let name = wide(name);
+        let mut value = [0u16; 32];
+        let mut bytes = std::mem::size_of_val(&value) as u32;
+        // SAFETY: as above, with a buffer of `bytes` bytes for a string.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                PCWSTR(key.as_ptr()),
+                PCWSTR(name.as_ptr()),
+                RRF_RT_REG_SZ,
+                None,
+                Some(value.as_mut_ptr().cast()),
+                Some(&mut bytes),
+            )
+        };
+        let end = value.iter().position(|&c| c == 0)?;
+        (status == ERROR_SUCCESS && end > 0).then(|| String::from_utf16_lossy(&value[..end]))
+    };
+    let version = number("CurrentMajorVersionNumber")
+        .zip(number("CurrentMinorVersionNumber"))
+        .map(|(major, minor)| format!("{major}.{minor}"));
+    let build = text("CurrentBuildNumber").map(|build| match number("UBR") {
+        Some(update) => format!("{build}.{update}"),
+        None => build,
+    });
+    (version, build)
 }
 
 /// The process that started this one.
