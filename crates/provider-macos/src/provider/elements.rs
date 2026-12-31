@@ -11,7 +11,7 @@ use dewee_desktop_control::{
 };
 use dewee_device_broker::LaneState;
 use std::collections::hash_map::{DefaultHasher, Entry};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
@@ -24,6 +24,23 @@ pub(crate) const MAX_NODES: usize = 3_000;
 pub(crate) const MAX_DEPTH: usize = 50;
 pub(crate) const MAX_CHILDREN: usize = 500;
 const FIND_TIME: Duration = Duration::from_secs(3);
+/// Web browsers, the only applications whose web links are pressed: in any other application
+/// a link opens the default browser in front of the person, with their signed-in sessions.
+const BROWSERS: &[&str] = &[
+    "com.apple.Safari",
+    "com.apple.SafariTechnologyPreview",
+    "com.google.Chrome",
+    "com.google.Chrome.beta",
+    "com.google.Chrome.canary",
+    "org.chromium.Chromium",
+    "com.microsoft.edgemac",
+    "com.brave.Browser",
+    "org.mozilla.firefox",
+    "org.mozilla.firefoxdeveloperedition",
+    "company.thebrowser.Browser",
+    "com.operasoftware.Opera",
+    "com.vivaldi.Vivaldi",
+];
 /// The most elements looked at, and the most text kept of each, to tell one list item from
 /// another.
 const CONTEXT_NODES: usize = 40;
@@ -60,6 +77,8 @@ pub(super) struct Handles {
     held: BTreeMap<u64, Held>,
     by_element: HashMap<(AxNode, Print), u64>,
     next: u64,
+    /// Password fields seen so far: one whose text is later revealed stays one.
+    secure: BTreeSet<AxNode>,
 }
 
 impl Handles {
@@ -108,8 +127,21 @@ impl Handles {
         self.held.get(&number)
     }
 
+    /// Whether `node` is a password field now or was one when seen before.
+    fn secure(&mut self, node: AxNode, info: &AxInfo) -> bool {
+        if is_secure(info) {
+            self.secure.insert(node);
+            while self.secure.len() > MAX_HELD {
+                self.secure.pop_first();
+            }
+        }
+        self.secure.contains(&node)
+    }
+
+    /// The nodes that must stay the same objects: those handed out and the password fields.
     fn nodes(&self) -> HashSet<AxNode> {
-        self.held.values().map(|h| h.node).collect()
+        let held = self.held.values().map(|h| h.node);
+        held.chain(self.secure.iter().copied()).collect()
     }
 }
 
@@ -248,6 +280,12 @@ fn pressable(info: &AxInfo, in_web: bool, in_menu: bool) -> bool {
     !(opens_menu || container || takes_screen || leaves || in_menu)
 }
 
+fn is_browser(app: &AppId) -> bool {
+    BROWSERS
+        .iter()
+        .any(|b| b.eq_ignore_ascii_case(app.as_str()))
+}
+
 fn text_of(value: AxValue) -> String {
     match value {
         AxValue::Text(t) => t,
@@ -315,19 +353,34 @@ fn print_of(tree: &mut Tree<'_>, info: &AxInfo, chain: &[AxNode]) -> Print {
     }
 }
 
+/// What was established about an element on the way to it.
+struct Seen {
+    window: WindowId,
+    /// It lies behind a sheet or a modal window.
+    blocked: bool,
+    /// It is a password field, or was one.
+    secure: bool,
+    /// The application is a web browser.
+    browser: bool,
+}
+
 /// The element `chain[0]` as it is reported. A secure element's value is never asked for.
 fn describe(
     tree: &mut Tree<'_>,
     info: &AxInfo,
     chain: &[AxNode],
-    window: WindowId,
-    blocked: bool,
     handle: ElementHandle,
+    seen: Seen,
 ) -> ElementNode {
+    let Seen {
+        window,
+        blocked,
+        secure,
+        browser,
+    } = seen;
     let node = chain[0];
-    let secure = is_secure(info);
     let role = role_of(info);
-    let in_web = chain[1..].iter().any(|&a| tree.role(a) == "AXWebArea");
+    let in_web = browser && chain[1..].iter().any(|&a| tree.role(a) == "AXWebArea");
     let in_menu = chain[1..].iter().any(|&a| tree.role(a) == "AXMenu");
     let has_value = !matches!(
         role,
@@ -510,13 +563,17 @@ impl<B: Backend> MacProvider<B> {
         let deadline = Instant::now() + FIND_TIME;
         let stopped = self.stop_check();
         let interrupted = self.stop_check();
+        // Also between the children of one element, so a slow application cannot stretch a
+        // search: what was not looked at counts as possibly behind a sheet.
+        let cut_off = Box::new(move || interrupted() || Instant::now() >= deadline);
+        let browser = is_browser(app);
         let Self {
             backend, handles, ..
         } = self;
         let ax = backend
             .accessibility()
             .ok_or(ProviderError::UnsupportedAction)?;
-        let mut tree = Tree::new(ax, interrupted);
+        let mut tree = Tree::new(ax, cut_off);
         let mut elements = Vec::new();
         let mut truncated = false;
         let mut visited = HashSet::new();
@@ -555,11 +612,18 @@ impl<B: Backend> MacProvider<B> {
                     if !visited.insert(node) {
                         continue;
                     }
+                    // Another program's view shown inside this one, such as the system's
+                    // file panel, a share extension or a sign-in sheet, is not this
+                    // application's to act in.
+                    if tree.ax.foreign(node, pid) {
+                        continue;
+                    }
                     let Ok(info) = tree.info(node).cloned() else {
                         continue;
                     };
                     // Nothing inside a secure field is looked at.
-                    let children = if is_secure(&info) {
+                    let secure = handles.secure(node, &info);
+                    let children = if secure {
                         None
                     } else {
                         tree.children(node).ok()
@@ -587,9 +651,13 @@ impl<B: Backend> MacProvider<B> {
                             &mut tree,
                             &info,
                             &chain,
-                            id.clone(),
-                            blocked || covered,
                             handle,
+                            Seen {
+                                window: id.clone(),
+                                blocked: blocked || covered,
+                                secure,
+                                browser,
+                            },
                         ));
                     }
                     let Some(children) = children else {
@@ -639,14 +707,15 @@ impl<B: Backend> MacProvider<B> {
         if held.app != *app || !pids.contains(&held.pid) {
             return Err(ProviderError::TargetGone);
         }
+        let (held_node, pid, print) = (held.node, held.pid, held.print.clone());
         let ax = backend
             .accessibility()
             .ok_or(ProviderError::UnsupportedAction)?;
         let mut tree = Tree::new(ax, stopped);
-        let info = tree.info(held.node).map_err(fault)?.clone();
+        let info = tree.info(held_node).map_err(fault)?.clone();
 
         // Up to the window it is in.
-        let mut chain = vec![held.node];
+        let mut chain = vec![held_node];
         while let Some(parent) = tree.ax.parent(chain[chain.len() - 1]).map_err(fault)? {
             if tree.info(parent).map_err(fault)?.role == "AXApplication" {
                 break;
@@ -658,19 +727,23 @@ impl<B: Backend> MacProvider<B> {
         }
         // Nothing inside a secure field is looked at, also one that became secure since.
         for &ancestor in &chain[1..] {
-            if is_secure(tree.info(ancestor).map_err(fault)?) {
+            let info = tree.info(ancestor).map_err(fault)?;
+            if handles.secure(ancestor, info) {
                 return Err(ProviderError::TargetGone);
             }
         }
+        if chain.iter().any(|&n| tree.ax.foreign(n, pid)) {
+            return Err(ProviderError::TargetGone);
+        }
+        let secure = handles.secure(held_node, &info);
         let window = chain[chain.len() - 1];
-        let windows = tree.ax.windows(held.pid).map_err(fault)?;
+        let windows = tree.ax.windows(pid).map_err(fault)?;
         if !windows.contains(&window) {
             return Err(ProviderError::TargetGone);
         }
 
         // Still shown by each ancestor, and behind nothing in any of them.
-        let mut blocked =
-            modal_window(&mut tree, held.pid, &windows).is_some_and(|m| m != Some(window));
+        let mut blocked = modal_window(&mut tree, pid, &windows).is_some_and(|m| m != Some(window));
         for i in 1..chain.len() {
             let children = tree.children(chain[i]).map_err(fault)?;
             if !children.truncated && !children.nodes.contains(&chain[i - 1]) {
@@ -678,20 +751,34 @@ impl<B: Backend> MacProvider<B> {
             }
             blocked |= children.behind(chain[i - 1]);
         }
-        if !is_secure(&info) {
-            let own = tree.children(held.node).map_err(fault)?;
+        if !secure {
+            let own = tree.children(held_node).map_err(fault)?;
             blocked |= own.over.is_some() || own.unknown;
         }
 
-        if print_of(&mut tree, &info, &chain) != held.print {
+        if print_of(&mut tree, &info, &chain) != print {
             return Err(ProviderError::TargetGone);
         }
-        let id =
-            window_id(&mut tree, held.pid, &windows, window).ok_or(ProviderError::TargetGone)?;
-        let node = describe(&mut tree, &info, &chain, id, blocked, handle.clone());
-        let element = held.node;
+        let id = window_id(&mut tree, pid, &windows, window).ok_or(ProviderError::TargetGone)?;
+        let seen = Seen {
+            window: id,
+            blocked,
+            secure,
+            browser: is_browser(app),
+        };
+        let node = describe(&mut tree, &info, &chain, handle.clone(), seen);
+        let element = held_node;
         tree.ax.retain(&handles.nodes());
         Ok((node, element))
+    }
+
+    /// Asked again immediately before a change, as reading the element can take a while.
+    /// [`ProviderError::OwnWindow`] is the refusal answered `busy`: nothing was sent.
+    fn still_free(&mut self, app: &AppId) -> Result<(), ProviderError> {
+        if self.person_is_using(app) {
+            return Err(ProviderError::OwnWindow);
+        }
+        Ok(())
     }
 
     pub(super) fn press_at(
@@ -710,6 +797,7 @@ impl<B: Backend> MacProvider<B> {
         if !node.press {
             return Err(ProviderError::UnsupportedAction);
         }
+        self.still_free(app)?;
         let ax = self
             .backend
             .accessibility()
@@ -733,6 +821,7 @@ impl<B: Backend> MacProvider<B> {
         if !node.set_value {
             return Err(ProviderError::UnsupportedAction);
         }
+        self.still_free(app)?;
         let ax = self
             .backend
             .accessibility()

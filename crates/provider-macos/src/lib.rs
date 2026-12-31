@@ -39,7 +39,7 @@ mod provider;
 #[cfg(target_os = "macos")]
 pub mod mac;
 
-pub use ax::{AxFault, AxInfo, AxNode, AxTree, AxValue, OsRelease, ScreenWindow};
+pub use ax::{part_of, AxFault, AxInfo, AxNode, AxTree, AxValue, OsRelease, ScreenWindow};
 pub use backend::{
     Backend, CaptureRequest, CaptureSource, Flags, InputEvent, KeyboardFocus, MouseButton, OsRect,
     StackedWindow, MAX_UNICODE_UNITS,

@@ -90,6 +90,21 @@ pub struct ScreenWindow {
     pub listed: bool,
 }
 
+/// Whether a process running the executable `other` shows views that are part of the
+/// application running `app`: a helper inside the application's own bundle, or a WebKit web
+/// content process. Anything else is another program, such as the system's file panel.
+pub fn part_of(app: &str, other: &str) -> bool {
+    let web_content = other
+        .rsplit('/')
+        .next()
+        .is_some_and(|name| name.starts_with("com.apple.WebKit.WebContent"))
+        && other.contains("/WebKit.framework/");
+    let bundled = app
+        .find(".app/")
+        .is_some_and(|end| other.starts_with(&app[..end + ".app/".len()]));
+    web_content || bundled
+}
+
 /// The Accessibility calls, and what goes with them. Only [`AxTree::press`] and
 /// [`AxTree::set_value`] have an effect, and none of them activates an application, raises a
 /// window, moves the pointer, sends a key or touches the clipboard.
@@ -104,6 +119,9 @@ pub trait AxTree {
     fn screen_windows(&self, pid: i32) -> Option<Vec<ScreenWindow>>;
     /// The windows `pid` publishes through Accessibility.
     fn windows(&mut self, pid: i32) -> Result<Vec<AxNode>, AxFault>;
+    /// True when the element belongs to another program than the process `pid` it was
+    /// reached from: neither that process nor one that is [`part_of`] it.
+    fn foreign(&mut self, node: AxNode, pid: i32) -> bool;
     /// What the element says about itself, without its value.
     fn info(&mut self, node: AxNode) -> Result<AxInfo, AxFault>;
     /// The element's value, when it has one. Never asked of a secure element.

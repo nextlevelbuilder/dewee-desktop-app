@@ -2,7 +2,7 @@
 //! actions are used, and nothing here activates an application or raises a window.
 
 use super::{find_running, is_regular, running_app_id, running_apps, windows, System};
-use crate::ax::{AxFault, AxInfo, AxNode, AxTree, AxValue, ScreenWindow};
+use crate::ax::{part_of, AxFault, AxInfo, AxNode, AxTree, AxValue, ScreenWindow};
 use dewee_desktop_control::{AppId, Bounds};
 use objc2_app_kit::{NSRunningApplication, NSWorkspace};
 use objc2_application_services::{
@@ -245,6 +245,16 @@ fn focused_application() -> Option<i32> {
     (error == AXError::Success && pid > 0).then_some(pid)
 }
 
+/// The executable of process `pid`.
+fn executable(pid: i32) -> Option<String> {
+    let mut buffer = vec![0u8; 4 * libc::PATH_MAX as usize];
+    let size = u32::try_from(buffer.len()).ok()?;
+    // SAFETY: `buffer` is writable for `size` bytes.
+    let len = unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), size) };
+    let len = usize::try_from(len).ok().filter(|&n| n > 0)?;
+    String::from_utf8(buffer.get(..len)?.to_vec()).ok()
+}
+
 /// The process of the application the workspace says is in front.
 pub(super) fn frontmost_pid() -> Option<i32> {
     NSWorkspace::sharedWorkspace()
@@ -308,6 +318,23 @@ impl AxTree for System {
         set_timeout(&app, QUESTION_TIMEOUT);
         let (windows, _) = elements_of(&app, "AXWindows", 100)?;
         Ok(windows.into_iter().map(|w| self.nodes.intern(w)).collect())
+    }
+
+    fn foreign(&mut self, node: AxNode, pid: i32) -> bool {
+        // One that is gone answers nothing else either.
+        let Ok(element) = self.nodes.get(node, QUESTION_TIMEOUT) else {
+            return true;
+        };
+        let mut owner: libc::pid_t = 0;
+        // SAFETY: `owner` is a valid writable pid_t.
+        let error = unsafe { element.pid(NonNull::from(&mut owner)) };
+        if error != AXError::Success {
+            return true;
+        }
+        owner != pid
+            && !executable(pid)
+                .zip(executable(owner))
+                .is_some_and(|(app, other)| part_of(&app, &other))
     }
 
     fn info(&mut self, node: AxNode) -> Result<AxInfo, AxFault> {

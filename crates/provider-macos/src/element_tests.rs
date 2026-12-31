@@ -13,6 +13,7 @@ use std::time::Duration;
 
 const APP: &str = "com.example.editor";
 const PID: i32 = 303;
+const BROWSER: &str = "com.apple.Safari";
 /// The window `AX node 1` is, and a second one.
 const MAIN: &str = "70";
 const SECOND: &str = "71";
@@ -38,6 +39,8 @@ pub(super) struct FakeTree {
     pressed: Vec<AxNode>,
     set: Vec<(AxNode, String)>,
     values_read: RefCell<Vec<AxNode>>,
+    /// Elements shown by another program's process.
+    foreign: HashSet<AxNode>,
     /// The application accepts a new value and keeps the old one.
     ignores_values: bool,
     /// The application shows a new value only once it has been read this many times.
@@ -135,7 +138,7 @@ impl FakeTree {
 
 impl AxTree for FakeTree {
     fn pids(&self, app: &AppId) -> Vec<i32> {
-        if app.as_str() == APP {
+        if app.as_str() == APP || app.as_str() == BROWSER {
             self.pids.clone()
         } else {
             Vec::new()
@@ -152,6 +155,9 @@ impl AxTree for FakeTree {
     }
     fn windows(&mut self, _pid: i32) -> Result<Vec<AxNode>, AxFault> {
         Ok(self.windows.clone())
+    }
+    fn foreign(&mut self, node: AxNode, _pid: i32) -> bool {
+        self.foreign.contains(&node)
     }
     fn info(&mut self, node: AxNode) -> Result<AxInfo, AxFault> {
         self.infos_read += 1;
@@ -218,6 +224,8 @@ fn app() -> AppId {
 fn provider(tree: FakeTree) -> MacProvider<TestBackend> {
     let mut backend = TestBackend::new();
     backend.tree = Some(tree);
+    // Their pointer is away from the application.
+    backend.cursor = Some(OsPoint { x: 5.0, y: 5.0 });
     MacProvider::new(backend).own_processes(OwnProcesses::new(&[999]))
 }
 
@@ -522,7 +530,8 @@ fn a_press_that_would_open_a_menu_change_space_or_leave_the_application_is_not_o
         t.add(8, node, i).press = true;
     }
     let mut p = provider(t);
-    let found = find(&mut p);
+    let browser = AppId::new(BROWSER).unwrap();
+    let found = p.find_elements(&browser, &query()).unwrap();
     let pressable: Vec<&str> = found
         .elements
         .iter()
@@ -533,11 +542,14 @@ fn a_press_that_would_open_a_menu_change_space_or_leave_the_application_is_not_o
     for node in [2, 5, 7, 10] {
         let e = named(&found, &format!("e{node}"));
         assert_eq!(
-            p.press_element(&app(), &e.handle),
+            p.press_element(&browser, &e.handle),
             Err(ProviderError::UnsupportedAction)
         );
     }
     assert!(tree(&mut p).pressed.is_empty());
+
+    // In any other application a web link would open the browser in front of the person.
+    assert!(!named(&find(&mut p), "e9").press);
 }
 
 #[test]
@@ -753,4 +765,94 @@ fn background_support_says_what_is_missing() {
     assert_eq!(support.reason, Some(BackgroundReason::PermissionMissing));
     let none = MacProvider::new(TestBackend::new()).background_support();
     assert_eq!(none.reason, Some(BackgroundReason::NotImplemented));
+}
+
+#[test]
+fn another_program_s_view_inside_the_application_is_neither_listed_nor_acted_on() {
+    let mut t = FakeTree::new();
+    t.button(1, 2, "Save");
+    // The system's file panel, shown as a sheet by another process.
+    t.add(1, 3, info("AXSheet", "Open"));
+    t.button(3, 4, "Grant access");
+    let mut p = provider(t);
+    let save = named(&find(&mut p), "Save");
+    let grant = named(&find(&mut p), "Grant access");
+    tree(&mut p).foreign = HashSet::from([3, 4]);
+    let found = find(&mut p);
+    assert!(!found
+        .elements
+        .iter()
+        .any(|e| e.name == "Open" || e.name == "Grant access"));
+    // What lies behind it is still blocked.
+    assert!(!named(&found, "Save").enabled);
+    assert_eq!(
+        p.press_element(&app(), &grant.handle),
+        Err(ProviderError::TargetGone)
+    );
+    assert_eq!(
+        p.press_element(&app(), &save.handle),
+        Err(ProviderError::TargetGone)
+    );
+    assert!(tree(&mut p).pressed.is_empty());
+}
+
+#[test]
+fn only_a_bundled_helper_or_web_content_is_part_of_the_application() {
+    use crate::ax::part_of;
+    let app = "/Applications/Editor.app/Contents/MacOS/Editor";
+    assert!(part_of(
+        app,
+        "/Applications/Editor.app/Contents/Frameworks/Helper"
+    ));
+    assert!(part_of(
+        app,
+        "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent"
+    ));
+    assert!(!part_of(
+        app,
+        "/System/Library/Frameworks/AppKit.framework/Versions/C/XPCServices/com.apple.appkit.xpc.openAndSavePanelService.xpc/Contents/MacOS/com.apple.appkit.xpc.openAndSavePanelService"
+    ));
+    assert!(!part_of(app, "/Applications/Mail.app/Contents/MacOS/Mail"));
+    assert!(!part_of("/usr/local/bin/tool", "/usr/local/bin/other"));
+}
+
+#[test]
+fn a_password_field_stays_one_after_its_text_is_revealed() {
+    let mut t = FakeTree::new();
+    let field = t.field(1, 2, "Password", "hunter2");
+    field.info.subrole = "AXSecureTextField".into();
+    let mut p = provider(t);
+    let old = named(&find(&mut p), "Password").handle;
+    // A "show password" control turns it into a plain field, the same object.
+    tree(&mut p).nodes.get_mut(&2).unwrap().info.subrole.clear();
+    let shown = named(&find(&mut p), "Password");
+    assert!(shown.secure && shown.value.is_none() && !shown.set_value);
+    assert_eq!(
+        p.set_element_value(&app(), &shown.handle, "x"),
+        Err(ProviderError::SecureInput)
+    );
+    assert_eq!(
+        p.read_element(&app(), &old).map(|e| e.value),
+        Err(ProviderError::TargetGone)
+    );
+    assert!(tree(&mut p).values_read.borrow().is_empty());
+}
+
+#[test]
+fn the_person_arriving_while_the_element_is_read_keeps_it_untouched() {
+    let mut t = FakeTree::new();
+    t.button(1, 2, "Save");
+    t.field(1, 3, "Title", "Draft");
+    let mut p = provider(t);
+    let found = find(&mut p);
+    tree(&mut p).front = vec![PID];
+    assert_eq!(
+        p.press_element(&app(), &named(&found, "Save").handle),
+        Err(ProviderError::OwnWindow)
+    );
+    assert_eq!(
+        p.set_element_value(&app(), &named(&found, "Title").handle, "x"),
+        Err(ProviderError::OwnWindow)
+    );
+    assert!(tree(&mut p).pressed.is_empty() && tree(&mut p).set.is_empty());
 }
