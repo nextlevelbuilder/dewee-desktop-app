@@ -13,6 +13,7 @@ use super::*;
 use dewee_provider_windows::win::{run_until, wait_idle, FixtureWindow, System};
 use dewee_provider_windows::{Backend, InputEvent, OwnProcesses, WinProvider};
 use std::fmt::Write as _;
+use std::process::{Child, Command, Stdio};
 
 const LIMIT_MS: f64 = 250.0;
 
@@ -58,38 +59,57 @@ fn cells(samples: &[f64]) -> String {
     format!("{} / {} / {}", cell(50.0), cell(95.0), cell(100.0))
 }
 
-/// Threads spinning on every processor, two each, until dropped.
-struct Load {
-    over: Arc<AtomicBool>,
-    threads: Vec<JoinHandle<()>>,
-}
+/// Set on a process of this test binary that only keeps a processor busy.
+const BURN: &str = "DEWEE_REVOKE_BURN";
+
+/// Processes spinning on every processor, two each, until dropped: the load the stop latency
+/// is measured under. Each is this test binary running [`burns_when_asked`].
+struct Load(Vec<Child>);
 
 impl Load {
     fn start() -> Self {
-        let over = Arc::new(AtomicBool::new(false));
+        let test = std::env::current_exe().expect("this test binary");
         let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
-        let threads = (0..cores * 2)
+        let burners = (0..cores * 2)
             .map(|_| {
-                let over = Arc::clone(&over);
-                std::thread::spawn(move || {
-                    let mut x = 0u64;
-                    while !over.load(Ordering::Relaxed) {
-                        x = std::hint::black_box(x.wrapping_mul(31).wrapping_add(1));
-                    }
-                })
+                Command::new(&test)
+                    .args(["--exact", "windows_revoke::burns_when_asked", "--nocapture"])
+                    .env(BURN, "1")
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .spawn()
+                    .expect("a busy process")
             })
             .collect();
+        // Let them all reach full speed.
         std::thread::sleep(Duration::from_millis(500));
-        Self { over, threads }
+        Self(burners)
     }
 }
 
 impl Drop for Load {
     fn drop(&mut self) {
-        self.over.store(true, Ordering::Relaxed);
-        for thread in self.threads.drain(..) {
-            let _ = thread.join();
+        for burner in &mut self.0 {
+            let _ = burner.kill();
+            let _ = burner.wait();
         }
+    }
+}
+
+/// Spins when [`Load`] started this process, until it is killed or whoever started it ends.
+/// Does nothing as a test.
+#[test]
+fn burns_when_asked() {
+    if std::env::var_os(BURN).is_none() {
+        return;
+    }
+    std::thread::spawn(|| {
+        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        std::process::exit(0);
+    });
+    let mut x = 0u64;
+    loop {
+        x = std::hint::black_box(x.wrapping_mul(31).wrapping_add(1));
     }
 }
 
@@ -300,7 +320,7 @@ impl Drive {
             let load = loaded.then(Load::start);
             let load_name = load.as_ref().map_or_else(
                 || "idle".to_owned(),
-                |l| format!("{} busy threads", l.threads.len()),
+                |l| format!("{} busy processes", l.0.len()),
             );
             for path in [Path::Gateway, Path::App] {
                 let mut case = Case::default();
