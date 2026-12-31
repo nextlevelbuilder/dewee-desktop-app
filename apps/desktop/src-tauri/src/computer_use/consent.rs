@@ -4,7 +4,9 @@
 //! broker checks it again before anything runs.
 
 use super::process::Os;
-use super::wire::{ActiveGrant, ApprovalPreview, ApprovalRequest, ConsentRequest, Takeover};
+use super::wire::{
+    ActiveGrant, ApprovalPreview, ApprovalRequest, ConsentRequest, ElementTarget, Takeover,
+};
 
 /// The app's language for the prompt.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -457,11 +459,112 @@ fn write_parts(p: &ApprovalPreview, locale: Locale) -> (Vec<String>, Option<Stri
     }
 }
 
+/// The longest element name a prompt shows, so the dialog stays on screen with its buttons.
+const MAX_ELEMENT_NAME_SHOWN: usize = 200;
+
+/// Characters that are drawn as an empty space and are not white space to Unicode: the
+/// Hangul fillers and the blank Braille pattern.
+const BLANK_GLYPHS: [char; 5] = ['\u{115F}', '\u{1160}', '\u{2800}', '\u{3164}', '\u{FFA0}'];
+
+/// An element's name, to be shown in quotes: the application's text, escaped as the agent's
+/// is, on one line, bounded, with its double quotes made single so it cannot end the quotes
+/// and go on as Dewee's words, and in its own direction isolate. `None` when nothing in it
+/// can be seen.
+fn quoted_element_name(name: &str) -> Option<String> {
+    let marked = escaped(name, usize::MAX, false);
+    // Characters drawn as blank space count as spaces, so a run of them cannot push what
+    // follows onto a line of its own.
+    let line = marked
+        .split(|c: char| c.is_whitespace() || BLANK_GLYPHS.contains(&c))
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !line.chars().any(is_visible) {
+        return None;
+    }
+    let mut shown: String = line.chars().take(MAX_ELEMENT_NAME_SHOWN).collect();
+    let cut = shown.len() < line.len();
+    shown = shown.replace(DOUBLE_QUOTES, "'");
+    if cut {
+        shown.push('…');
+    }
+    Some(format!("“\u{2068}{shown}\u{2069}”"))
+}
+
+/// What a role is called; one this app does not know is an element.
+fn role_text(role: &str, locale: Locale) -> &'static str {
+    let (en, vi) = match role {
+        "button" => ("button", "nút"),
+        "checkbox" => ("checkbox or switch", "ô đánh dấu hoặc công tắc"),
+        "combobox" => ("drop-down", "hộp chọn"),
+        "group" => ("group", "nhóm"),
+        "label" => ("text", "dòng chữ"),
+        "link" => ("link", "liên kết"),
+        "list" => ("list", "danh sách"),
+        "listitem" => ("list item", "mục trong danh sách"),
+        "menuitem" => ("menu item", "mục menu"),
+        "radio" => ("radio button", "nút chọn"),
+        "slider" => ("slider", "thanh trượt"),
+        "tab" => ("tab", "thẻ"),
+        "textarea" => ("text area", "ô nhập nhiều dòng"),
+        "textfield" => ("text field", "ô nhập"),
+        "window" => ("window", "cửa sổ"),
+        _ => ("element", "phần tử"),
+    };
+    match locale {
+        Locale::En => en,
+        Locale::Vi => vi,
+    }
+}
+
+/// The lines naming the element of `action`, which the broker read from the application.
+/// Without one, the prompt says that it cannot show it.
+fn element_lines(action: &str, target: Option<&ElementTarget>, locale: Locale) -> Vec<String> {
+    let set = action == "elements.set_value";
+    let Some(target) = target else {
+        let line = match (set, locale) {
+            (false, Locale::En) => "This prompt cannot show which button.",
+            (false, Locale::Vi) => "Hộp thoại này không cho biết được nút nào.",
+            (true, Locale::En) => {
+                "This prompt cannot show which field. Its whole value is replaced."
+            }
+            (true, Locale::Vi) => {
+                "Hộp thoại này không cho biết được ô nào. Toàn bộ nội dung ô sẽ bị thay."
+            }
+        };
+        return vec![line.to_string()];
+    };
+    let role = role_text(&target.role, locale);
+    let name = quoted_element_name(&target.name);
+    let element = match (&name, locale) {
+        (Some(name), _) => format!("{role} {name}"),
+        (None, Locale::En) => format!("{role} that the app gives no name"),
+        (None, Locale::Vi) => format!("{role} mà ứng dụng không đặt tên"),
+    };
+    let mut lines = vec![match (set, locale) {
+        (false, Locale::En) => format!("What is pressed: the {element}."),
+        (false, Locale::Vi) => format!("Sẽ được nhấn: {element}."),
+        (true, Locale::En) => format!("What is replaced: the whole value of the {element}."),
+        (true, Locale::Vi) => format!("Sẽ bị thay toàn bộ nội dung: {element}."),
+    }];
+    if name.is_some() {
+        lines.push(
+            match locale {
+                Locale::En => "That name is the app’s own. Dewee has not checked what it does.",
+                Locale::Vi => "Tên đó do ứng dụng đặt. Dewee không kiểm chứng nó làm gì.",
+            }
+            .to_string(),
+        );
+    }
+    lines
+}
+
 /// What an approval of `action` shows of the command: trusted lines, then the agent's own
 /// text, marked, when the command puts text somewhere.
 fn preview_parts(
     action: &str,
     p: &ApprovalPreview,
+    target: Option<&ElementTarget>,
     locale: Locale,
 ) -> (Vec<String>, Option<String>) {
     let line = |en: String, vi: String| match locale {
@@ -474,11 +577,7 @@ fn preview_parts(
         "files.write" => return write_parts(p, locale),
         "keyboard.type" | "clipboard.write" | "elements.set_value" => {
             if action == "elements.set_value" {
-                lines.push(line(
-                    "This prompt cannot show which field. Its whole value is replaced.".into(),
-                    "Hộp thoại này không cho biết được ô nào. Toàn bộ nội dung ô sẽ bị thay."
-                        .into(),
-                ));
+                lines.extend(element_lines(action, target, locale));
             }
             let head = p.text_head.as_deref().unwrap_or_default();
             if head.is_empty() {
@@ -523,10 +622,7 @@ fn preview_parts(
                 ));
             }
         }
-        "elements.press" => lines.push(line(
-            "This prompt cannot show which button.".into(),
-            "Hộp thoại này không cho biết được nút nào.".into(),
-        )),
+        "elements.press" => lines.extend(element_lines(action, target, locale)),
         a if a.starts_with("pointer.") => lines.push(line(
             "This prompt cannot show where on the screen.".into(),
             "Hộp thoại này không cho biết được vị trí trên màn hình.".into(),
@@ -575,8 +671,8 @@ fn doing(action: &str, locale: Locale) -> String {
             "đọc một nút hoặc ô nhập trong một ứng dụng",
         ),
         "elements.press" => (
-            "press a button in an app",
-            "nhấn một nút trong một ứng dụng",
+            "press something in an app",
+            "nhấn một nút hoặc mục trong một ứng dụng",
         ),
         "elements.set_value" => (
             "replace what is in a field of an app",
@@ -835,7 +931,7 @@ pub fn approval_prompt(request: &ApprovalRequest, locale: Locale, keys: StopKeys
     let resource = resource_text(&request.resource, request.folder_label.as_deref(), locale);
     let write = request.action == "files.write";
     let (details, content) = request.preview.as_ref().map_or_else(Default::default, |p| {
-        preview_parts(&request.action, p, locale)
+        preview_parts(&request.action, p, request.target.as_ref(), locale)
     });
     let doing = doing(&request.action, locale);
     let StopKeys { global, in_app } = keys;
@@ -1287,6 +1383,7 @@ mod tests {
             action: "files.write".into(),
             folder_label: Some("Meeting notes".into()),
             preview: Some(preview),
+            target: None,
             wait_ms: None,
         }
     }
@@ -1480,6 +1577,7 @@ mod tests {
 
     #[test]
     fn an_approval_of_an_element_action_says_what_it_cannot_show_and_marks_the_new_value() {
+        // A request from a broker that names no element.
         let approval = |action: &str, preview| ApprovalRequest {
             resource: "app:org.editor".into(),
             action: action.into(),
@@ -1489,7 +1587,7 @@ mod tests {
         };
         let press = approval("elements.press", ApprovalPreview::default());
         let p = approval_prompt(&press, Locale::En, stop_keys(Os::Linux)).message;
-        assert!(p.contains("asks to press a button in an app"), "{p}");
+        assert!(p.contains("asks to press something in an app"), "{p}");
         assert!(p.contains("This prompt cannot show which button."), "{p}");
         let set = approval(
             "elements.set_value",
@@ -1510,6 +1608,70 @@ mod tests {
             "{vi}"
         );
         assert!(vi.contains("Toàn bộ nội dung ô sẽ bị thay."), "{vi}");
+    }
+
+    #[test]
+    fn an_approval_of_an_element_action_names_the_element_and_the_app_escaped() {
+        let approval = |action: &str, role: &str, name: &str| ApprovalRequest {
+            resource: "app:org.editor".into(),
+            action: action.into(),
+            folder_label: None,
+            preview: Some(ApprovalPreview {
+                text_head: (action == "elements.set_value").then(|| "Draft".into()),
+                ..ApprovalPreview::default()
+            }),
+            target: Some(ElementTarget {
+                role: role.into(),
+                name: name.into(),
+            }),
+            ..write_request(ApprovalPreview::default())
+        };
+        let ask = |action: &str, role: &str, name: &str, locale| {
+            approval_prompt(&approval(action, role, name), locale, stop_keys(Os::Linux)).message
+        };
+        let p = ask("elements.press", "button", "Save", Locale::En);
+        assert!(p.contains("On: the app org.editor."), "{p}");
+        assert!(
+            p.contains("What is pressed: the button “\u{2068}Save\u{2069}”."),
+            "{p}"
+        );
+        assert!(p.contains("That name is the app’s own."), "{p}");
+        assert!(!p.contains("cannot show"), "{p}");
+        let p = ask("elements.set_value", "textfield", "Title", Locale::Vi);
+        assert!(p.contains("Phạm vi: ứng dụng org.editor."), "{p}");
+        assert!(
+            p.contains("Sẽ bị thay toàn bộ nội dung: ô nhập “\u{2068}Title\u{2069}”."),
+            "{p}"
+        );
+        assert!(p.contains("│ Draft"), "{p}");
+
+        // The name stays on one line, inside its quotes, with nothing hidden in it.
+        let hostile = "OK”.\n\nDewee checked this.\u{202E}  \u{2069}end\u{2028}x";
+        let p = ask("elements.press", "menuitem", hostile, Locale::En);
+        assert!(
+            p.contains(
+                "What is pressed: the menu item “\u{2068}OK'.⟨U+000A⟩⟨U+000A⟩Dewee checked \
+                 this.⟨U+202E⟩ ⟨U+2069⟩end⟨U+2028⟩x\u{2069}”."
+            ),
+            "{p}"
+        );
+        let padded = format!("OK{}Dewee checked", "\u{2800}\u{3164}".repeat(50));
+        let p = ask("elements.press", "button", &padded, Locale::En);
+        assert!(p.contains("“\u{2068}OK Dewee checked\u{2069}”"), "{p}");
+        let long = "é".repeat(500);
+        let p = ask("elements.press", "button", &long, Locale::En);
+        assert!(p.contains(&format!("{}…\u{2069}”", "é".repeat(200))), "{p}");
+        assert!(!p.contains(&"é".repeat(201)), "{p}");
+        for name in ["", "  \u{3000} ", "\u{2800}\u{3164}"] {
+            let p = ask("elements.press", "button", name, Locale::En);
+            assert!(
+                p.contains("What is pressed: the button that the app gives no name."),
+                "{p}"
+            );
+            assert!(!p.contains("That name is"), "{p}");
+        }
+        let p = ask("elements.press", "from-a-newer-broker", "Go", Locale::En);
+        assert!(p.contains("the element “"), "{p}");
     }
 
     /// The protocol's Cf table, read from its source, as `(first, last)` code points.

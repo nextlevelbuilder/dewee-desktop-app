@@ -183,3 +183,13 @@ Refs #17. 2026-12-31, hosted `windows-latest` runner (Windows 11 build 26100) an
 - Linux container: the Windows provider's 61 tests with a fake backend, and Clippy on Linux and cross-compiled for `x86_64-pc-windows-gnu`.
 - Independent review fix, same day: a field that masks its text without the password style is now reported as a password field (it was never read or set, but was listed as settable), and a press or a radio group change sends nothing to a window of another process. The first has a fake-backend test (62 tests in all); the process rule is compiled and linted for Windows but has no test of its own.
 - **NOT TESTED**: a physical Windows computer or a person really typing, third-party applications beyond Character Map, stop latency for #17's 250 ms target, elevated windows, the lock screen, UAC, an elevated broker, scaling other than 100% and several monitors, and the path from a real Gateway to these actions.
+
+## Computer Use: what an element approval shows, and why a computer lacks background actions (container only)
+
+Refs #17. 2026-12-31, Linux container: **no physical device**, and no gate or slice status above changes.
+
+- The broker reads the element's role and name when an approval request arrives and the native prompt shows them; the Devices screen says why a computer offers no background action. No platform provider offers a background action yet, so both are exercised with the fake provider and fixture rows only.
+- Rust: `cargo test --locked -p dewee-desktop-control -p dewee-device-host`, the `computer_use` tests of `apps/desktop/src-tauri`, Clippy with `-D warnings` for both, `cargo fmt`.
+- Client: Vitest for the sharing and Computer Use features of `packages/app-core`, `tsc` and Biome.
+- The Devices screen needs the Gateway and control plane to send `background_actions` and `background_reason`; here they are fixtures.
+- **NOT TESTED**: the prompt on a real screen in any OS, the Devices screen in the desktop WebView or a browser, at the reference widths, keyboard-only or with a screen reader, and a real Gateway.

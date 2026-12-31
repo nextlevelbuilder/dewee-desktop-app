@@ -559,6 +559,34 @@ impl ElementView {
     }
 }
 
+/// What the person is shown of an element they are asked to approve an action on: what it
+/// is and what the application calls it, read from the element itself. Never its value.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ElementTarget {
+    /// Its role.
+    pub role: ElementRole,
+    /// Its accessible name, cut to the contract's bound; empty when it has none. The
+    /// application's own words, untrusted.
+    pub name: String,
+}
+
+impl ElementTarget {
+    /// What `node` is.
+    pub(crate) fn of(node: &ElementNode) -> Self {
+        Self {
+            role: node.role,
+            name: cut(&node.name, MAX_ELEMENT_NAME_CHARS).0.to_owned(),
+        }
+    }
+}
+
+impl fmt::Debug for ElementTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Its name is what is on the person's screen; never print it.
+        write!(f, "ElementTarget({})", self.role.as_str())
+    }
+}
+
 /// What the broker keeps of an element it handed out, to find it again and to tell that it
 /// is still the one the agent saw.
 #[derive(Clone)]
@@ -638,6 +666,15 @@ impl ElementRegistry {
         self.entries
             .iter()
             .find(|e| e.id == id && e.resource == *resource && e.window == *window)
+            .filter(|e| now_ms.saturating_sub(e.seen_ms) <= ELEMENT_TTL_MS)
+            .cloned()
+    }
+
+    /// The element `id` names under `resource`, in whatever window, while the id is live.
+    pub(crate) fn named(&self, resource: &ResourceRef, id: &str, now_ms: u64) -> Option<Recorded> {
+        self.entries
+            .iter()
+            .find(|e| e.id == id && e.resource == *resource)
             .filter(|e| now_ms.saturating_sub(e.seen_ms) <= ELEMENT_TTL_MS)
             .cloned()
     }

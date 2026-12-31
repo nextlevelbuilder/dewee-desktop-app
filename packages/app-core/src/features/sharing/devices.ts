@@ -6,7 +6,8 @@ import { UnreadableReplyError } from "../../shared/read-failure";
  * `GET /api/client/v1/workspaces/{id}/devices`): `{devices: [{kind, id, name, platform,
  * broker_version, last_seen_at, state}]}`, the person's own active devices, newest first. The
  * served rows say nothing about OS permissions, desktop control or grant counts; those fields
- * and the camelCase spellings are read only for this client's labelled demo rows. Fields are
+ * and the camelCase spellings are read only for this client's labelled demo rows. A desktop row
+ * of an online computer may also carry `background_actions` and `background_reason`. Fields are
  * read defensively from `unknown`; a fact the payload does not state stays `undefined`
  * ("unknown") instead of being guessed, and an unrecognised envelope is an error, never
  * an empty list. The Gateway and the Device Broker stay authoritative.
@@ -31,6 +32,10 @@ export interface DeviceView {
   permissions: string[];
   /** undefined: platform capability not reported. false: browser and files only. */
   desktopControl?: boolean;
+  /** The element actions the computer says it runs in the background, while you keep using it. */
+  backgroundActions?: string[];
+  /** Why it runs none, or "not_reported" when its app does not say. undefined: not reported. */
+  backgroundReason?: string;
   /** undefined: grant state not reported. */
   activeGrants?: number;
 }
@@ -111,6 +116,10 @@ export function toDeviceView(raw: unknown): DeviceView | null {
     brokerVersion: str(raw.broker_version) ?? str(raw.brokerVersion),
     permissions: perms,
     desktopControl: bool(caps.desktopControl),
+    ...(Array.isArray(raw.background_actions)
+      ? { backgroundActions: raw.background_actions.filter((a): a is string => typeof a === "string" && a !== "") }
+      : {}),
+    ...(str(raw.background_reason) ? { backgroundReason: str(raw.background_reason) } : {}),
     activeGrants: toActiveGrants(raw),
   };
 }
@@ -186,6 +195,38 @@ export function deviceRevokeAnswer(payload: unknown, deviceId: string): "revoked
 const PERMISSIONS: Record<KnownPermission, true> = { screen: true, accessibility: true };
 export function knownPermissions(perms: readonly string[]): KnownPermission[] {
   return [...new Set(perms.filter((p): p is KnownPermission => Object.hasOwn(PERMISSIONS, p)))];
+}
+
+/**
+ * What keeps a computer from working in the background, or null when nothing does or nothing is
+ * known (a browser, a computer that is offline, a server that does not say). `readOnly` is a
+ * computer that can find and read there but not press or fill in.
+ */
+export type BackgroundGap =
+  | "readOnly"
+  | "notImplemented"
+  | "unsupportedOs"
+  | "unsupportedCompositor"
+  | "permissionMissing"
+  | "notReported"
+  | "unknownReason";
+
+const GAPS: Record<string, BackgroundGap> = {
+  not_implemented: "notImplemented",
+  unsupported_os: "unsupportedOs",
+  unsupported_compositor: "unsupportedCompositor",
+  permission_missing: "permissionMissing",
+  not_reported: "notReported",
+};
+
+export function backgroundGap(d: DeviceView): BackgroundGap | null {
+  if (d.kind !== "desktop" || d.online === false) return null;
+  const actions = d.backgroundActions ?? [];
+  if (actions.includes("elements.press") || actions.includes("elements.set_value")) return null;
+  if (actions.length > 0) return "readOnly";
+  const reason = d.backgroundReason;
+  if (reason === undefined) return null;
+  return Object.hasOwn(GAPS, reason) ? GAPS[reason]! : "unknownReason";
 }
 
 export type DeviceStatus =

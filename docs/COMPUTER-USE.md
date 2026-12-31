@@ -134,6 +134,8 @@ Broker to host, new members of `state`:
 | `grants` | Every live grant, strongest first, at most 32 (`active_grant.live_grants` counts them all): `grant_id`, `agent_id`, `agent_name` (untrusted, may be absent), `mode`, `resource`, `actions`, `expires_at_ms`. Left out when there is none. This is what a per-grant stop names |
 | `relay_refusal` | `certificate_pin` while the socket is down because the server's certificate did not match the pins |
 
+Broker to host, `approval_request` for an element action also carries `target {role, name}`: the contract's role and the name the application gives the element, which may be empty. A host that does not know the member skips it.
+
 The broker now writes `state` whenever `stopped`, `paused`, `paused_by`, the grants or `relay_refusal` change, so a takeover shows at once.
 
 **Taking over during an action.** Where the provider watches the person's input (macOS, X11, Windows), it checks between every two input events, so between two typed chunks and two drag steps. When the person used the mouse or keyboard after the action began, or the watch that was running ended, nothing but releases goes out; a drag is released where it had got to and is not moved back. An action that had sent nothing is refused `taken_over`; one that had sent part of its input is `outcome_unknown`; one that had completed keeps its result. In each case Computer Use pauses (`paused_by: takeover`) and the Gateway is told `taken_over`. Wayland reports no input of the person's, so a running action there ends only on stop or pause.
@@ -165,7 +167,7 @@ What the broker does:
 - A background grant names one application (`app:<id>`) and holds only element actions. The person consents in the same native dialog, which says what the agent may do in that application. Stop, pause, revoke, expiry, the policy epoch, the lease generation and the access indicator apply as to any grant.
 - Element ids (`el-` and 32 hex digits) are the broker's. They are bound to the application they were found in, expire after 15 minutes, and the provider's own handle never leaves the device. Before every read or effect the element is read again: gone, disabled or changed is `target_unavailable`, a secure field is `secure_input`.
 - A background control action on an application the person is using is refused `busy`.
-- Workspace policy applies through the `screen` (find, read) and `input` (press, set value) capabilities, and application rules apply to the granted application. An approval prompt says what it cannot show (which button or field) and shows a new value as the agent's marked text.
+- Workspace policy applies through the `screen` (find, read) and `input` (press, set value) capabilities, and application rules apply to the granted application. An approval prompt names the application, and the element's role and name, which the broker reads from the element when the request arrives (`preflight_elements`, then `read_element`; no command is running then). The name is the application's own and is shown escaped, on one line, and said to be unchecked; a value is never shown, apart from the agent's new value as marked text. When the element is gone or changed, is a secure field, or cannot be read, no prompt opens and the Gateway's request expires unanswered. The Gateway still sends only the element id, so the wire contract is unchanged.
 - Background commands are acknowledged and then queued (32 at most, 8 per agent session), run one at a time, after every event that was already waiting, so a stop, pause, revoke or cancel always comes first. Each takes a lock on its application under the desktop, shared to observe and exclusive to act (`crates/device-broker/src/locks.rs`). Foreground commands run as they arrive, as before.
 
 Not part of this stage: a picture of the application's window, per-window, tab or document locks, more than one background action at a time, and any choice of applications in the Desktop or web UI.
@@ -181,7 +183,7 @@ A handle names one object, not a position in the tree: when the object is gone t
 | `background_support()` | The actions that work on this system (`find` and `read` at least, or none with a reason), OS version and build, session and compositor. No effect and no permission prompt |
 | `preflight_elements(app)` | Checks the accessibility permission, lock screen and permission prompts. Refuses Dewee Desktop itself |
 | `find_elements(app, query)` | At most `query.limit` elements of `app`, changing nothing. A secure element is marked and its value is never read |
-| `read_element(app, handle)` | The element as it is now, or `TargetGone` |
+| `read_element(app, handle)` | The element as it is now, or `TargetGone`. Also called, after `preflight_elements`, when the person is about to be asked to approve an action on the element, so its `role` and `name` are what the prompt shows |
 | `press_element(app, handle)` | Presses once; `FailedAfterStart` when it may have happened |
 | `set_element_value(app, handle, value)` | Replaces the value; `FailedAfterStart` when it may have changed |
 | `person_using(app)` | True when `app` is in front or had the person's pointer or keys in the last moments, and when the provider cannot tell |

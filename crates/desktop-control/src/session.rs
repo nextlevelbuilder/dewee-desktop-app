@@ -5,7 +5,7 @@ use crate::capture::CaptureRegistry;
 use crate::command::check_command;
 use crate::elements::{
     check_elements_command, is_elements_command, ElementAction, ElementNode, ElementQuery,
-    ElementRegistry, ElementView, Recorded,
+    ElementRegistry, ElementTarget, ElementView, Recorded,
 };
 use crate::files::{check_files_command, is_files_command, FolderProvider};
 use crate::provider::{ActionOutput, DesktopProvider, FocusConstraint, Frame, ProviderError};
@@ -596,6 +596,44 @@ impl<P: DesktopProvider> ControlSession<P> {
                 })
             }
         }
+    }
+
+    /// What the element `element_id` of the application `resource` names is, read from the
+    /// element now, for the person who is asked to approve an action on it. Refused when
+    /// this broker did not hand the id out under that application, when the element is gone
+    /// or no longer what was found, when it is a secure field, or when the provider cannot
+    /// read it now: the person is never asked to approve what cannot be named. Nothing is
+    /// sent anywhere and nothing is acted on.
+    pub fn element_target(
+        &mut self,
+        resource: &ResourceRef,
+        element_id: &str,
+        now_ms: u64,
+    ) -> Result<ElementTarget, FailureCode> {
+        let app = resource
+            .as_str()
+            .strip_prefix("app:")
+            .and_then(|a| AppId::new(a).ok())
+            .ok_or(FailureCode::InvalidCommand)?;
+        let provider = self.provider.get_mut();
+        if !provider.background_support().supports("elements.read") {
+            return Err(FailureCode::UnsupportedEnvironment);
+        }
+        let recorded = self
+            .elements
+            .named(resource, element_id, now_ms)
+            .ok_or(FailureCode::TargetUnavailable)?;
+        provider.preflight_elements(&app).map_err(|e| e.code())?;
+        let node = provider
+            .read_element(&app, &recorded.handle)
+            .map_err(|e| e.code())?;
+        if !recorded.still(&node) || !window_of(provider, &node.window, &app) {
+            return Err(FailureCode::TargetUnavailable);
+        }
+        if node.secure {
+            return Err(FailureCode::SecureInput);
+        }
+        Ok(ElementTarget::of(&node))
     }
 
     /// The broker's id for `node`. It comes from the OS's secure random source; without one

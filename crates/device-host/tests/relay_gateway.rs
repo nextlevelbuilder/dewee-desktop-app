@@ -982,6 +982,69 @@ fn the_workspace_policy_and_its_rules_reach_element_actions() {
 }
 
 #[test]
+fn an_approval_of_an_element_action_names_the_element_read_from_the_application() {
+    let (mut broker, _gateway, mut peer, _key) =
+        attached_providing(FakeProvider::with_background(), effects("ask"), None);
+    background_grant(&mut broker, &mut peer);
+    // Looking is allowed here; pressing and setting a value are asked about.
+    let found = run_command(
+        &mut peer,
+        element_command("c-find", FIXTURE_APP, "elements.find", json!({})),
+    );
+    assert_eq!(found["status"], "succeeded", "{found}");
+    let id_of = |name: &str| {
+        found["output"]["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == name)
+            .unwrap()["element_id"]
+            .clone()
+    };
+    let ask = |approval_id: &str, action: &str, preview: Value| {
+        json!({"device_id": DEVICE, "approval_id": approval_id, "agent_id": "agent-1",
+               "agent_name": "Research assistant", "session_id": "sess-1",
+               "grant_id": "g-bg", "resource": FIXTURE_APP, "action": action,
+               "params_digest": "a".repeat(64), "preview": preview,
+               "expires_at_ms": now() + 60_000, "required_by": "policy"})
+    };
+    // A secure field and an element the broker does not know open no prompt.
+    peer.event(
+        "computer.approval.request",
+        ask(
+            "apr-secure",
+            "elements.set_value",
+            json!({"element_id": id_of("Password"), "text_head": "x", "truncated": false}),
+        ),
+    );
+    peer.event(
+        "computer.approval.request",
+        ask(
+            "apr-unknown",
+            "elements.press",
+            json!({"element_id": "el-000000000000"}),
+        ),
+    );
+    peer.event(
+        "computer.approval.request",
+        ask(
+            "apr-title",
+            "elements.set_value",
+            json!({"element_id": id_of("Title"), "text_head": "Draft", "truncated": false}),
+        ),
+    );
+    let prompt = broker.expect(&mut Some(&mut peer), |l| l["type"] == "approval_request");
+    assert_eq!(prompt["approval_id"], "apr-title");
+    assert_eq!(
+        prompt["target"],
+        json!({"role": "textfield", "name": "Title"})
+    );
+    // Nothing the field holds reaches the host.
+    assert!(!prompt.to_string().contains("Quarterly report"), "{prompt}");
+    broker.finish();
+}
+
+#[test]
 fn a_background_request_the_workspace_denies_is_never_shown() {
     let screen_denied = json!({"screen": "deny", "input": "allow", "clipboard_read": "allow",
                                "clipboard_write": "allow", "files_read": "allow",

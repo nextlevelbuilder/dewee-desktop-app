@@ -8,7 +8,7 @@
 //! sent in a malformed line is not repeated back.
 
 use crate::relay::pin::{parse_pins, CertificatePin};
-use dewee_desktop_control::{ApprovalPreview, TakeoverSupport};
+use dewee_desktop_control::{ApprovalPreview, ElementTarget, TakeoverSupport};
 use dewee_device_broker::MAX_FOLDER_PATH_BYTES;
 use dewee_device_protocol::{
     strict, ActionName, AgentId, ApprovalId, DeviceId, GrantId, Mode, RequestId, ResourceRef,
@@ -671,6 +671,10 @@ pub struct ApprovalPrompt {
     pub folder_label: Option<String>,
     /// For a write, its preview as the Gateway sent it.
     pub preview: Option<Box<ApprovalPreview>>,
+    /// For an element action, the element's role and name, which this broker read from
+    /// the element. The name is the application's untrusted words, which the prompt shows
+    /// escaped. Never its value.
+    pub target: Option<ElementTarget>,
     /// How long the prompt waits for the person before the request expires unanswered.
     pub wait_ms: u64,
 }
@@ -925,6 +929,12 @@ impl BrokerMessage {
                 if let Some(preview) = &a.preview {
                     body.insert("preview".into(), json!(preview));
                 }
+                if let Some(target) = &a.target {
+                    body.insert(
+                        "target".into(),
+                        json!({"role": target.role.as_str(), "name": target.name}),
+                    );
+                }
                 Self::typed("approval_request", body)
             }
             Self::ConsentClosed(id) => {
@@ -984,6 +994,7 @@ pub fn write_message(out: &mut impl io::Write, message: &BrokerMessage) -> io::R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dewee_desktop_control::ElementRole;
     use dewee_device_protocol::{Access, Presence};
     use std::io::Cursor;
 
@@ -1484,6 +1495,7 @@ mod tests {
                 content_head: Some("Xin chào".into()),
                 ..ApprovalPreview::default()
             })),
+            target: None,
             wait_ms: 300_000,
         }));
         assert_eq!(
@@ -1495,6 +1507,20 @@ mod tests {
                 "preview": {"path": "notes/draft.md", "mode": "create", "bytes": 12,
                     "truncated": true, "content_head": "Xin chào"}})
         );
+        let element = line(BrokerMessage::ApprovalRequest(ApprovalPrompt {
+            approval_id: ApprovalId::new("apr-2").unwrap(),
+            agent_name: "Research assistant".into(),
+            resource: ResourceRef::new("app:org.editor").unwrap(),
+            action: ActionName::new("elements.press").unwrap(),
+            folder_label: None,
+            preview: None,
+            target: Some(ElementTarget {
+                role: ElementRole::Button,
+                name: "Save".into(),
+            }),
+            wait_ms: 300_000,
+        }));
+        assert_eq!(element["target"], json!({"role": "button", "name": "Save"}));
         assert_eq!(
             line(BrokerMessage::ApprovalClosed(
                 ApprovalId::new("apr-1").unwrap()

@@ -348,6 +348,23 @@ pub struct ApprovalPreview {
     pub app_id: Option<String>,
 }
 
+/// The element an element action acts on, as the broker read it from the application.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub struct ElementTarget {
+    /// The contract's platform-neutral role.
+    pub role: String,
+    /// The application's own name for it, untrusted; empty when it has none.
+    #[serde(default)]
+    pub name: String,
+}
+
+impl std::fmt::Debug for ElementTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The name is what is on the person's screen; never print it.
+        write!(f, "ElementTarget({})", self.role)
+    }
+}
+
 /// `approval_request`: one command the Gateway asks the person to approve.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ApprovalRequest {
@@ -359,6 +376,9 @@ pub struct ApprovalRequest {
     pub folder_label: Option<String>,
     #[serde(default)]
     pub preview: Option<ApprovalPreview>,
+    /// For an element action, what the element is. A broker without it shows none.
+    #[serde(default)]
+    pub target: Option<ElementTarget>,
     /// How long the broker waits for the answer, at most; a request sent again after a
     /// re-attach waits only for what is left of its time.
     #[serde(default)]
@@ -723,6 +743,20 @@ mod tests {
             panic!("approval")
         };
         assert_eq!(a.preview.unwrap().text_head.as_deref(), Some("hi"));
+        assert_eq!(a.target, None);
+        let BrokerEvent::ApprovalRequest(a) = p(json!({"type": "approval_request",
+            "approval_id": "a", "agent_name": "Bot", "resource": "app:org.editor",
+            "action": "elements.press", "preview": {"element_id": "el-1"},
+            "target": {"role": "button", "name": "Save"}}))
+        else {
+            panic!("an approval request")
+        };
+        let target = a.target.unwrap();
+        assert_eq!(
+            (target.role.as_str(), target.name.as_str()),
+            ("button", "Save")
+        );
+        assert_eq!(format!("{target:?}"), "ElementTarget(button)");
         assert_eq!(
             p(json!({"type": "consent_closed", "request_id": "req-2"})),
             BrokerEvent::ConsentClosed {

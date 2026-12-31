@@ -1,8 +1,8 @@
 //! Tests of background element commands through the control session over the fake provider.
 
 use crate::{
-    ActionOutput, AppId, BackgroundReason, Clock, ControlSession, ElementView, Enablement,
-    FakeProvider, ProviderError, Request, RunError, WindowId,
+    ActionOutput, AppId, BackgroundReason, Clock, ControlSession, ElementRole, ElementView,
+    Enablement, FakeProvider, ProviderError, Request, RunError, WindowId, ELEMENT_TTL_MS,
 };
 use dewee_device_broker::{
     AuthorityContext, ConsentScope, GovernanceMode, Grant, GrantStore, Matcher, Policy,
@@ -437,4 +437,57 @@ fn the_element_ids_of_one_find_are_distinct() {
         .map(|e| e.element_id)
         .collect();
     assert_eq!(ids.len(), 3);
+}
+
+#[test]
+fn an_approval_is_told_what_the_element_is_from_the_element_itself_and_nothing_it_holds() {
+    let mut env = Env::new();
+    let (save, title, password) = (env.id_of("Save"), env.id_of("Title"), env.id_of("Password"));
+    let app = ResourceRef::new(APP).unwrap();
+    let before = env.person_view();
+    let target = env.session.element_target(&app, &save, NOW).unwrap();
+    assert_eq!(
+        (target.role, target.name.as_str()),
+        (ElementRole::Button, "Save")
+    );
+    let target = env.session.element_target(&app, &title, NOW).unwrap();
+    assert_eq!(
+        (target.role, target.name.as_str()),
+        (ElementRole::TextField, "Title")
+    );
+    assert_eq!(format!("{target:?}"), "ElementTarget(textfield)");
+    assert_eq!(env.person_view(), before);
+    assert!(env.effects().is_empty());
+
+    // A secure field is never put to the person.
+    assert_eq!(
+        env.session.element_target(&app, &password, NOW),
+        Err(FailureCode::SecureInput)
+    );
+    // Only an id handed out under this application, while it lives.
+    let gone = Err(FailureCode::TargetUnavailable);
+    let other = ResourceRef::new(OTHER_APP).unwrap();
+    assert_eq!(env.session.element_target(&other, &save, NOW), gone);
+    assert_eq!(
+        env.session.element_target(&app, "el-000000000000", NOW),
+        gone
+    );
+    assert_eq!(
+        env.session
+            .element_target(&app, &save, NOW + ELEMENT_TTL_MS + 1),
+        gone
+    );
+    let folder = ResourceRef::new("desktop:dev-1").unwrap();
+    assert_eq!(
+        env.session.element_target(&folder, &save, NOW),
+        Err(FailureCode::InvalidCommand)
+    );
+    // What was found has since changed: the person is not asked about the old name.
+    env.session.provider.get_mut().elements[0].name = "Delete everything".into();
+    assert_eq!(env.session.element_target(&app, &save, NOW), gone);
+    env.session.provider.get_mut().elements.remove(0);
+    assert_eq!(env.session.element_target(&app, &save, NOW), gone);
+    // Nor when the provider cannot read it now.
+    env.session.provider.get_mut().preflight_error = Some(ProviderError::ScreenLocked);
+    assert!(env.session.element_target(&app, &title, NOW).is_err());
 }
