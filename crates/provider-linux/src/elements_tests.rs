@@ -950,3 +950,38 @@ fn the_person_arriving_while_the_element_is_read_keeps_it_untouched() {
     );
     assert!(f.changes().is_empty());
 }
+
+#[test]
+fn a_button_that_leads_to_an_address_is_pressed_only_as_a_web_link() {
+    let f = fixture();
+    let link_button = |parent: &ObjectRef, path: &str, uri: &'static str| {
+        let button = f.bus.button(parent, path, path);
+        f.bus.change(&button, |o| {
+            o.interfaces = vec!["Accessible", "Action", "Hyperlink"];
+            o.uri = Some(uri);
+        });
+    };
+    // A GTK 3 link button: a push button by role, a hyperlink by interface.
+    link_button(&f.body, "/help", "https://example.com/help");
+    // A plain button a web engine embeds in text: the interface with no address.
+    link_button(&f.body, "/embedded", "");
+    let mut p = f.provider();
+    let elements = find(&mut p);
+    assert!(!named(&elements, "/help").press);
+    assert!(named(&elements, "/embedded").press);
+}
+
+#[test]
+fn a_stop_while_the_person_is_looked_for_keeps_the_element_untouched() {
+    let f = fixture();
+    let lane = Arc::new(StopLane::new());
+    let mut p = f.provider().interrupt_on(Arc::clone(&lane));
+    let elements = find(&mut p);
+    p.backend_mut().focused = Some(FocusedApp::App(app(OTHER)));
+    p.backend_mut().stop_on_focus = Some(lane);
+    assert_eq!(
+        p.press_element(&app(FIXTURE), &named(&elements, "Save").handle),
+        Err(ProviderError::TargetGone)
+    );
+    assert!(f.changes().is_empty());
+}

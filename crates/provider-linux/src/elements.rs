@@ -744,7 +744,7 @@ pub(crate) fn describe(
         && !tree
             .lineage(i)
             .any(|n| tree.nodes[n].info.role == role::COMBO_BOX)
-        && (info.role != role::LINK || web_link(target, tree, i))
+        && (!leads_away(a11y, at, info, has_interface("Hyperlink")) || web_link(target, tree, i))
         && has_interface("Action")
         && press_index(a11y, at).map_err(gone)?.is_some();
     let writable = !hidden && !has(info, state::READ_ONLY);
@@ -764,6 +764,13 @@ pub(crate) fn describe(
         set_value,
         secure: hidden,
     })
+}
+
+/// True when activating the object may open an address: a link, or anything else that says
+/// where it leads, as a GTK 3 link button does under the role of a push button. A web
+/// engine gives other objects inside text the interface with no address.
+fn leads_away(a11y: &dyn Accessibility, at: &ObjectRef, info: &NodeInfo, hyperlink: bool) -> bool {
+    info.role == role::LINK || (hyperlink && a11y.link_uri(at).is_some_and(|uri| !uri.is_empty()))
 }
 
 /// True when node `i` is a web address in a page a browser shows, which the browser opens

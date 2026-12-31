@@ -28,6 +28,8 @@ const ACTIVATION_WATCH_MS: u64 = 200;
 const ACTIVATION_POLL_MS: u64 = 20;
 /// The most UTF-16 units of a field read: more than the broker shows of a value.
 const MAX_TEXT_UNITS: usize = 4_100;
+/// The most password fields remembered as such.
+const MAX_REMEMBERED_SECURE: usize = 512;
 
 const ES_MULTILINE: u32 = 0x0004;
 const ES_PASSWORD: u32 = 0x0020;
@@ -195,15 +197,28 @@ impl<B: Backend> WinProvider<B> {
         }
     }
 
+    /// Whether `handle` is a password field now or was one when seen before.
+    fn stays_secure(&mut self, handle: ElementHandle, password: bool) -> bool {
+        let seen = self.secure.contains(&handle);
+        if password && !seen {
+            self.secure.push_back(handle);
+            while self.secure.len() > MAX_REMEMBERED_SECURE {
+                self.secure.pop_front();
+            }
+        }
+        password || seen
+    }
+
     /// `control` as an element, or `None` when UI Automation does not answer about it. Its
     /// content is read only once it is known to take no password.
-    fn see(&self, app: &AppId, control: &Control, class: Option<Class>) -> Option<Seen> {
+    fn see(&mut self, app: &AppId, control: &Control, class: Option<Class>) -> Option<Seen> {
         let details: ControlDetails = self.backend.describe(control)?;
         let field = matches!(class, Some(Class::Edit | Class::RichEdit));
-        let secure = details.password != Some(false)
+        let password = details.password == Some(true)
             || (field && control.style & ES_PASSWORD != 0)
             || (matches!(class, Some(Class::Edit | Class::RichEdit | Class::Combo))
                 && self.backend.masks_text(control));
+        let secure = self.stays_secure(handle_of(control), password) || details.password.is_none();
         let enabled = self.backend.operable(control);
         // Only a control UI Automation itself takes for a classic one is acted on.
         let classic = details.framework == "Win32";

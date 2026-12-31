@@ -246,6 +246,24 @@ fn a_field_that_masks_its_text_without_saying_so_is_a_password_field() {
 }
 
 #[test]
+fn a_password_field_stays_one_after_its_text_is_revealed() {
+    let mut p = background(|b| b.ui.controls[0].masked = true);
+    let old = find(&mut p, "Name").handle;
+    // A "show password" box clears the password character.
+    p.backend.ui.controls[0].masked = false;
+    let shown = find(&mut p, "Name");
+    assert!(shown.secure && !shown.set_value);
+    assert_eq!(shown.value, None);
+    assert_eq!(p.read_element(&app(), &old).map(|e| e.value), Ok(None));
+    assert_eq!(
+        p.set_element_value(&app(), &old, "x"),
+        Err(ProviderError::SecureInput)
+    );
+    assert!(!p.backend.ui.texts_read.borrow().contains(&201));
+    assert!(p.backend.ui.values.is_empty());
+}
+
+#[test]
 fn a_field_that_became_a_password_field_is_not_set() {
     let mut p = background(|_| {});
     let name = handle(&mut p, "Name");
