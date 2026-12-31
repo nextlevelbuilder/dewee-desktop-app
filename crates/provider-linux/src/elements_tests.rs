@@ -592,6 +592,87 @@ fn a_modal_window_the_tree_does_not_show_blocks_everything() {
     }
 }
 
+/// A web page in the window: a button, a field and the body of the page they are in.
+fn page(f: &Fixture) -> (ObjectRef, ObjectRef) {
+    let document = f.bus.add(&f.body, "/doc", role::DOCUMENT_WEB, "Shop");
+    let content = f.bus.add(&document, "/doc/main", role::SECTION, "");
+    f.bus.button(&content, "/doc/main/buy", "Buy");
+    f.bus.field(&content, "/doc/main/note", "Note", "");
+    (document, content)
+}
+
+#[test]
+fn a_dialog_a_page_opens_inside_a_wrapper_that_is_not_shown_blocks_the_page() {
+    let f = fixture();
+    let (document, _) = page(&f);
+    let mut p = f.provider();
+    let elements = find(&mut p);
+    let (buy, note) = (
+        named(&elements, "Buy").handle.clone(),
+        named(&elements, "Note").handle.clone(),
+    );
+    assert!(named(&elements, "Buy").enabled);
+
+    // A wrapper pushed off screen holding a dialog fixed on it: the usual place a page
+    // puts its own dialogs.
+    let wrapper = f.bus.add(&document, "/doc/portal", role::SECTION, "portal");
+    f.bus.state_off(&wrapper, state::SHOWING);
+    let dialog = f.bus.add(&wrapper, "/doc/portal/d", role::DIALOG, "Sure?");
+    f.bus.state_on(&dialog, state::MODAL);
+    f.bus.button(&dialog, "/doc/portal/d/ok", "OK");
+    let elements = find(&mut p);
+    assert!(elements.iter().all(|e| e.name != "portal"));
+    assert!(named(&elements, "OK").enabled);
+    assert!(!named(&elements, "Buy").enabled);
+    assert_eq!(
+        p.press_element(&app(FIXTURE), &buy),
+        Err(ProviderError::TargetGone)
+    );
+    assert_eq!(
+        p.set_element_value(&app(FIXTURE), &note, "x"),
+        Err(ProviderError::TargetGone)
+    );
+    assert!(f.changes().is_empty());
+}
+
+#[test]
+fn web_content_that_cannot_be_read_in_full_offers_nothing_to_act_on() {
+    // What a page holds may be its own dialog, so any part of it left unread, or a page
+    // still loading, leaves nothing in it to act on.
+    type Break = fn(&FakeBus, &ObjectRef, &ObjectRef);
+    let cases: [(&str, Break); 3] = [
+        ("a part does not answer", |bus, _, content| {
+            bus.change(content, |o| o.children.push(at(":1.1", "/doc/gone")));
+        }),
+        ("more parts than are read", |bus, _, content| {
+            for i in 0..600 {
+                bus.add(content, &format!("/doc/main/{i}"), role::LABEL, "item");
+            }
+        }),
+        ("still loading", |bus, document, _| {
+            bus.state_on(document, state::BUSY);
+        }),
+    ];
+    for (name, break_page) in cases {
+        let f = fixture();
+        let (document, content) = page(&f);
+        let mut p = f.provider();
+        let buy = named(&find(&mut p), "Buy").handle.clone();
+        break_page(&f.bus, &document, &content);
+        let elements = find(&mut p);
+        assert!(!named(&elements, "Buy").enabled, "{name}");
+        assert!(!named(&elements, "Note").enabled, "{name}");
+        // The application's own controls stay as they were.
+        assert!(named(&elements, "Save").enabled, "{name}");
+        assert_eq!(
+            p.press_element(&app(FIXTURE), &buy),
+            Err(ProviderError::TargetGone),
+            "{name}"
+        );
+        assert!(f.changes().is_empty(), "{name}");
+    }
+}
+
 #[test]
 fn a_handle_names_one_object_and_never_what_took_its_place() {
     let f = fixture();
