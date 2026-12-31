@@ -195,6 +195,9 @@ pub struct VirtualScreen {
     pub last_activity: Option<LastActivity>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grant_failed: Option<GrantFailed>,
+    /// What is wrong with the indicator for its access, which holds its agent too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub indicator: Option<IndicatorNotice>,
 }
 
 impl VirtualScreen {
@@ -210,6 +213,7 @@ impl VirtualScreen {
             active_grant: view.active_grant.clone(),
             last_activity: view.last_activity.clone(),
             grant_failed: view.grant_failed,
+            indicator: view.indicator,
         }
     }
 }
