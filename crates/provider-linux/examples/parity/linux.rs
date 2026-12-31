@@ -13,6 +13,7 @@ use crate::common::{
     VIETNAMESE_NFD,
 };
 use crate::linux::{describe, grant, hostname, policy, Runner, ON};
+use crate::revoke::{self, Action, Desk, Rig, Scenario as Revoked};
 use dewee_desktop_control::{
     ActionOutput, AppId, AppInfo, Clock, ControlSession, DisplayInfo, OsPoint, ProviderError,
     RunError, TakeoverSupport, WindowInfo,
@@ -1601,6 +1602,140 @@ fn stop_steps(report: &mut Report, pad: &Pad) {
             Err("a key code stayed remapped".into())
         },
     );
+}
+
+// ---------------------------------------------------------------- revoke under load
+
+/// The recording window and the tapped provider's log, as the revoke run uses them.
+struct RevokeDesk {
+    pad: Pad,
+    presser: Presser,
+    log: Arc<Mutex<Log>>,
+    window: String,
+}
+
+impl Desk for RevokeDesk {
+    fn prepare(&mut self, rig: &mut Rig, scenario: Revoked) -> Result<Action, String> {
+        let target = format!("window:{}", self.window);
+        rig.run(
+            &target,
+            "windows.focus",
+            json!({ "window_id": self.window }),
+        )?;
+        let (name, args, within_ms) = if scenario == Revoked::Dragging {
+            let capture = rig.run(
+                &target,
+                "screen.capture",
+                json!({ "target": "window", "window_id": self.window }),
+            )?;
+            (
+                "pointer.drag",
+                json!({ "capture_id": capture["capture_id"], "from": { "x": 20, "y": 30 },
+                        "to": { "x": 380, "y": 280 }, "button": "left" }),
+                40,
+            )
+        } else {
+            ("keyboard.type", json!({ "text": scenario.text() }), 500)
+        };
+        self.pad.take();
+        Ok(Action {
+            target,
+            name,
+            args,
+            within_ms,
+        })
+    }
+
+    fn arm(&mut self, scenario: Revoked) -> mpsc::Receiver<()> {
+        let underway = match scenario {
+            Revoked::Dragging => Underway::Dragging,
+            _ => Underway::Typing,
+        };
+        let (tx, rx) = mpsc::channel();
+        if let Ok(mut log) = self.log.lock() {
+            log.sent.clear();
+            log.signal = Some((underway, tx));
+        }
+        rx
+    }
+
+    fn last_sent(&self) -> Option<Instant> {
+        self.log
+            .lock()
+            .ok()
+            .and_then(|l| l.sent.iter().max().copied())
+    }
+
+    fn released(&mut self, scenario: Revoked) -> Result<(), String> {
+        let events = self.pad.settled();
+        let held = self.presser.held()?;
+        if !held.0.is_empty() || held.1 != 0 {
+            return Err(format!(
+                "still held: key codes {:?}, button mask {:#x}",
+                held.0, held.1
+            ));
+        }
+        let count = |what| {
+            events
+                .iter()
+                .filter(|e| e.what == what && e.detail == 1)
+                .count()
+        };
+        if scenario == Revoked::Dragging && count(What::Press) != count(What::Release) {
+            return Err(format!("button not released: {}", summary(&events)));
+        }
+        Ok(())
+    }
+}
+
+/// The revoke run: the broker over this provider, on the recording window.
+pub fn run_revoke() -> ExitCode {
+    let mut report = Report::new("Linux X11, revoke latency through the broker");
+    report.note(format!(
+        "{} cores; {} trials per step",
+        std::thread::available_parallelism().map_or(0, |n| n.get()),
+        trials()
+    ));
+    let desk = Pad::open(60, 80).and_then(|pad| {
+        Ok(RevokeDesk {
+            pad,
+            presser: Presser::open()?,
+            log: Arc::default(),
+            window: String::new(),
+        })
+    });
+    let mut desk = match desk {
+        Ok(desk) => desk,
+        Err(e) => {
+            report.check("setup: recording window", Err(e));
+            return report.finish();
+        }
+    };
+    let log = Arc::clone(&desk.log);
+    let rig = Rig::start("linux", move |setup| {
+        let switch = setup.switch.clone();
+        let system = X11System::connect(move || switch.trip()).map_err(|e| e.to_string())?;
+        let tap = Tap { inner: system, log };
+        Ok(LinuxProvider::new(tap)
+            .own_processes(OwnProcesses::new(&[]))
+            .interrupt_on(setup.switch.interrupt_lane()))
+    });
+    let found = rig.and_then(|mut rig| {
+        rig.new_grant()?;
+        let windows = rig.run("screen", "windows.list", json!({}))?;
+        let window = windows["windows"]
+            .as_array()
+            .and_then(|all| all.iter().find(|w| w["title"] == PAD_TITLE))
+            .and_then(|w| w["id"].as_str())
+            .ok_or_else(|| format!("the recording window is not listed: {windows}"))?;
+        desk.window = window.to_owned();
+        Ok(rig)
+    });
+    match found {
+        Ok(mut rig) => revoke::steps(&mut report, &mut rig, &mut desk),
+        Err(e) => report.check("setup: broker and fake Gateway", Err(e)),
+    }
+    report.finish()
 }
 
 /// Writes the desktop entry `apps.open` launches and points `XDG_DATA_HOME` at it. Call

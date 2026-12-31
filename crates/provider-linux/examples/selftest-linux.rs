@@ -20,6 +20,9 @@
 //! under CPU load. It replaces the clipboard. `DEWEE_SELFTEST_REPORT` names a file for the
 //! markdown report, `DEWEE_SELFTEST_TRIALS` the stop trials per scenario (40).
 //!
+//! With `DEWEE_SELFTEST_REVOKE=1`, on X11, it measures how long after a grant's authority
+//! ends the running action stops (`parity/revoke.rs`), through the whole broker.
+//!
 //! With `DEWEE_SELFTEST_ELEMENTS=1`, on X11, it runs the element actions' steps instead
 //! (`parity/elements.rs`): find, read, press and set_value on GTK 3 windows over the
 //! session's accessibility bus, while another window is typed into. It needs a session bus
@@ -47,6 +50,9 @@ mod elements;
 #[cfg(target_os = "linux")]
 #[path = "parity/linux.rs"]
 mod parity;
+#[cfg(target_os = "linux")]
+#[path = "parity/revoke.rs"]
+mod revoke;
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -1489,10 +1495,12 @@ mod linux {
             return ExitCode::SUCCESS;
         }
         let parity = std::env::var("DEWEE_SELFTEST_PARITY").as_deref() == Ok("1");
+        let revoke = std::env::var("DEWEE_SELFTEST_REVOKE").as_deref() == Ok("1");
         let elements = std::env::var("DEWEE_SELFTEST_ELEMENTS").as_deref() == Ok("1");
         match SessionKind::from_env() {
             Some(SessionKind::X11) if elements => return crate::elements::run(),
             Some(SessionKind::X11) if parity => return crate::parity::run(),
+            Some(SessionKind::X11) if revoke => return crate::parity::run_revoke(),
             Some(SessionKind::X11) => {}
             Some(SessionKind::Wayland) => return report(&wayland_steps()),
             None => {

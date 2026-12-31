@@ -13,6 +13,10 @@
 //! Without `DEWEE_SELFTEST=1`, or on another OS, it records why it skipped and exits 0.
 //! It exits 1 when a step fails and 2 when a permission is missing.
 //!
+//! `DEWEE_SELFTEST_REVOKE=1` as well measures how long after a grant's authority ends the
+//! running action stops, through the whole broker with a fake Gateway
+//! (`../provider-linux/examples/parity/revoke.rs`). It needs both permissions.
+//!
 //! `DEWEE_SELFTEST_PARITY=1` as well runs the full parity steps of `parity/macos.rs`
 //! instead: every action of the desktop table and the stop hotkey's latency, idle and under
 //! load, on windows of child processes it starts. It presses the stop hotkey itself and
@@ -27,6 +31,9 @@ mod common;
 #[cfg(target_os = "macos")]
 #[path = "parity/macos.rs"]
 mod parity;
+#[cfg(target_os = "macos")]
+#[path = "../../provider-linux/examples/parity/revoke.rs"]
+mod revoke;
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
@@ -493,6 +500,9 @@ mod macos {
         };
         if std::env::var("DEWEE_SELFTEST_PARITY").as_deref() == Ok("1") {
             return crate::parity::run(main);
+        }
+        if std::env::var("DEWEE_SELFTEST_REVOKE").as_deref() == Ok("1") {
+            return crate::parity::run_revoke(main);
         }
         let fixture = FixtureWindow::open(main, "Dewee selftest fixture");
         // Let the window server show the window before it is listed.

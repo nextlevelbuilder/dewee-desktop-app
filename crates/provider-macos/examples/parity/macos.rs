@@ -21,6 +21,7 @@ use crate::common::{
     VIETNAMESE_NFC, VIETNAMESE_NFD,
 };
 use crate::macos::{describe, grant, grant_in, policy, Runner, ON};
+use crate::revoke::{self, Action, Desk, Rig, Scenario as Revoked};
 use dewee_desktop_control::{
     ActionOutput, AppId, AppInfo, Bounds, Clock, ControlSession, DisplayInfo, OsPoint,
     ProviderError, RunError, TakeoverSupport, WindowId, WindowInfo,
@@ -1771,6 +1772,157 @@ pub(crate) fn run(main: MainThreadMarker) -> ExitCode {
     });
     run_until(main, || worker.is_finished());
     drop(hotkey);
+    match worker.join() {
+        Ok(report) => report.finish(),
+        Err(_) => {
+            eprintln!("parity: the worker panicked");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+// ---------------------------------------------------------------- revoke under load
+
+/// The two fixtures and the tapped provider's log, as the revoke run uses them.
+struct RevokeDesk {
+    text: Fixture,
+    pad: Fixture,
+    log: Arc<Mutex<Log>>,
+}
+
+impl Desk for RevokeDesk {
+    fn prepare(&mut self, rig: &mut Rig, scenario: Revoked) -> Result<Action, String> {
+        let dragging = scenario == Revoked::Dragging;
+        let window = if dragging {
+            self.pad.window.clone()
+        } else {
+            self.text.window.clone()
+        };
+        let target = format!("window:{window}");
+        rig.run(&target, "windows.focus", json!({ "window_id": window }))?;
+        std::thread::sleep(Duration::from_millis(300));
+        let (name, args, within_ms) = if dragging {
+            let capture = rig.run(
+                &target,
+                "screen.capture",
+                json!({ "target": "window", "window_id": window }),
+            )?;
+            // A window's capture starts at the window, so only its scale applies.
+            let scale = capture["scale_factor"]
+                .as_f64()
+                .ok_or_else(|| "a capture without a scale".to_owned())?;
+            let at = |x: f64, y: f64| json!({ "x": (x * scale).round() as i64, "y": (y * scale).round() as i64 });
+            (
+                "pointer.drag",
+                json!({ "capture_id": capture["capture_id"], "from": at(40.0, 60.0),
+                        "to": at(400.0, 260.0), "button": "left" }),
+                40,
+            )
+        } else {
+            self.text.ask(json!({ "cmd": "clear" }))?;
+            ("keyboard.type", json!({ "text": scenario.text() }), 300)
+        };
+        self.pad.take()?;
+        self.text.take()?;
+        Ok(Action {
+            target,
+            name,
+            args,
+            within_ms,
+        })
+    }
+
+    fn arm(&mut self, scenario: Revoked) -> mpsc::Receiver<()> {
+        let underway = match scenario {
+            Revoked::Dragging => Underway::Dragging,
+            _ => Underway::Typing,
+        };
+        let (tx, rx) = mpsc::channel();
+        if let Ok(mut log) = self.log.lock() {
+            log.sent.clear();
+            log.presses = 0;
+            log.releases = 0;
+            log.signal = Some((underway, tx));
+        }
+        rx
+    }
+
+    fn last_sent(&self) -> Option<Instant> {
+        self.log
+            .lock()
+            .ok()
+            .and_then(|l| l.sent.iter().max().copied())
+    }
+
+    fn released(&mut self, scenario: Revoked) -> Result<(), String> {
+        let (presses, releases) = self
+            .log
+            .lock()
+            .map(|log| (log.presses, log.releases))
+            .map_err(|e| e.to_string())?;
+        if scenario != Revoked::Dragging {
+            return Ok(());
+        }
+        let events = self.pad.settled()?;
+        let count = |kind| events.iter().filter(|e| !e.view && e.kind == kind).count();
+        let heard = (count(LEFT_DOWN), count(LEFT_UP));
+        if presses != releases || heard != (presses, releases) {
+            return Err(format!(
+                "button not released: posted {presses} presses and {releases} releases, the \
+                 pad heard {heard:?}; {}",
+                summary(&events)
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The revoke steps, on a worker thread while the main thread runs the event loop.
+fn revoke_steps(report: &mut Report) -> Result<(), String> {
+    let allowed = permissions::status();
+    if !allowed.accessibility || !allowed.screen_recording {
+        report.step(
+            "revoke latency",
+            Outcome::Skip("it needs Accessibility and Screen Recording".into()),
+        );
+        return Ok(());
+    }
+    let mut desk = RevokeDesk {
+        text: Fixture::start("text")?,
+        pad: Fixture::start("pad")?,
+        log: Arc::default(),
+    };
+    std::thread::sleep(Duration::from_millis(500));
+    let log = Arc::clone(&desk.log);
+    let mut rig = Rig::start("macos", move |setup| {
+        let system = System::new().map_err(|e| e.to_string())?;
+        let tap = Tap { inner: system, log };
+        Ok(MacProvider::new(tap)
+            .own_processes(OwnProcesses::new(&[]))
+            .interrupt_on(setup.switch.interrupt_lane()))
+    })?;
+    rig.new_grant()?;
+    revoke::steps(report, &mut rig, &mut desk);
+    Ok(())
+}
+
+pub(crate) fn run_revoke(main: MainThreadMarker) -> ExitCode {
+    let app = NSApplication::sharedApplication(main);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    app.finishLaunching();
+    let worker = std::thread::spawn(move || {
+        let mut report = Report::new("macOS, revoke latency through the broker");
+        report.note(format!(
+            "{} cores; {} trials per step",
+            std::thread::available_parallelism().map_or(0, |n| n.get()),
+            trials()
+        ));
+        if let Err(e) = revoke_steps(&mut report) {
+            report.step("revoke latency", Outcome::Fail(e));
+        }
+        report
+    });
+    run_until(main, || worker.is_finished());
     match worker.join() {
         Ok(report) => report.finish(),
         Err(_) => {
