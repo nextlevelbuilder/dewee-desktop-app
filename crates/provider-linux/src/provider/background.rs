@@ -2,14 +2,16 @@
 //! of them gives a window the focus, moves the pointer, sends a key or uses the clipboard.
 
 use super::LinuxProvider;
-use crate::accessibility::Accessibility;
+use crate::accessibility::{Accessibility, Process};
 use crate::backend::{Backend, FocusedApp, Hit, SessionKind};
 use crate::elements::{self, Secure, Target, Tree};
+use crate::ids::window_owner;
 use crate::names::names_match;
 use dewee_desktop_control::{
-    AppId, BackgroundReason, BackgroundSupport, ElementAction, ElementHandle, ElementNode,
-    ElementQuery, FoundElements, ProviderError, SessionType,
+    AppId, BackgroundReason, BackgroundSupport, DesktopProvider, ElementAction, ElementHandle,
+    ElementNode, ElementQuery, FoundElements, ProviderError, SessionType,
 };
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// The person's input this recent over a window of an app means they are using it.
@@ -41,10 +43,8 @@ impl<B: Backend> LinuxProvider<B> {
 
     /// The elements of `app`, read now.
     fn tree(&mut self, a11y: &dyn Accessibility, app: &AppId) -> Result<Tree, ProviderError> {
-        let mut secure = std::mem::take(&mut self.secure);
-        let tree = self.read_tree(a11y, app, &mut secure);
-        self.secure = secure;
-        tree
+        let mut secure = self.secure.clone();
+        self.read_tree(a11y, app, &mut secure)
     }
 
     fn read_tree(
@@ -93,7 +93,7 @@ impl<B: Backend> LinuxProvider<B> {
         let tree = self.tree(a11y.as_ref(), app)?;
         let index = tree.locate(handle).ok_or(ProviderError::TargetGone)?;
         let modal = self.modal_over(a11y.as_ref(), app);
-        let mut secure = std::mem::take(&mut self.secure);
+        let mut secure = self.secure.clone();
         let stopped = || self.interrupted();
         let target = Target {
             a11y: a11y.as_ref(),
@@ -102,7 +102,6 @@ impl<B: Backend> LinuxProvider<B> {
             stopped: &stopped,
         };
         let node = elements::describe(&target, &tree, index, modal, &mut secure);
-        self.secure = secure;
         Ok(Found {
             node: node?,
             tree,
@@ -152,6 +151,64 @@ impl<B: Backend> LinuxProvider<B> {
             return Err(ProviderError::OwnWindow);
         }
         self.may_change()
+    }
+
+    /// Every key `app` goes by now (see `DesktopProvider::app_identity`): its ids, and the
+    /// processes that publish elements or show windows under one of them, with the
+    /// processes they started that publish under another name. `None` when it has no
+    /// process to be told by. Asks the display server, the accessibility registry and the
+    /// bus daemon, never the application.
+    pub(super) fn identity(&self, app: &AppId) -> Option<Vec<String>> {
+        let a11y = self.backend.accessibility()?;
+        let mut names = vec![app.clone()];
+        names.extend(self.app_aliases(std::slice::from_ref(app)).concat());
+        let published: Vec<(i32, Process)> = a11y
+            .applications()
+            .ok()?
+            .into_iter()
+            .filter_map(|(_, pid)| Some((pid, a11y.process(pid)?)))
+            .collect();
+        let mut own: BTreeSet<i32> = published
+            .iter()
+            .filter(|(_, process)| names.contains(&process.app))
+            .map(|(pid, _)| *pid)
+            .collect();
+        own.extend(
+            self.backend
+                .windows()
+                .iter()
+                .filter(|w| names.contains(&w.app))
+                .filter_map(|w| window_owner(&w.id))
+                .map(|owner| owner.pid),
+        );
+        if own.is_empty() {
+            return None;
+        }
+        let started_by_it: Vec<i32> = published
+            .iter()
+            .filter(|(_, process)| {
+                let mut parent = process.parent;
+                (0..16).any(|_| {
+                    if parent <= 1 {
+                        return false;
+                    }
+                    if own.contains(&parent) {
+                        return true;
+                    }
+                    parent = a11y.process(parent).map_or(0, |p| p.parent);
+                    false
+                })
+            })
+            .map(|(pid, _)| *pid)
+            .collect();
+        own.extend(started_by_it);
+        Some(
+            names
+                .iter()
+                .map(|name| format!("app:{}", name.as_str()))
+                .chain(own.iter().map(|pid| format!("pid:{pid}")))
+                .collect(),
+        )
     }
 
     pub(super) fn support(&self) -> BackgroundSupport {
@@ -220,7 +277,7 @@ impl<B: Backend> LinuxProvider<B> {
         let a11y = self.accessibility()?;
         let tree = self.tree(a11y.as_ref(), app)?;
         let modal = self.modal_over(a11y.as_ref(), app);
-        let mut secure = std::mem::take(&mut self.secure);
+        let mut secure = self.secure.clone();
         let stopped = || self.interrupted();
         let target = Target {
             a11y: a11y.as_ref(),
@@ -228,9 +285,7 @@ impl<B: Backend> LinuxProvider<B> {
             own: &self.own,
             stopped: &stopped,
         };
-        let found = elements::find(&target, &tree, query, modal, &mut secure);
-        self.secure = secure;
-        found
+        elements::find(&target, &tree, query, modal, &mut secure)
     }
 
     pub(super) fn read_one(

@@ -161,9 +161,12 @@ pub enum Hit {
     Window(StackedWindow),
 }
 
+/// Makes the backend of one element lane; `None` when it cannot be made now.
+pub type ElementBackend<B> = Box<dyn Fn() -> Option<B> + Send + Sync>;
+
 /// The desktop calls the provider makes. Every method is safe and has no effect unless its
 /// name says so.
-pub trait Backend {
+pub trait Backend: 'static {
     /// The kind of session.
     fn session(&self) -> SessionKind;
     /// The stop hotkey is registered and delivered to Dewee. Input is refused without it.
@@ -254,6 +257,16 @@ pub trait Backend {
     /// Waits, with no effect.
     fn sleep_ms(&mut self, ms: u64);
 
+    /// Makes a backend of its own for an element lane, on the lane's thread: one that only
+    /// reads and changes elements, over its own connections, sharing this one's stop
+    /// hotkey state and watch on the person. `None`, the default, where element commands
+    /// run one at a time.
+    fn element_backend(&self) -> Option<ElementBackend<Self>>
+    where
+        Self: Sized,
+    {
+        None
+    }
     /// The accessibility bus of this session, which the background element actions use;
     /// `None` when it cannot be reached.
     fn accessibility(&self) -> Option<Arc<dyn Accessibility>> {

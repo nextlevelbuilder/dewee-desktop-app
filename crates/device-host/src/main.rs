@@ -187,8 +187,8 @@ mod platform {
     use super::common::{code, events, options};
     use dewee_desktop_control::{
         ActionOutput, AppId, BackgroundSupport, DesktopAction, DesktopProvider, DisplayInfo,
-        ElementHandle, ElementNode, ElementQuery, FocusConstraint, FoundElements, Frame, OsPoint,
-        ProviderError, ProviderInfo,
+        ElementHandle, ElementLanes, ElementNode, ElementQuery, FocusConstraint, FoundElements,
+        Frame, OsPoint, ProviderError, ProviderInfo,
     };
     use dewee_device_broker::TargetState;
     use dewee_device_host::host::{run, HostOptions, ProviderSetup};
@@ -321,6 +321,14 @@ mod platform {
 
         fn app_aliases(&self, apps: &[AppId]) -> Vec<Vec<AppId>> {
             each!(self, p => p.app_aliases(apps))
+        }
+
+        fn app_identity(&self, app: &AppId) -> Option<Vec<String>> {
+            each!(self, p => p.app_identity(app))
+        }
+
+        fn element_lanes(&self) -> Option<ElementLanes> {
+            each!(self, p => p.element_lanes())
         }
     }
 

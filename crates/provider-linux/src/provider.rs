@@ -9,9 +9,9 @@ use crate::ids::{window_owner, window_xid};
 use crate::keys;
 use dewee_desktop_control::{
     ActionOutput, AppId, BackgroundSupport, Button, CaptureTarget, DesktopAction, DesktopProvider,
-    DisplayInfo, ElementHandle, ElementNode, ElementQuery, FocusConstraint, FoundElements, Frame,
-    ImageFormat, Key, Modifier, OsPoint, Permission, ProviderError, ProviderInfo, Region, WindowId,
-    WindowInfo,
+    DisplayInfo, ElementHandle, ElementLanes, ElementNode, ElementQuery, FocusConstraint,
+    FoundElements, Frame, ImageFormat, Key, Modifier, OsPoint, Permission, ProviderError,
+    ProviderInfo, Region, WindowId, WindowInfo,
 };
 use dewee_device_broker::{LaneState, Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
@@ -35,6 +35,9 @@ const CLICK_GAP_MS: u64 = 30;
 const TYPE_WAIT_MS: u64 = 10;
 /// Longest single sleep of `observe.wait`, so a stop ends it early.
 const WAIT_SLICE_MS: u64 = 50;
+/// How many element lanes a backend that makes them gets: element commands on two
+/// applications at once.
+const ELEMENT_LANES: usize = 2;
 
 /// The Linux provider: X11 (XTest input, every window visible) or Wayland (the
 /// xdg-desktop-portal RemoteDesktop and ScreenCast sessions). Reach it only through
@@ -691,6 +694,27 @@ impl<B: Backend> DesktopProvider for LinuxProvider<B> {
 
     fn background_support(&self) -> BackgroundSupport {
         self.support()
+    }
+
+    fn app_identity(&self, app: &AppId) -> Option<Vec<String>> {
+        self.identity(app)
+    }
+
+    fn element_lanes(&self) -> Option<ElementLanes> {
+        let backend = self.backend.element_backend()?;
+        let (own, secure) = (self.own.clone(), self.secure.clone());
+        Some(ElementLanes {
+            count: ELEMENT_LANES,
+            factory: Arc::new(move |interrupt| {
+                let backend = backend().ok_or(ProviderError::UnsupportedEnvironment)?;
+                let mut lane = LinuxProvider::new(backend).interrupt_on(interrupt);
+                // The same processes are refused, and a password field stays one, on
+                // every lane.
+                lane.own = own.clone();
+                lane.secure = secure.clone();
+                Ok(Box::new(lane) as Box<dyn DesktopProvider>)
+            }),
+        })
     }
 
     fn preflight_elements(&mut self, app: &AppId) -> Result<(), ProviderError> {
