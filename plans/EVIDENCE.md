@@ -237,3 +237,13 @@ Refs #564, #17. 2026-12-31, Linux container: **no physical device**, and no gate
 - The gateway end-to-end harness now stops Computer Use before it writes the workspace policy and resumes afterwards: the Gateway image it pulls began to refuse such a write (409) while an agent can act on the writer's computer (dewee #5559), which failed "the workspace policy is checked again on the device" whatever the desktop change. CI runs it against that image; it was not run locally (no Docker here).
 - "macOS parity and stop latency" failed twice on this change's CI. Once "stop while typing ASCII (idle)" reported that the lane stopped without the hotkey: the self-test's hotkey callback stopped the lane before it locked the time, so the trial could read no time. All self-test callbacks now lock the time first. Once "stop while searching elements (8 CPU burners)" was over the 250 ms budget (p95 373 ms; 92 to 176 ms in five other runs read, 171 ms on the rerun), on a runner whose other stop times were also higher. That budget and the provider were not changed.
 - **NOT TESTED**: a physical computer, a real Gateway, and the prompts on a real screen.
+
+## Computer Use: security review of the provider foreground paths (container only)
+
+Refs #18. 2026-12-31, Linux container: **no physical device**, and no gate or slice status above changes.
+
+- macOS: the lock screen, permission prompts and secure input were asked about once, before an action. They are now asked about again while it runs, and typing waits 150 ms after a Tab or Return so secure input can come on for the field the key moved to.
+- Linux (X11) and Windows: a drag under an app or window target now checks its whole path before the button goes down, as macOS did.
+- Element actions: macOS asks about the lock screen and prompts again immediately before a change; Windows now asks about them, the person and a stop again there. One Windows test fixture now places the person's pointer away from the application, as an unknown pointer counts as over it.
+- Each was reproduced by a failing test on the fake backends first. Ran: the tests of `dewee-provider-linux`, `dewee-provider-macos`, `dewee-provider-windows` and `dewee-provider-shared`; Clippy with `-D warnings` for the four, and for `aarch64-apple-darwin` and `x86_64-pc-windows-gnu`.
+- **NOT TESTED**: a physical computer, the macOS and Windows changes on their own systems (CI covers what it covers), and how long a real macOS program takes to turn secure input on.

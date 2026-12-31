@@ -795,6 +795,27 @@ fn a_drag_checks_both_ends_and_releases_where_it_started_if_the_drop_is_covered(
 }
 
 #[test]
+fn a_constrained_drag_whose_path_crosses_another_window_is_not_started() {
+    // Both ends are on the fixture window; another app's window lies on the way.
+    let crossing = stacked(
+        window_id(9, 303, 5, BOOT).unwrap(),
+        Some(OTHER),
+        bounds(240, 240, 20, 20),
+    );
+    let mut p = provider();
+    p.backend.overlays = vec![crossing];
+    for focus in [on_window(fixture_window()), on_app(FIXTURE)] {
+        let r = p.perform(&drag(), &[IN_FIXTURE, ALSO_IN_FIXTURE], &focus);
+        assert_eq!(r, Err(ProviderError::TargetGone));
+        assert!(p.backend.posted.is_empty());
+    }
+    // The whole computer drags over whatever is there.
+    let points = [IN_FIXTURE, ALSO_IN_FIXTURE];
+    p.perform(&drag(), &points, &FocusConstraint::Device)
+        .unwrap();
+}
+
+#[test]
 fn a_stop_that_lands_before_the_first_event_sends_nothing() {
     for action in [type_text("abc"), drag()] {
         let lane = Arc::new(StopLane::new());

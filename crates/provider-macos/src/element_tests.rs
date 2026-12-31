@@ -52,6 +52,9 @@ pub(super) struct FakeTree {
     infos_read: u32,
     /// This lane stops while the application in front is asked for.
     stops_on_front: Option<Arc<StopLane>>,
+    /// A permission prompt comes up while the application in front is asked for.
+    prompts_on_front: bool,
+    pub(super) prompt_came: Cell<bool>,
 }
 
 fn info(role: &str, title: &str) -> AxInfo {
@@ -150,6 +153,7 @@ impl AxTree for FakeTree {
         if let Some(lane) = &self.stops_on_front {
             lane.stop();
         }
+        self.prompt_came.set(self.prompts_on_front);
         self.front.clone()
     }
     fn front_within(&self, pid: i32, _within: Duration) -> bool {
@@ -891,4 +895,18 @@ fn a_stop_while_the_person_is_looked_for_keeps_the_value() {
         Err(ProviderError::TargetGone)
     );
     assert!(tree(&mut p).set.is_empty());
+}
+
+#[test]
+fn a_prompt_that_comes_up_while_the_element_is_read_keeps_it_untouched() {
+    let mut t = FakeTree::new();
+    t.button(1, 2, "Save");
+    let mut p = provider(t);
+    let save = named(&find(&mut p), "Save").handle;
+    tree(&mut p).prompts_on_front = true;
+    assert_eq!(
+        p.press_element(&app(), &save),
+        Err(ProviderError::PermissionPrompt)
+    );
+    assert!(tree(&mut p).pressed.is_empty());
 }

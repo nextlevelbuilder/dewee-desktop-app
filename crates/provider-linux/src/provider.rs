@@ -16,7 +16,8 @@ use dewee_desktop_control::{
 use dewee_device_broker::{LaneState, Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
 use dewee_provider_shared::{
-    cursor_pixel, hit_allowed, keys_allowed, plan_capture, ActionWatch, Drag, OwnProcesses,
+    cursor_pixel, drag_path, hit_allowed, keys_allowed, plan_capture, ActionWatch, Drag,
+    OwnProcesses, DRAG_STEPS,
 };
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeSet;
@@ -551,6 +552,7 @@ impl<B: Backend> LinuxProvider<B> {
                 provider: self,
                 focus,
                 progress,
+                to,
             },
             from,
             to,
@@ -981,6 +983,7 @@ struct Dragging<'a, B: Backend> {
     provider: &'a mut LinuxProvider<B>,
     focus: &'a FocusConstraint,
     progress: Progress,
+    to: OsPoint,
 }
 
 impl<B: Backend> Drag for Dragging<'_, B> {
@@ -996,6 +999,14 @@ impl<B: Backend> Drag for Dragging<'_, B> {
     fn press(&mut self, from: OsPoint) -> Result<(), ProviderError> {
         let at_from = Some(Check::Point(from));
         let p = &mut *self.provider;
+        // With the button held, a stop or the person taking over releases it wherever the
+        // pointer has got to, and a drop there is input to what lies under it: under a
+        // constraint, nothing but what it allows may be on the path.
+        if *self.focus != FocusConstraint::Device {
+            for at in drag_path(from, self.to, DRAG_STEPS) {
+                p.point_ok(self.focus, at)?;
+            }
+        }
         p.send(
             InputEvent::PointerMove { at: from },
             at_from,

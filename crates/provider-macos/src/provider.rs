@@ -30,6 +30,10 @@ pub const PROVIDER_NAME: &str = "macos-native";
 const DRAG_STEP_MS: u64 = 8;
 /// Longest single sleep of `observe.wait`, so a stop ends it early.
 const WAIT_SLICE_MS: u64 = 50;
+/// Pause after Tab or Return, which can move the focus into a password field: a program
+/// turns secure input on only once it has handled the key, and until then the text that
+/// follows would pass the check and be typed into that field.
+const FOCUS_SETTLE_MS: u64 = 150;
 /// Before a scroll, how often the cursor is read, and how long between two readings, until
 /// it is where the pointer was moved to.
 const ARRIVAL_CHECKS: u32 = 20;
@@ -216,8 +220,28 @@ impl<B: Backend> MacProvider<B> {
         progress.fail()
     }
 
-    /// Before a key event or typed chunk: the person has not taken over, no stop, and the
-    /// focused window allowed.
+    /// Refuses a locked screen, an authentication prompt and, before a key, secure input:
+    /// each can begin while an action runs, and none is driven. Everything held is
+    /// released first; once input was sent the outcome is unknown.
+    fn refuse_protected(&mut self, keys: bool, progress: &Progress) -> Result<(), ProviderError> {
+        let reason = if self.backend.screen_locked() {
+            ProviderError::ScreenLocked
+        } else if self.backend.permission_prompt_on_screen() {
+            ProviderError::PermissionPrompt
+        } else if keys && self.backend.secure_input() {
+            ProviderError::SecureInput
+        } else {
+            return Ok(());
+        };
+        if progress.started {
+            return Err(self.abort(progress));
+        }
+        self.release_all();
+        Err(reason)
+    }
+
+    /// Before a key event or typed chunk: the person has not taken over, no stop, the
+    /// focused window allowed, and no lock screen, prompt or secure input.
     fn guard_keys(
         &mut self,
         focus: &FocusConstraint,
@@ -232,6 +256,11 @@ impl<B: Backend> MacProvider<B> {
             _ => focused.is_some_and(|f| keys_allowed(focus, &f)),
         };
         if self.interrupted() || !allowed {
+            return Err(self.abort(progress));
+        }
+        self.refuse_protected(true, progress)?;
+        // A stop may have landed while the system was answering.
+        if self.interrupted() {
             return Err(self.abort(progress));
         }
         Ok(())
@@ -375,12 +404,24 @@ impl<B: Backend> MacProvider<B> {
 
     fn type_text(&mut self, text: &str, focus: &FocusConstraint) -> Result<(), ProviderError> {
         let mut progress = self.start(focus)?;
+        // A Tab or Return was just sent.
+        let mut moving = false;
         for piece in typing_pieces(text) {
+            if std::mem::take(&mut moving) {
+                self.wait(FOCUS_SETTLE_MS);
+            }
             self.guard_keys(focus, &progress)?;
             match piece {
-                Piece::Key(code) => self.tap(code, Flags::default(), &mut progress)?,
+                Piece::Key(code) => {
+                    self.tap(code, Flags::default(), &mut progress)?;
+                    moving = true;
+                }
                 Piece::Text(text) => self.post(InputEvent::Unicode { text }, &mut progress)?,
             }
+        }
+        // The next command's checks must see where a last Tab or Return went.
+        if moving {
+            self.wait(FOCUS_SETTLE_MS);
         }
         Ok(())
     }
@@ -403,7 +444,12 @@ impl<B: Backend> MacProvider<B> {
             self.guard_keys(focus, &progress)?;
             self.tap(code, flags, &mut progress)?;
         }
-        self.release_modifiers(flags, &codes, &mut progress)
+        self.release_modifiers(flags, &codes, &mut progress)?;
+        // Waited out as within a typed text: the next command may type where it went.
+        if code.is_some_and(|c| c == keys::RETURN || c == keys::TAB) {
+            self.wait(FOCUS_SETTLE_MS);
+        }
+        Ok(())
     }
 
     fn click(
@@ -428,6 +474,8 @@ impl<B: Backend> MacProvider<B> {
             p.guard_point(focus, at, pr)
         })?;
         for clicks in 1..=count {
+            // The click before may have opened a prompt.
+            self.refuse_protected(false, &progress)?;
             self.guard_point(focus, at, &progress)?;
             self.post(
                 InputEvent::MouseDown {
@@ -483,6 +531,7 @@ impl<B: Backend> MacProvider<B> {
             // A scroll goes to the window under the cursor, so the cursor has to be there,
             // and what is under it is checked too.
             let cursor = self.arrived(at, &progress)?;
+            self.refuse_protected(false, &progress)?;
             self.guard_point(focus, cursor, &progress)?;
             self.guard_point(focus, at, &progress)?;
             self.post(InputEvent::Scroll { at, dx, dy }, &mut progress)?;
