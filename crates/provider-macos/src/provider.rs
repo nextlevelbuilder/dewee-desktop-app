@@ -216,6 +216,16 @@ impl<B: Backend> MacProvider<B> {
         progress.fail()
     }
 
+    /// Ends the action once a stop has landed. Asked before each query of a guard as well
+    /// as after it: the application answers a query when it can, and a stop must not wait
+    /// for one that has not started.
+    fn end_if_stopped(&mut self, progress: &Progress) -> Result<(), ProviderError> {
+        if self.interrupted() {
+            return Err(self.abort(progress));
+        }
+        Ok(())
+    }
+
     /// Before a key event or typed chunk: the person has not taken over, no stop, and the
     /// focused window allowed.
     fn guard_keys(
@@ -224,7 +234,10 @@ impl<B: Backend> MacProvider<B> {
         progress: &Progress,
     ) -> Result<(), ProviderError> {
         self.yield_to_person(progress)?;
+        self.end_if_stopped(progress)?;
         let focused = self.backend.keyboard_focus();
+        // It may have landed while the application was answering.
+        self.end_if_stopped(progress)?;
         let own = focused.as_ref().is_some_and(|f| self.is_own(&f.app));
         self.refuse_own(own, progress)?;
         let allowed = match focus {
@@ -246,6 +259,7 @@ impl<B: Backend> MacProvider<B> {
         progress: &Progress,
     ) -> Result<(), ProviderError> {
         self.yield_to_person(progress)?;
+        self.end_if_stopped(progress)?;
         let verdict = self.point_check(focus, at);
         self.refuse_own(verdict == Err(ProviderError::OwnWindow), progress)?;
         if self.interrupted() || verdict.is_err() {

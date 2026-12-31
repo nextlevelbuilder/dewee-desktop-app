@@ -1,6 +1,14 @@
 use super::*;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use rustls::client::WebPkiServerVerifier;
-use rustls::RootCertStore;
+use rustls::crypto::CryptoProvider;
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{CertificateError, RootCertStore};
+use sha2::{Digest, Sha256};
+use std::sync::atomic::Ordering;
+use x509_cert::der::{Decode, Encode};
+use x509_cert::Certificate;
 
 #[path = "../../tests/support/pki.rs"]
 mod pki;
@@ -22,15 +30,25 @@ fn base(roots: &[&CertificateDer<'static>]) -> Arc<dyn ServerCertVerifier> {
         .unwrap()
 }
 
-fn verifier(base: Arc<dyn ServerCertVerifier>, pins: &[&CertificateDer<'_>]) -> PinnedVerifier {
+/// A pinned verifier and the flag it sets.
+struct Flagged {
+    verifier: PinnedVerifier,
+    refused: Arc<AtomicBool>,
+}
+
+fn verifier(base: Arc<dyn ServerCertVerifier>, pins: &[&CertificateDer<'_>]) -> Flagged {
     let pins = pins.iter().map(|c| pin_of(c).unwrap()).collect();
-    PinnedVerifier::new(base, pins, &provider(), Arc::new(AtomicBool::new(false)))
+    let refused = Arc::new(AtomicBool::new(false));
+    Flagged {
+        verifier: PinnedVerifier::new(base, pins, &provider()).flagging(Arc::clone(&refused)),
+        refused,
+    }
 }
 
 /// Verifies `leaf` with `sent` above it for `host`. The error is the pin's refusal, or
 /// `None` when the base verifier refused; the flag agrees with it.
 fn verify(
-    v: &PinnedVerifier,
+    v: &Flagged,
     leaf: &CertificateDer<'_>,
     sent: &[CertificateDer<'_>],
     host: &str,
@@ -38,6 +56,7 @@ fn verify(
     v.refused.store(false, Ordering::SeqCst);
     let name = ServerName::try_from(host.to_owned()).unwrap();
     let result = v
+        .verifier
         .verify_server_cert(leaf, sent, &name, &[], UnixTime::now())
         .map(|_| ())
         .map_err(|e| match e {
@@ -184,7 +203,7 @@ fn the_system_refusing_wins_over_a_matching_pin() {
     assert_eq!(verify(&v, &p.leaf, sent, "other.corp.test"), Err(None));
     let name = ServerName::try_from("other.corp.test").unwrap();
     assert_eq!(
-        v.check_pins(&p.leaf, sent, &name, UnixTime::now()),
+        v.verifier.check_pins(&p.leaf, sent, &name, UnixTime::now()),
         Err(PinRefusal::NotOnPath)
     );
 }

@@ -37,9 +37,12 @@ mime_guess = { version = "2", default-features = false }
 # `process` runs the Computer Use broker as a child with private pipes.
 tokio = { version = "1", features = ["net", "time", "sync", "io-util", "macros", "rt", "process"] }
 # The broker's Gateway address rule, so the host refuses exactly the addresses the broker
-# would. Pure and I/O-free (only `http` 1.x, already in the tree); the one crate from
-# `crates/` the host links.
+# would. Pure and I/O-free (only `http` 1.x, already in the tree). With the pin check
+# below, the only crates from `crates/` the host links.
 dewee-relay-url = { path = "../../../crates/relay-url" }
+# The certificate pin check (auth/pinning.rs), shared with the broker's relay socket so
+# both refuse the same chains. Pure and I/O-free.
+dewee-tls-pin = { path = "../../../crates/tls-pin" }
 # Refresh tokens live only in the OS secure store: macOS Keychain, Windows Credential
 # Manager, Linux Secret Service. No plaintext or mock fallback is enabled.
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
@@ -55,14 +58,14 @@ aws-lc-rs = "1"
 tauri-plugin-dialog = "2"
 # In-app updates, signed with the updater key; driven from Rust only (src/updater.rs).
 tauri-plugin-updater = "2"
-# Pinning a server to a CA (auth/pinning.rs). The same rustls and features reqwest already
-# uses, so `tls_backend_preconfigured` recognises the config and no second crypto provider
-# is built; the platform verifier stays the base check; webpki builds the path through the
-# pinned CA; x509-cert reads that CA's validity. Nothing here adds trust.
+# Pinning a server to a CA (auth/pinning.rs, with the check in dewee-tls-pin). The same
+# rustls and features reqwest already uses, so `tls_backend_preconfigured` recognises the
+# config and no second crypto provider is built; the platform verifier stays the base
+# check; x509-cert reads what the certificate review shows, at the version the check uses.
+# Nothing here adds trust.
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
 rustls-platform-verifier = "0.7"
-rustls-webpki = { version = "0.103", default-features = false, features = ["std"] }
-x509-cert = { version = "0.3", default-features = false, features = ["std"] }
+x509-cert = { version = "0.2", default-features = false, features = ["std"] }
 tauri-plugin-deep-link = "2"
 
 # Linux: the sign-in listener compares each connection's owner with this process's

@@ -82,6 +82,88 @@ pub fn ms(from: Instant, to: Instant) -> f64 {
     to.saturating_duration_since(from).as_secs_f64() * 1000.0
 }
 
+/// One call into the OS, and when it ran.
+#[derive(Debug, Clone, Copy)]
+pub struct Call {
+    pub name: &'static str,
+    pub start: Instant,
+    pub end: Instant,
+}
+
+/// Where the time of one stopped action went, from the calls it made. In ms.
+pub struct AfterStop {
+    /// Hotkey press to the action returning.
+    pub to_return: f64,
+    /// The stop landing to the action returning.
+    pub after_stop: f64,
+    /// The call the stop found running: its name, how long it took in all, and how much of
+    /// that came after the stop. A call in flight cannot be cancelled.
+    pub in_flight: Option<(&'static str, f64, f64)>,
+    /// The calls started after the stop, by name: how many, and how long they took.
+    pub later: Vec<(&'static str, usize, f64)>,
+}
+
+impl AfterStop {
+    /// `calls` are those of the one thread that ran the action.
+    pub fn new(calls: &[Call], pressed: Instant, stopped: Instant, returned: Instant) -> Self {
+        let in_flight = calls
+            .iter()
+            .find(|c| c.start <= stopped && stopped < c.end)
+            .map(|c| (c.name, ms(c.start, c.end), ms(stopped, c.end)));
+        let mut later: Vec<(&'static str, usize, f64)> = Vec::new();
+        for call in calls
+            .iter()
+            .filter(|c| c.start > stopped && c.start < returned)
+        {
+            let took = ms(call.start, call.end);
+            match later.iter_mut().find(|l| l.0 == call.name) {
+                Some(l) => (l.1, l.2) = (l.1 + 1, l.2 + took),
+                None => later.push((call.name, 1, took)),
+            }
+        }
+        Self {
+            to_return: ms(pressed, returned),
+            after_stop: ms(stopped, returned),
+            in_flight,
+            later,
+        }
+    }
+
+    /// The part of [`AfterStop::after_stop`] spent in no recorded call: the thread waiting
+    /// for a processor, or the control session's own work.
+    fn elsewhere(&self) -> f64 {
+        let in_calls =
+            self.in_flight.map_or(0.0, |c| c.2) + self.later.iter().map(|l| l.2).sum::<f64>();
+        (self.after_stop - in_calls).max(0.0)
+    }
+
+    fn describe(&self) -> String {
+        let in_flight = self.in_flight.map_or_else(
+            || "no call in flight".into(),
+            |(name, whole, after)| {
+                format!("in flight {name}, {whole:.1} ms in all and {after:.1} after the stop")
+            },
+        );
+        let later: Vec<String> = self
+            .later
+            .iter()
+            .map(|(name, count, took)| format!("{name} x{count} {took:.1} ms"))
+            .collect();
+        let later = if later.is_empty() {
+            "none".into()
+        } else {
+            later.join(", ")
+        };
+        format!(
+            "{:.1} ms from the press, {:.1} from the stop: {in_flight}; started after it: \
+             {later}; in no call {:.1} ms",
+            self.to_return,
+            self.after_stop,
+            self.elsewhere()
+        )
+    }
+}
+
 /// The stop latency of one scenario under one load.
 #[derive(Default)]
 pub struct StopRun {
@@ -99,6 +181,9 @@ pub struct StopRun {
     pub to_return: Vec<f64>,
     /// Hotkey press to the last event sent that was not a release; 0 when none followed.
     pub to_last_input: Vec<f64>,
+    /// Per measured trial, what the action was doing when the stop landed and after. Left
+    /// empty by a self-test that does not record its calls.
+    pub after_stop: Vec<AfterStop>,
 }
 
 impl StopRun {
@@ -109,6 +194,12 @@ impl StopRun {
             .zip(&self.to_return)
             .map(|(a, b)| a.max(*b))
             .collect()
+    }
+
+    fn slowest(&self) -> Option<&AfterStop> {
+        self.after_stop
+            .iter()
+            .max_by(|a, b| a.to_return.total_cmp(&b.to_return))
     }
 
     fn cells(samples: &[f64]) -> String {
@@ -159,12 +250,15 @@ impl Report {
         let name = format!("stop while {} ({})", run.scenario, run.load);
         let stopped = run.to_stopped();
         let p95 = percentile(&stopped, 95.0);
-        let detail = format!(
+        let mut detail = format!(
             "{} of {} trials stopped mid-action; hotkey to stopped p50/p95/max {} ms",
             stopped.len(),
             run.trials,
             StopRun::cells(&stopped)
         );
+        if let Some(slowest) = run.slowest() {
+            let _ = write!(detail, "; slowest: {}", slowest.describe());
+        }
         let outcome = match p95 {
             _ if !run.missed.is_empty() => Outcome::Fail(format!(
                 "{detail}; {} presses did not stop the lane: {}",
@@ -218,7 +312,68 @@ impl Report {
                 );
             }
         }
+        self.calls_markdown(&mut out);
         out
+    }
+
+    /// The calls the stops found running, and those started after them.
+    fn calls_markdown(&self, out: &mut String) {
+        let runs: Vec<&StopRun> = self
+            .stops
+            .iter()
+            .filter(|r| !r.after_stop.is_empty())
+            .collect();
+        if runs.is_empty() {
+            return;
+        }
+        out.push_str(
+            "\n### OS calls around the stop, ms, p50 / p95 / max over the trials that had them\n\n\
+             A call in flight when the stop lands cannot be cancelled.\n\n\
+             | Scenario | Load | When | Call | Trials | Whole call | After the stop |\n\
+             |---|---|---|---|---|---|---|\n",
+        );
+        for run in runs {
+            let mut in_flight: Vec<(&str, Vec<f64>, Vec<f64>)> = Vec::new();
+            let mut later: Vec<(&str, Vec<f64>)> = Vec::new();
+            for trial in &run.after_stop {
+                let (name, whole, after) = trial.in_flight.unwrap_or(("none", 0.0, 0.0));
+                match in_flight.iter_mut().find(|c| c.0 == name) {
+                    Some(c) => {
+                        c.1.push(whole);
+                        c.2.push(after);
+                    }
+                    None => in_flight.push((name, vec![whole], vec![after])),
+                }
+                for &(name, _, took) in &trial.later {
+                    match later.iter_mut().find(|c| c.0 == name) {
+                        Some(c) => c.1.push(took),
+                        None => later.push((name, vec![took])),
+                    }
+                }
+            }
+            for (name, whole, after) in &in_flight {
+                let _ = writeln!(
+                    out,
+                    "| {} | {} | in flight | {name} | {} | {} | {} |",
+                    run.scenario,
+                    run.load,
+                    whole.len(),
+                    StopRun::cells(whole),
+                    StopRun::cells(after),
+                );
+            }
+            for (name, took) in &later {
+                let _ = writeln!(
+                    out,
+                    "| {} | {} | started after | {name} | {} | {} | {} |",
+                    run.scenario,
+                    run.load,
+                    took.len(),
+                    StopRun::cells(took),
+                    StopRun::cells(took),
+                );
+            }
+        }
     }
 
     /// Prints the summary, writes it to `$DEWEE_SELFTEST_REPORT` when set, and fails when

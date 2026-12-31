@@ -36,6 +36,7 @@ So the browser-leg criterion can only pass when the host already trusts the serv
   - The recipe for a CA certificate, which the tests also use to fix the form: `openssl x509 -in ca.pem -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | openssl base64`.
 - **Never the leaf.** A pin matches only a certificate that sits above the leaf on the verified path: an intermediate, or the anchor. A pin equal to the leaf's own key never matches (§10). A leaf renewal under the same CA therefore never asks again.
 - **Scope.** A pin belongs to one https origin (scheme, host and port). It is never applied to another origin, to Dewee Cloud or to the updater, and it is never shared between servers.
+  - **Amended 2026-12-31 (#519): the Computer Use relay socket.** §2 point 1 does not hold for it: the server's relay ticket names the socket, which may be on another origin. That socket is a connection the host makes for the server, so #112's invariant governs it: the server's pins apply to it. They can only refuse. A socket host under a CA outside the set is refused.
 - **Why the key and not the certificate.** A CA re-issued with the same key keeps matching, while a new key does not.
 
 ## 4. Verifying a pinned origin

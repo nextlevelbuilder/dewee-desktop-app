@@ -117,6 +117,14 @@ Refs #12, #519. Container and CI evidence only (Linux x86_64, 2026-12-30): **no 
 - Covered by fakes: the `pause` line and who paused, `pins` on `connect` and on a change, and the certificate refusal in the bar and Settings. The host and the broker were not run together.
 - Not covered: a real pinned server, a real takeover, and any macOS or Linux desktop.
 
+## Computer Use: one pin check for the app and the broker (container and CI only)
+
+Refs #12, #519. 2026-12-31. The broker's copy of the pin verifier is gone: the desktop host and the broker both check with `crates/tls-pin`, which is the desktop's verifier moved there. **No physical device**, `tls-pinning` stays off, and no gate or slice status changes.
+
+- Covered by tests: match, mismatch, a pin added while connected and a plain socket on the broker's relay over loopback TLS; the pinned clients and the certificate review of the desktop host; what the host hands the broker with and without the `tls-pinning` feature.
+- A pinned server's pins apply to the socket its relay ticket names, on any origin (#112: every connection made for that server). Covered by unit tests of what the host hands the broker.
+- Not covered: the desktop host and the broker run together, a pinned connection through an operating system's own trust store to a real Gateway, and a physical macOS, Windows or Linux desktop.
+
 ## Computer Use: workspace policy, refused consent and one prompt (CI/VM only)
 
 Refs #12, #547. 2026-12-30, Linux container: **no physical device**, and no gate or slice status above changes.
@@ -237,3 +245,14 @@ Refs #564, #17. 2026-12-31, Linux container: **no physical device**, and no gate
 - The gateway end-to-end harness now stops Computer Use before it writes the workspace policy and resumes afterwards: the Gateway image it pulls began to refuse such a write (409) while an agent can act on the writer's computer (dewee #5559), which failed "the workspace policy is checked again on the device" whatever the desktop change. CI runs it against that image; it was not run locally (no Docker here).
 - "macOS parity and stop latency" failed twice on this change's CI. Once "stop while typing ASCII (idle)" reported that the lane stopped without the hotkey: the self-test's hotkey callback stopped the lane before it locked the time, so the trial could read no time. All self-test callbacks now lock the time first. Once "stop while searching elements (8 CPU burners)" was over the 250 ms budget (p95 373 ms; 92 to 176 ms in five other runs read, 171 ms on the rerun), on a runner whose other stop times were also higher. That budget and the provider were not changed.
 - **NOT TESTED**: a physical computer, a real Gateway, and the prompts on a real screen.
+
+## Computer Use: what a macOS stop waits for (CI/VM and Linux container only)
+
+Refs #567. 2026-12-31: **no physical device**, and no gate or slice status above changes. The 250 ms stop budget is unchanged.
+
+- The macOS self-test records when each call into the OS ran and reports, per stop scenario, the call each stop found running, how long it took, what started after the stop and the time in no call.
+- The macOS provider copies an element's children 50 at a time and checks for a stop between the calls; a list whose length changes meanwhile is treated as possibly behind a sheet. A search ends after the children are read, without describing that element. The focused-window and hit-test queries are not started once a stop has landed, and no other query follows one that the stop landed in.
+- The first self-test with call times showed a drag step posted 100.9 ms after the hotkey, with the lane stopped within 5.8 ms: the stop had landed while the drag looked for a permission prompt. The shared drag order, used on macOS, Linux and Windows, now checks for a stop again after that look, and never moves back after a stop. Reproduced first by a failing test.
+- The broker still reports `stopped` only after the running command returns ([why](../docs/COMPUTER-USE.md#broker-ipc-pause-stop-one-grant-takeover-certificate-pins)).
+- Tests over the in-memory backend and accessibility tree (74 passed); Clippy with `-D warnings` for `dewee-provider-macos` with its self-test for `aarch64-apple-darwin` and `x86_64-apple-darwin`, checked from Linux; `dewee-device-host` tests. The pull request's "Computer Use VM" run is the macOS evidence.
+- **NOT TESTED**: a physical Mac.

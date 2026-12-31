@@ -36,7 +36,7 @@ use super::files;
 use super::issuer::{valid_agent_key, valid_segment, Issuer};
 use super::knowledge_add::server_knows_knowledge_write_scope;
 use super::loopback::{CallbackError, Loopback, PageLocale, WaitHint};
-use super::managed::{ManagedConfig, PolicyView};
+use super::managed::{CertificatePin, ManagedConfig, PolicyView};
 use super::media::{check_file, check_media, MediaRef, UploadMeta};
 use super::peer::{self, Lookup};
 use super::reads::{Reads, Running};
@@ -716,14 +716,29 @@ impl SessionManager {
         }
     }
 
-    /// The certificate pins of the server a relay socket `ws_url` names, as the device
-    /// broker takes them (`sha256/<base64>`): the ones this app holds that origin to
-    /// itself, and none for a server that is not pinned.
-    pub fn relay_pins(&self, ws_url: &str) -> Vec<String> {
-        https_origin(ws_url).map_or_else(Vec::new, |origin| {
-            let pins = self.host.api.pins_of(&origin);
-            pins.iter().map(ToString::to_string).collect()
-        })
+    /// The certificate pins the device broker holds a relay socket to, as it takes them
+    /// (`sha256/<base64>`). `server` is the one whose ticket names `ws_url`: its pins
+    /// apply to the socket wherever it is, a plain one included, as they do to every
+    /// connection made for that server. A server that is not pinned leaves the socket the
+    /// pins of its own origin, if any. When both are pinned, only a pin of both applies,
+    /// and with none in common the socket is refused.
+    pub fn relay_pins(&self, server: &Issuer, ws_url: &str) -> Vec<String> {
+        let server = self.host.api.pins_of(server);
+        let socket =
+            https_origin(ws_url).map_or_else(Vec::new, |origin| self.host.api.pins_of(&origin));
+        let pins = if server.is_empty() {
+            socket
+        } else if socket.is_empty() {
+            server
+        } else {
+            let both: Vec<_> = server.into_iter().filter(|p| socket.contains(p)).collect();
+            if both.is_empty() {
+                vec![NO_KEY_PIN]
+            } else {
+                both
+            }
+        };
+        pins.iter().map(ToString::to_string).collect()
     }
 
     /// Changes whenever any server is pinned or unpinned.
@@ -4161,6 +4176,8 @@ pub struct ComputerTicket {
     pub relay_key: Secret,
     /// The Gateway's socket, when the server names one.
     pub ws_url: Option<String>,
+    /// The server that issued the ticket, whose certificate pins its socket takes.
+    pub server: Issuer,
 }
 
 impl std::fmt::Debug for ComputerTicket {
@@ -4215,11 +4232,18 @@ impl SessionManager {
             return Err(ClientError::invalid("invalid device id"));
         }
         let body = json!({ "device_id": device_id });
-        let answer = self
-            .post(path, body, Call::SideEffect)
+        let api = &self.host.api;
+        let (answer, server) = self
+            .call(Call::SideEffect, |issuer, token| {
+                let (path, body) = (path.clone(), body.clone());
+                async move {
+                    let answer = api.post_json(&issuer, &path, &body, &token).await?;
+                    Ok((answer, issuer))
+                }
+            })
             .await
             .map_err(computer_error)?;
-        computer_ticket_from(&answer, device_id).ok_or_else(computer_unreadable)
+        computer_ticket_from(&answer, device_id, server).ok_or_else(computer_unreadable)
     }
 }
 
@@ -4244,6 +4268,9 @@ pub trait ComputerInstallations: Send + Sync {
     /// That request ended; `removed` when the server no longer has the device.
     fn removal_answered(&self, device_id: &str, removed: bool);
 }
+
+/// A pin no CA's key has, so every chain is refused. An empty list would pin nothing.
+const NO_KEY_PIN: CertificatePin = CertificatePin([0; 32]);
 
 /// The https origin a `wss://` socket belongs to, which is what pins are held by.
 fn https_origin(ws_url: &str) -> Option<Issuer> {
@@ -4351,7 +4378,7 @@ fn enrolled_device(answer: &Value) -> Option<String> {
 /// `{device_id, api_key: {id, key, expires_at}, ws_url?}`, for the device asked about. The
 /// key must be printable ASCII within the broker's bound; `ws_url` is kept as given, within
 /// its bound, for the host to check.
-fn computer_ticket_from(answer: &Value, device_id: &str) -> Option<ComputerTicket> {
+fn computer_ticket_from(answer: &Value, device_id: &str, server: Issuer) -> Option<ComputerTicket> {
     if answer.get("device_id")?.as_str()? != device_id {
         return None;
     }
@@ -4369,6 +4396,7 @@ fn computer_ticket_from(answer: &Value, device_id: &str) -> Option<ComputerTicke
         device_id: device_id.to_string(),
         relay_key: Secret::new(key.to_string()),
         ws_url,
+        server,
     })
 }
 
@@ -4389,16 +4417,18 @@ mod computer_tests {
     #[test]
     fn reads_a_ticket_and_never_shows_its_key() {
         let answer = json!({ "device_id": DEVICE, "api_key": { "id": "k1", "key": "rk_secret_value", "expires_at": "x" }, "ws_url": "wss://gw.example/ws" });
-        let ticket = computer_ticket_from(&answer, DEVICE).unwrap();
+        let server = Issuer::parse("https://gw.example").unwrap();
+        let read = |answer: &Value, device| computer_ticket_from(answer, device, server.clone());
+        let ticket = read(&answer, DEVICE).unwrap();
         assert_eq!(ticket.relay_key.expose(), "rk_secret_value");
         assert_eq!(ticket.ws_url.as_deref(), Some("wss://gw.example/ws"));
         let shown = format!("{ticket:?}");
         assert!(!shown.contains("rk_secret_value"), "{shown}");
 
         let no_url = json!({ "device_id": DEVICE, "api_key": { "key": "rk" } });
-        assert_eq!(computer_ticket_from(&no_url, DEVICE).unwrap().ws_url, None);
+        assert_eq!(read(&no_url, DEVICE).unwrap().ws_url, None);
         // Another device, a key with a space or none, or a ws_url that is not text: refused.
-        assert!(computer_ticket_from(&answer, "other").is_none());
+        assert!(read(&answer, "other").is_none());
         for bad in [
             json!({ "device_id": DEVICE, "api_key": { "key": "has space" } }),
             json!({ "device_id": DEVICE, "api_key": { "key": "" } }),
@@ -4406,7 +4436,7 @@ mod computer_tests {
             json!({ "device_id": DEVICE, "api_key": { "key": "rk" }, "ws_url": 7 }),
             json!({ "device_id": DEVICE, "api_key": { "key": "k".repeat(MAX_RELAY_KEY_BYTES + 1) } }),
         ] {
-            assert!(computer_ticket_from(&bad, DEVICE).is_none(), "{bad}");
+            assert!(read(&bad, DEVICE).is_none(), "{bad}");
         }
     }
 

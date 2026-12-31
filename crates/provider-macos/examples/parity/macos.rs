@@ -17,8 +17,8 @@
 #![allow(unsafe_code)]
 
 use crate::common::{
-    ms, same_text, trials, Load, Outcome, Report, Rng, StopRun, CJK, EMOJI, SAMPLES,
-    VIETNAMESE_NFC, VIETNAMESE_NFD,
+    ms, same_text, trials, AfterStop, Call, Load, Outcome, Report, Rng, StopRun, CJK, EMOJI,
+    SAMPLES, VIETNAMESE_NFC, VIETNAMESE_NFD,
 };
 use crate::macos::{describe, grant, grant_in, policy, Runner, ON};
 use dewee_desktop_control::{
@@ -29,8 +29,8 @@ use dewee_device_broker::{GrantStore, LaneState, StopLane};
 use dewee_device_protocol::{FailureCode, Presence, ResourceRef};
 use dewee_provider_macos::mac::{permissions, run_until, StopHotkey, System};
 use dewee_provider_macos::{
-    AxTree, Backend, CaptureRequest, InputEvent, KeyboardFocus, MacProvider, OsRelease,
-    OwnProcesses, StackedWindow,
+    AxFault, AxInfo, AxNode, AxTree, AxValue, Backend, CaptureRequest, InputEvent, KeyboardFocus,
+    MacProvider, OsRelease, OwnProcesses, ScreenWindow, StackedWindow,
 };
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, Sel};
@@ -43,6 +43,7 @@ use objc2_app_kit::{
 use objc2_core_graphics::{CGEvent, CGEventFlags, CGEventTapLocation};
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSPoint, NSRect, NSSize, NSString};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -594,57 +595,76 @@ struct Log {
     presses: usize,
     releases: usize,
     signal: Option<(Underway, mpsc::Sender<()>)>,
+    /// Every call into the OS, so that a stop trial can name the one it waited for.
+    calls: Vec<Call>,
 }
 
-/// The real backend, noting when input is posted.
+/// The real backend, noting when input is posted and how long each call takes.
 struct Tap {
     inner: System,
     log: Arc<Mutex<Log>>,
 }
 
+/// Runs one call into the OS, recording when it ran.
+fn timed<T>(log: &Mutex<Log>, name: &'static str, call: impl FnOnce() -> T) -> T {
+    let start = Instant::now();
+    let out = call();
+    let end = Instant::now();
+    if let Ok(mut log) = log.lock() {
+        log.calls.push(Call { name, start, end });
+    }
+    out
+}
+
 impl Backend for Tap {
     fn screen_recording_granted(&self) -> bool {
-        self.inner.screen_recording_granted()
+        timed(&self.log, "screen_recording_granted", || {
+            self.inner.screen_recording_granted()
+        })
     }
 
     fn accessibility_granted(&self) -> bool {
-        self.inner.accessibility_granted()
+        timed(&self.log, "accessibility_granted", || {
+            self.inner.accessibility_granted()
+        })
     }
 
     fn screen_locked(&self) -> bool {
-        self.inner.screen_locked()
+        timed(&self.log, "screen_locked", || self.inner.screen_locked())
     }
 
     fn secure_input(&self) -> bool {
-        self.inner.secure_input()
+        timed(&self.log, "secure_input", || self.inner.secure_input())
     }
 
     fn permission_prompt_on_screen(&self) -> bool {
-        self.inner.permission_prompt_on_screen()
+        timed(&self.log, "permission_prompt_on_screen", || {
+            self.inner.permission_prompt_on_screen()
+        })
     }
 
     fn displays(&self) -> Vec<DisplayInfo> {
-        self.inner.displays()
+        timed(&self.log, "displays", || self.inner.displays())
     }
 
     fn windows(&self) -> Vec<WindowInfo> {
-        self.inner.windows()
+        timed(&self.log, "windows", || self.inner.windows())
     }
 
     fn drawn_apps(&self) -> Option<Vec<AppId>> {
-        self.inner.drawn_apps()
+        timed(&self.log, "drawn_apps", || self.inner.drawn_apps())
     }
 
     fn window_stack(&self) -> Option<Vec<StackedWindow>> {
-        self.inner.window_stack()
+        timed(&self.log, "window_stack", || self.inner.window_stack())
     }
 
     fn window_at(&self, at: OsPoint) -> Option<StackedWindow> {
-        self.inner.window_at(at)
+        timed(&self.log, "window_at", || self.inner.window_at(at))
     }
 
     fn keyboard_focus(&self) -> Option<KeyboardFocus> {
-        self.inner.keyboard_focus()
+        timed(&self.log, "keyboard_focus", || self.inner.keyboard_focus())
     }
 
     fn on_main_thread(&self) -> bool {
@@ -652,11 +672,11 @@ impl Backend for Tap {
     }
 
     fn apps(&self) -> Vec<AppInfo> {
-        self.inner.apps()
+        timed(&self.log, "apps", || self.inner.apps())
     }
 
     fn cursor(&self) -> Option<OsPoint> {
-        self.inner.cursor()
+        timed(&self.log, "cursor", || self.inner.cursor())
     }
 
     fn takeover_support(&self) -> TakeoverSupport {
@@ -664,19 +684,21 @@ impl Backend for Tap {
     }
 
     fn seconds_since_human_input(&self) -> Option<f64> {
-        self.inner.seconds_since_human_input()
+        timed(&self.log, "seconds_since_human_input", || {
+            self.inner.seconds_since_human_input()
+        })
     }
 
     fn capture(&mut self, request: &CaptureRequest) -> Result<Vec<u8>, ProviderError> {
-        self.inner.capture(request)
+        timed(&self.log, "capture", || self.inner.capture(request))
     }
 
     fn app_pid(&self, app: &AppId) -> Option<i32> {
-        self.inner.app_pid(app)
+        timed(&self.log, "app_pid", || self.inner.app_pid(app))
     }
 
     fn window_pid(&self, window: &WindowId) -> Option<i32> {
-        self.inner.window_pid(window)
+        timed(&self.log, "window_pid", || self.inner.window_pid(window))
     }
 
     fn os_release(&self) -> Option<OsRelease> {
@@ -684,11 +706,11 @@ impl Backend for Tap {
     }
 
     fn accessibility(&mut self) -> Option<&mut dyn AxTree> {
-        self.inner.accessibility()
+        Some(self)
     }
 
     fn post(&mut self, event: &InputEvent, to: Option<i32>) -> Result<(), ProviderError> {
-        let posted = self.inner.post(event, to);
+        let posted = timed(&self.log, "post", || self.inner.post(event, to));
         let release = matches!(event, InputEvent::MouseUp { .. } | InputEvent::KeyUp { .. });
         if let (Ok(()), Ok(mut log)) = (&posted, self.log.lock()) {
             log.presses += usize::from(matches!(event, InputEvent::MouseDown { .. }));
@@ -711,27 +733,131 @@ impl Backend for Tap {
     }
 
     fn clipboard_text(&self) -> Result<Option<String>, ProviderError> {
-        self.inner.clipboard_text()
+        timed(&self.log, "clipboard_text", || self.inner.clipboard_text())
     }
 
     fn set_clipboard_text(&mut self, text: &str) -> Result<(), ProviderError> {
-        self.inner.set_clipboard_text(text)
+        timed(&self.log, "set_clipboard_text", || {
+            self.inner.set_clipboard_text(text)
+        })
     }
 
     fn open_app(&mut self, app: &AppId) -> Result<(), ProviderError> {
-        self.inner.open_app(app)
+        timed(&self.log, "open_app", || self.inner.open_app(app))
     }
 
     fn activate_app(&mut self, app: &AppId) -> Result<(), ProviderError> {
-        self.inner.activate_app(app)
+        timed(&self.log, "activate_app", || self.inner.activate_app(app))
     }
 
     fn raise_window(&mut self, window: &WindowInfo) -> Result<(), ProviderError> {
-        self.inner.raise_window(window)
+        timed(&self.log, "raise_window", || {
+            self.inner.raise_window(window)
+        })
     }
 
     fn sleep_ms(&mut self, ms: u64) {
-        self.inner.sleep_ms(ms);
+        timed(&self.log, "sleep_ms", || self.inner.sleep_ms(ms));
+    }
+}
+
+/// The Accessibility calls of the real backend, timed as its other calls are.
+impl AxTree for Tap {
+    fn pids(&self, app: &AppId) -> Vec<i32> {
+        timed(&self.log, "ax pids", || AxTree::pids(&self.inner, app))
+    }
+
+    fn front_pids(&self) -> Vec<i32> {
+        timed(&self.log, "ax front_pids", || {
+            AxTree::front_pids(&self.inner)
+        })
+    }
+
+    fn front_within(&self, pid: i32, within: Duration) -> bool {
+        timed(&self.log, "ax front_within", || {
+            AxTree::front_within(&self.inner, pid, within)
+        })
+    }
+
+    fn screen_windows(&self, pid: i32) -> Option<Vec<ScreenWindow>> {
+        timed(&self.log, "ax screen_windows", || {
+            AxTree::screen_windows(&self.inner, pid)
+        })
+    }
+
+    fn windows(&mut self, pid: i32) -> Result<Vec<AxNode>, AxFault> {
+        timed(&self.log, "ax windows", || {
+            AxTree::windows(&mut self.inner, pid)
+        })
+    }
+
+    fn foreign(&mut self, node: AxNode, pid: i32) -> bool {
+        timed(&self.log, "ax foreign", || {
+            AxTree::foreign(&mut self.inner, node, pid)
+        })
+    }
+
+    fn info(&mut self, node: AxNode) -> Result<AxInfo, AxFault> {
+        timed(&self.log, "ax info", || AxTree::info(&mut self.inner, node))
+    }
+
+    fn value(&mut self, node: AxNode) -> Option<AxValue> {
+        timed(&self.log, "ax value", || {
+            AxTree::value(&mut self.inner, node)
+        })
+    }
+
+    fn child_count(&mut self, node: AxNode) -> Result<usize, AxFault> {
+        timed(&self.log, "ax child_count", || {
+            AxTree::child_count(&mut self.inner, node)
+        })
+    }
+
+    fn children(
+        &mut self,
+        node: AxNode,
+        from: usize,
+        count: usize,
+    ) -> Result<Vec<AxNode>, AxFault> {
+        timed(&self.log, "ax children", || {
+            AxTree::children(&mut self.inner, node, from, count)
+        })
+    }
+
+    fn parent(&mut self, node: AxNode) -> Result<Option<AxNode>, AxFault> {
+        timed(&self.log, "ax parent", || {
+            AxTree::parent(&mut self.inner, node)
+        })
+    }
+
+    fn can_press(&mut self, node: AxNode) -> bool {
+        timed(&self.log, "ax can_press", || {
+            AxTree::can_press(&mut self.inner, node)
+        })
+    }
+
+    fn can_set_value(&mut self, node: AxNode) -> bool {
+        timed(&self.log, "ax can_set_value", || {
+            AxTree::can_set_value(&mut self.inner, node)
+        })
+    }
+
+    fn press(&mut self, node: AxNode) -> Result<(), AxFault> {
+        timed(&self.log, "ax press", || {
+            AxTree::press(&mut self.inner, node)
+        })
+    }
+
+    fn set_value(&mut self, node: AxNode, value: &str) -> Result<(), AxFault> {
+        timed(&self.log, "ax set_value", || {
+            AxTree::set_value(&mut self.inner, node, value)
+        })
+    }
+
+    fn retain(&mut self, keep: &HashSet<AxNode>) {
+        timed(&self.log, "ax retain", || {
+            AxTree::retain(&mut self.inner, keep)
+        })
     }
 }
 
@@ -1597,7 +1723,13 @@ fn stop_trial(
                 .ok()
                 .and_then(|at| *at)
                 .ok_or("the lane stopped without the hotkey")?;
-            let last = s.log.lock().ok().and_then(|l| l.sent.iter().max().copied());
+            let (last, calls) = s
+                .log
+                .lock()
+                .map(|l| (l.sent.iter().max().copied(), l.calls.clone()))
+                .map_err(|e| e.to_string())?;
+            run.after_stop
+                .push(AfterStop::new(&calls, pressed, stopped, returned));
             run.to_lane.push(ms(pressed, stopped));
             run.to_return.push(ms(pressed, returned));
             run.to_last_input

@@ -126,8 +126,13 @@ pub trait AxTree {
     fn info(&mut self, node: AxNode) -> Result<AxInfo, AxFault>;
     /// The element's value, when it has one. Never asked of a secure element.
     fn value(&mut self, node: AxNode) -> Option<AxValue>;
-    /// At most `max` children, and true when it has more.
-    fn children(&mut self, node: AxNode, max: usize) -> Result<(Vec<AxNode>, bool), AxFault>;
+    /// How many children the element has.
+    fn child_count(&mut self, node: AxNode) -> Result<usize, AxFault>;
+    /// Its children from the one at `from` (less than [`AxTree::child_count`]), at most
+    /// `count` of them. The provider asks a few at a time, so that a stop ends a long list
+    /// between two calls.
+    fn children(&mut self, node: AxNode, from: usize, count: usize)
+        -> Result<Vec<AxNode>, AxFault>;
     /// The parent, or `None` at the top of the tree.
     fn parent(&mut self, node: AxNode) -> Result<Option<AxNode>, AxFault>;
     /// True when the element offers `AXPress`.

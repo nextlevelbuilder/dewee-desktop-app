@@ -9,6 +9,7 @@ use std::sync::Arc;
 use serde_json::Value;
 use tokio::sync::watch;
 
+use crate::auth::issuer::Issuer;
 use crate::auth::session::{
     ClientError, ComputerEnrollment, ComputerTicket, Installation, SessionManager, SessionView,
 };
@@ -46,8 +47,9 @@ pub trait Gateway: Send + Sync {
     /// Changes whenever the session does, a token refresh included: tells a new sign-in of
     /// the same account apart from the one before.
     fn sign_in_mark(&self) -> u64;
-    /// The certificate pins of the server `ws_url` names; none when it is not pinned.
-    fn server_pins(&self, ws_url: &str) -> Vec<String>;
+    /// The certificate pins for the socket `ws_url` that `server`'s ticket named; see
+    /// [`SessionManager::relay_pins`].
+    fn server_pins(&self, server: &Issuer, ws_url: &str) -> Vec<String>;
     /// Changes whenever any server is pinned or unpinned.
     fn pin_changes(&self) -> watch::Receiver<()>;
     /// Whether the workspace reports Computer Use `on`.
@@ -144,8 +146,8 @@ impl Gateway for SessionGateway {
         self.manager.snapshot().generation
     }
 
-    fn server_pins(&self, ws_url: &str) -> Vec<String> {
-        self.manager.relay_pins(ws_url)
+    fn server_pins(&self, server: &Issuer, ws_url: &str) -> Vec<String> {
+        self.manager.relay_pins(server, ws_url)
     }
 
     fn pin_changes(&self) -> watch::Receiver<()> {
