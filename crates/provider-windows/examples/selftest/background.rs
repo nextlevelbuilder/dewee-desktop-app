@@ -224,10 +224,13 @@ impl Runner {
             ),
         ];
         let missing: Vec<_> = expected.iter().filter(|x| !x.1).map(|x| x.0).collect();
+        let after = desktop_sample();
         check(
-            missing.is_empty() && desktop_sample() == before,
+            missing.is_empty() && after == before,
             format!("{} elements in {took} ms", elements.len()),
-            format!("missing or wrong: {missing:?}"),
+            format!(
+                "missing or wrong: {missing:?}; desktop around the read: {before:?} -> {after:?}"
+            ),
         )
     }
 
