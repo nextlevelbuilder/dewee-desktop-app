@@ -169,16 +169,13 @@ pub(super) fn picture(handle: HWND, own: impl Fn(HWND) -> bool) -> Result<Rgb, P
     {
         return Err(ProviderError::TargetGone);
     }
+    // Read before and after the drawing, so a child that moved, hid or went while it was
+    // drawn is still black where it was.
+    let mut foreign = foreign_children(handle, &own)?;
     let mut image = window(handle)?;
     let frame = shell::frame_of(handle).ok_or(ProviderError::TargetGone)?;
-    for child in shell::children(handle) {
-        // SAFETY: a query that accepts any handle value.
-        if !unsafe { IsWindowVisible(child) }.as_bool() || own(child) {
-            continue;
-        }
-        let mut r = RECT::default();
-        // SAFETY: `r` is writable; a window that is gone makes the call fail.
-        unsafe { GetWindowRect(child, &mut r) }.map_err(|_| ProviderError::TargetGone)?;
+    foreign.extend(foreign_children(handle, &own)?);
+    for r in foreign {
         image.blank(
             i64::from(r.left) - i64::from(frame.left),
             i64::from(r.top) - i64::from(frame.top),
@@ -190,6 +187,22 @@ pub(super) fn picture(handle: HWND, own: impl Fn(HWND) -> bool) -> Result<Rgb, P
         return Err(ProviderError::TargetGone);
     }
     Ok(image)
+}
+
+/// Where the visible windows inside `handle` that are not its application's are now.
+fn foreign_children(handle: HWND, own: &impl Fn(HWND) -> bool) -> Result<Vec<RECT>, ProviderError> {
+    let mut found = Vec::new();
+    for child in shell::children(handle) {
+        // SAFETY: a query that accepts any handle value.
+        if !unsafe { IsWindowVisible(child) }.as_bool() || own(child) {
+            continue;
+        }
+        let mut r = RECT::default();
+        // SAFETY: `r` is writable; a window that is gone makes the call fail.
+        unsafe { GetWindowRect(child, &mut r) }.map_err(|_| ProviderError::TargetGone)?;
+        found.push(r);
+    }
+    Ok(found)
 }
 
 pub(super) fn capture(

@@ -653,15 +653,11 @@ impl Conn {
         if parts.is_empty() {
             return Ok(());
         }
-        let gc = self.conn.generate_id().map_err(gone)?;
-        self.conn
-            .create_gc(gc, pixmap, &CreateGCAux::new().foreground(pixel))
-            .map_err(gone)?
-            .check()
-            .map_err(gone)?;
-        let rectangles: Vec<Rectangle> = parts
+        // A part left unpainted would keep another program's pixels, so a part the server
+        // cannot be told to paint refuses the picture.
+        let rectangles = parts
             .iter()
-            .filter_map(|p| {
+            .map(|p| {
                 Some(Rectangle {
                     x: i16::try_from(p.x0 + border).ok()?,
                     y: i16::try_from(p.y0 + border).ok()?,
@@ -669,7 +665,14 @@ impl Conn {
                     height: u16::try_from(p.height()).ok()?,
                 })
             })
-            .collect();
+            .collect::<Option<Vec<Rectangle>>>()
+            .ok_or(ProviderError::TargetGone)?;
+        let gc = self.conn.generate_id().map_err(gone)?;
+        self.conn
+            .create_gc(gc, pixmap, &CreateGCAux::new().foreground(pixel))
+            .map_err(gone)?
+            .check()
+            .map_err(gone)?;
         let filled = self
             .conn
             .poly_fill_rectangle(pixmap, gc, &rectangles)
