@@ -16,7 +16,8 @@ use dewee_desktop_control::{
     BackgroundReason, BackgroundSupport, Bounds, Clock, DesktopProvider, DisplayId, DisplayInfo,
     FakeProvider, Hook, LiveDisplays, LiveTakeover, TakeoverSupport,
 };
-use dewee_device_broker::{LaneState, StopLane, CONSENT_TTL_MS, MAX_CONSENTS};
+use dewee_device_broker::StopLane;
+use dewee_device_broker::{LaneState, CONSENT_TTL_MS, MAX_CONSENTS};
 use dewee_device_host::broker::StopSwitch;
 use dewee_device_host::host::{run, spawn_reader, Event, Exit, HostOptions, ProviderSetup};
 use dewee_device_host::install_key::{SecretStore, SecretStoreError};
@@ -1632,65 +1633,6 @@ fn a_cancelled_command_never_starts_and_a_revoked_grant_stops_authorizing() {
         ),
     );
     refused(&outcome, "grant_revoked");
-    broker.finish();
-}
-
-#[test]
-fn a_revoke_from_the_gateway_ends_the_command_that_is_running() {
-    let lane: Arc<OnceLock<Arc<StopLane>>> = Arc::default();
-    let interrupted = Arc::new(AtomicBool::new(false));
-    let (running, started) = mpsc::channel::<()>();
-    let mut provider = FakeProvider::default();
-    let (watched, seen) = (Arc::clone(&lane), Arc::clone(&interrupted));
-    // A long action, which a provider ends between two events once the lane is paused.
-    provider.during_input = Some(Hook(Box::new(move || {
-        let _ = running.send(());
-        let until = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < until {
-            if watched
-                .get()
-                .is_some_and(|l| l.state() != LaneState::Running)
-            {
-                seen.store(true, Ordering::SeqCst);
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    })));
-    let (mut broker, _gateway, mut peer, _key) = attached(provider);
-    let _ = lane.set(broker.switch.interrupt_lane());
-    let grant_id = grant(
-        &mut broker,
-        &mut peer,
-        1,
-        "control",
-        json!(["keyboard.type"]),
-        GENERATION,
-    );
-    peer.event(
-        "computer.command",
-        command(
-            "cmd-1",
-            &grant_id,
-            "control",
-            "keyboard.type",
-            json!({"text": "a long text"}),
-            EPOCH,
-            GENERATION,
-        ),
-    );
-    started.recv_timeout(WAIT).expect("the command runs");
-    peer.event(
-        "computer.grant.revoked",
-        json!({"grant_id": grant_id, "device_id": DEVICE, "reason": "grant_revoked"}),
-    );
-    broker.expect(&mut Some(&mut peer), |l| {
-        l["type"] == "state" && l.get("active_grant").is_none()
-    });
-    assert!(
-        interrupted.load(Ordering::SeqCst),
-        "the running command was not interrupted"
-    );
     broker.finish();
 }
 
@@ -3539,5 +3481,64 @@ fn input_is_held_while_the_host_shows_another_brokers_prompt() {
     });
     let outcome = send(&mut peer, "cmd-3", "keyboard.type", json!({"text": "y"}));
     assert_eq!(outcome["status"], "succeeded", "{outcome}");
+    broker.finish();
+}
+
+#[test]
+fn a_revoke_from_the_gateway_ends_the_command_that_is_running() {
+    let lane: Arc<OnceLock<Arc<StopLane>>> = Arc::default();
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let (running, started) = mpsc::channel::<()>();
+    let mut provider = FakeProvider::default();
+    let (watched, seen) = (Arc::clone(&lane), Arc::clone(&interrupted));
+    // A long action, which a provider ends between two events once the lane is paused.
+    provider.during_input = Some(Hook(Box::new(move || {
+        let _ = running.send(());
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until {
+            if watched
+                .get()
+                .is_some_and(|l| l.state() != LaneState::Running)
+            {
+                seen.store(true, Ordering::SeqCst);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    })));
+    let (mut broker, _gateway, mut peer, _key) = attached(provider);
+    let _ = lane.set(broker.switch.interrupt_lane());
+    let grant_id = grant(
+        &mut broker,
+        &mut peer,
+        1,
+        "control",
+        json!(["keyboard.type"]),
+        GENERATION,
+    );
+    peer.event(
+        "computer.command",
+        command(
+            "cmd-1",
+            &grant_id,
+            "control",
+            "keyboard.type",
+            json!({"text": "a long text"}),
+            EPOCH,
+            GENERATION,
+        ),
+    );
+    started.recv_timeout(WAIT).expect("the command runs");
+    peer.event(
+        "computer.grant.revoked",
+        json!({"grant_id": grant_id, "device_id": DEVICE, "reason": "grant_revoked"}),
+    );
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "state" && l.get("active_grant").is_none()
+    });
+    assert!(
+        interrupted.load(Ordering::SeqCst),
+        "the running command was not interrupted"
+    );
     broker.finish();
 }
