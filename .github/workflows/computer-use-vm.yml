@@ -118,8 +118,11 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- sh -c
           'openbox >/dev/null 2>&1 & sleep 2;
           exec target/debug/examples/selftest-linux'
-      - name: Element lanes
-        if: ${{ !cancelled() }}
+      # Element actions on two applications at once, through the broker's own loop: one that
+      # hangs holds up no other, the person is not disturbed, and the stop ends both.
+      - name: Element lanes on two applications
+        if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
+        working-directory: crates
         timeout-minutes: 15
         env:
           DEWEE_SELFTEST: "1"
