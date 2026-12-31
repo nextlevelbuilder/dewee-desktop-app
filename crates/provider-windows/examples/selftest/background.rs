@@ -99,6 +99,18 @@ fn outcome(result: Result<ActionOutput, RunError>) -> String {
     }
 }
 
+const PROBES: &[&str] = &[
+    "uia-invoke",
+    "post-bm-click",
+    "post-wm-command",
+    "uia-legacy",
+    "uia-toggle",
+    "bm-click-box",
+    "uia-select",
+    "uia-set-value",
+    "wm-settext",
+];
+
 impl Runner {
     fn elements(&mut self, scope: &Scope, args: Value) -> Result<Vec<ElementView>, String> {
         match self.send(scope, "elements.find", args) {
@@ -582,14 +594,35 @@ impl Runner {
             "selftest: foreground lock timeout was {timeout:?} ms, now {:?} (set: {unlocked})",
             foreground_lock_timeout()
         );
+        for method in PROBES {
+            let _ = self.focus();
+            Self::settle();
+            let before = (desktop_sample(), second.status());
+            let result = dewee_provider_windows::win::probe(second.window, method);
+            std::thread::sleep(Duration::from_millis(600));
+            let after = (desktop_sample(), second.status());
+            println!(
+                "selftest: probe {method}: {result}; foreground moved {}, focus {:?} -> {:?}, \
+                 status {:?} -> {:?}",
+                before.0.foreground != after.0.foreground,
+                before.0.focus,
+                after.0.focus,
+                before.1,
+                after.1
+            );
+        }
+        let _ = self.focus();
+        Self::settle();
         let step = self.background_find(&app);
         record("background elements.find", to_outcome(step));
         let step = self.background_actions(&app, &second);
         record("background press and set value", to_outcome(step));
         let step = self.background_while_typing(&app, &second);
         record("background while the person types", to_outcome(step));
-        // Their typing counts for a few seconds too.
+        // Their typing counts for a few seconds too, and as a takeover for the next
+        // foreground command, so they hand control back.
         std::thread::sleep(Duration::from_millis(3_500));
+        self.resume();
         let step = self.background_password(&app, &second);
         record("background password field", to_outcome(step));
         let step = self.background_modal(&app, &second);
