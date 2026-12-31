@@ -27,6 +27,10 @@ const FIND_TIME: Duration = Duration::from_secs(3);
 /// another.
 const CONTEXT_NODES: usize = 40;
 const CONTEXT_CHARS: usize = 200;
+/// How often, and how long apart, a new value is read back: web content applies it after
+/// the call returns.
+const SETTLE_CHECKS: u32 = 25;
+const SETTLE_POLL_MS: u64 = 20;
 /// The most elements remembered, more than the broker keeps ids for.
 pub(crate) const MAX_HELD: usize = 2_000;
 
@@ -636,6 +640,12 @@ impl<B: Backend> MacProvider<B> {
             }
             chain.push(parent);
         }
+        // Nothing inside a secure field is looked at, also one that became secure since.
+        for &ancestor in &chain[1..] {
+            if is_secure(tree.info(ancestor).map_err(fault)?) {
+                return Err(ProviderError::TargetGone);
+            }
+        }
         let window = chain[chain.len() - 1];
         let windows = tree.ax.windows(held.pid).map_err(fault)?;
         if !windows.contains(&window) {
@@ -714,10 +724,20 @@ impl<B: Backend> MacProvider<B> {
         ax.set_value(element, value).map_err(effect_fault)?;
         // An application may accept the call and keep or reformat the old value: only the
         // value read back says it was replaced.
-        match ax.value(element) {
-            Some(AxValue::Text(now)) if now == value => Ok(()),
-            _ => Err(ProviderError::FailedAfterStart),
+        for _ in 0..SETTLE_CHECKS {
+            let ax = self
+                .backend
+                .accessibility()
+                .ok_or(ProviderError::FailedAfterStart)?;
+            if matches!(ax.value(element), Some(AxValue::Text(now)) if now == value) {
+                return Ok(());
+            }
+            if self.interrupted() {
+                break;
+            }
+            self.backend.sleep_ms(SETTLE_POLL_MS);
         }
+        Err(ProviderError::FailedAfterStart)
     }
 
     /// True when `app` is in front or was a moment ago, or the person's pointer is on one of

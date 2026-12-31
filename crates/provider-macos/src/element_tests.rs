@@ -7,7 +7,7 @@ use crate::ax::{AxFault, AxInfo, AxNode, AxTree, AxValue, ScreenWindow};
 use dewee_desktop_control::{
     BackgroundReason, ElementAction, ElementRole, TakeoverSupport, WindowId,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
@@ -40,6 +40,9 @@ pub(super) struct FakeTree {
     values_read: RefCell<Vec<AxNode>>,
     /// The application accepts a new value and keeps the old one.
     ignores_values: bool,
+    /// The application shows a new value only once it has been read this many times.
+    late_by: Cell<u32>,
+    late: RefCell<Option<(AxNode, String)>>,
     effect_fault: Option<AxFault>,
 }
 
@@ -152,6 +155,13 @@ impl AxTree for FakeTree {
     }
     fn value(&mut self, node: AxNode) -> Option<AxValue> {
         self.values_read.borrow_mut().push(node);
+        if self.late_by.get() == 0 {
+            if let Some((node, value)) = self.late.borrow_mut().take() {
+                self.nodes.get_mut(&node).unwrap().value = Some(AxValue::Text(value));
+            }
+        } else {
+            self.late_by.set(self.late_by.get() - 1);
+        }
         self.node(node).ok()?.value.clone()
     }
     fn children(&mut self, node: AxNode, max: usize) -> Result<(Vec<AxNode>, bool), AxFault> {
@@ -173,7 +183,9 @@ impl AxTree for FakeTree {
     }
     fn set_value(&mut self, node: AxNode, value: &str) -> Result<(), AxFault> {
         self.set.push((node, value.into()));
-        if !self.ignores_values {
+        if self.late_by.get() > 0 {
+            *self.late.borrow_mut() = Some((node, value.into()));
+        } else if !self.ignores_values {
             self.nodes.get_mut(&node).unwrap().value = Some(AxValue::Text(value.into()));
         }
         self.effect_fault.map_or(Ok(()), Err)
@@ -320,6 +332,24 @@ fn a_secure_field_is_marked_and_its_value_never_read_or_set() {
     let t = tree(&mut p);
     assert_eq!(*t.values_read.borrow(), Vec::<AxNode>::new());
     assert!(t.set.is_empty() && t.pressed.is_empty());
+}
+
+#[test]
+fn nothing_inside_a_field_that_became_secure_is_read_under_an_old_handle() {
+    let mut t = FakeTree::new();
+    t.add(1, 2, info("AXGroup", "Vault"));
+    let code = t.add(2, 3, info("AXStaticText", "Code"));
+    code.value = Some(AxValue::Text("1234".into()));
+    let mut p = provider(t);
+    let code = named(&find(&mut p), "Code").handle;
+    let t = tree(&mut p);
+    t.nodes.get_mut(&2).unwrap().info.protected = true;
+    t.values_read.borrow_mut().clear();
+    assert_eq!(
+        p.read_element(&app(), &code),
+        Err(ProviderError::TargetGone)
+    );
+    assert!(tree(&mut p).values_read.borrow().is_empty());
 }
 
 #[test]
@@ -517,6 +547,9 @@ fn an_effect_is_reported_as_unknown_unless_it_is_seen_to_have_happened() {
         p.read_element(&app(), &title).unwrap().value.as_deref(),
         Some("Ti\u{1ebf}ng Vi\u{1ec7}t")
     );
+    // Applied a moment after the call returned. The reads before the call use two.
+    tree(&mut p).late_by.set(5);
+    p.set_element_value(&app(), &title, "later").unwrap();
     // Accepted, and the old value kept.
     tree(&mut p).ignores_values = true;
     assert_eq!(
