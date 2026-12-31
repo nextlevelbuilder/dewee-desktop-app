@@ -360,6 +360,12 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             reads_windows: host.broker.reads_windows(),
         };
         host.send(&ready).map_err(|_| Exit::Failed)?;
+        // A stop or pause kept from before this start is said at once: state is otherwise
+        // written only when it changes, and offline nothing would show the person that
+        // they have to resume.
+        if host.lane() != LaneReport::Running {
+            host.send_state().map_err(|_| Exit::Failed)?;
+        }
         Ok(host)
     }
 

@@ -108,6 +108,30 @@ async fn a_stop_stays_when_ending_its_access_starts_the_broker_afresh() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn turning_it_off_and_on_again_does_not_lift_a_stop() {
+    let mut h = harness(virtual_setup());
+    let broker = let_run(&mut h).await;
+    h.opt_in(false).await;
+    drop(broker);
+    // Stopped while no virtual broker runs, so no journal of its own holds the stop.
+    h.handle.send(Command::Stop);
+    h.opt_in(true).await;
+    let mut next = h.next_broker().await;
+    next.start().await;
+    assert_eq!(next.recv().await, json!({"type": "stop", "scope": "all"}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_of_the_desktop_before_its_broker_is_ready_is_not_lost() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.switch_on().await;
+    h.handle.send(Command::Stop);
+    settle().await;
+    broker.start().await;
+    assert_eq!(broker.recv().await, json!({"type": "stop", "scope": "all"}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_pause_stays_over_a_broker_that_ended_until_the_person_resumes() {
     let mut h = harness(virtual_setup());
     let mut broker = with_access(&mut h).await;
