@@ -17,7 +17,7 @@ use std::time::Duration;
 
 /// How long one question to an application may take, and an action or a new value, which an
 /// application carries out before it answers.
-const QUESTION_TIMEOUT: f32 = 0.5;
+const QUESTION_TIMEOUT: f32 = 1.0;
 const EFFECT_TIMEOUT: f32 = 2.0;
 
 /// The elements named so far. An [`AXUIElement`] compares equal to another for the same

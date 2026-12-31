@@ -932,6 +932,27 @@ fn in_use(e: &mut Elements, person: &str) -> Result<String, String> {
 /// The stop hotkey pressed at a random moment of a long search.
 fn stop_trials(report: &mut Report, e: &mut Elements, slot: &HotkeySlot) -> Result<(), String> {
     e.tell("bulk")?;
+    // An application busy laying its new buttons out does not answer, and the search says
+    // so. Wait for it.
+    let asked = Instant::now();
+    loop {
+        match e.run(
+            "elements.find",
+            json!({ "role": ElementRole::TextArea.as_str() }),
+        ) {
+            Ok(_) => break,
+            Err(RunError::Refused(FailureCode::TargetUnavailable))
+                if asked.elapsed() < Duration::from_secs(30) =>
+            {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            Err(err) => return Err(format!("elements.find {}", describe(err))),
+        }
+    }
+    report.note(format!(
+        "the application answered {:.1} s after it was given the buttons",
+        asked.elapsed().as_secs_f64()
+    ));
     let started = Instant::now();
     let (found, truncated) = match e.quietly(
         "elements.find",
