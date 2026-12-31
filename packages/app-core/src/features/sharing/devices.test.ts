@@ -225,3 +225,32 @@ describe("background actions", () => {
     expect(backgroundGap(row({ state: "offline", background_reason: "not_implemented" }))).toBeNull();
   });
 });
+
+describe("what a computer is doing and what waits there", () => {
+  const row = (extra: Record<string, unknown>) => toDeviceView({ kind: "desktop", id: "d1", name: "Box", state: "online", ...extra })!;
+
+  it("keeps a pause or stop and only counts above zero", () => {
+    const view = row({
+      control_state: "paused",
+      running_actions: 1,
+      queued_actions: 2,
+      pending_approvals: 3,
+      pending_access_requests: 4,
+    });
+    expect(view.held).toBe("paused");
+    expect(view.activity).toEqual({ running: 1, queued: 2, approvals: 3, accessRequests: 4 });
+    expect(row({ control_state: "stopped" }).held).toBe("stopped");
+  });
+
+  it("claims nothing for a running computer, an older server or a value it cannot read", () => {
+    for (const extra of [
+      {},
+      { control_state: "running" },
+      { control_state: "constructor", running_actions: 0, queued_actions: -1, pending_approvals: 1.5, pending_access_requests: "2" },
+    ]) {
+      const view = row(extra);
+      expect(view.held).toBeUndefined();
+      expect(view.activity).toBeUndefined();
+    }
+  });
+});

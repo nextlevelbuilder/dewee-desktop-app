@@ -1,6 +1,6 @@
 import { type Catalog, formatDateTime, type Locale, type Vars } from "@dewee/core";
 import { ariaKeyShortcut, Button, Chip, formatShortcut, Icon, spokenShortcut } from "@dewee/ui";
-import { type ReactNode, useCallback, useId, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useLocale, useRuntime, useT } from "../../runtime";
 import { ToggleRow } from "../../screens/settings/appearance-section";
 import { STOP_SHORTCUT } from "../../shell/device-control";
@@ -9,6 +9,7 @@ import { useLaneStopShortcut } from "./controls";
 import {
   type ComputerUseGrant,
   type ComputerUseHost,
+  type ComputerUseLiveGrant,
   type ComputerUsePlatform,
   type ComputerUseView,
   type ComputerUseVirtualScreen,
@@ -246,6 +247,7 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
     setOpen(false);
   }
   const screen = view.virtualScreen?.status === "running" ? view.virtualScreen : undefined;
+  const access = useEndAccess(host, view.grants, screen?.grants, bar);
   // One window tells of both, so a notice the computer's own line already says is not repeated.
   const screenIndicator =
     screen && !screen.stopped && !(screen.indicator === view.indicator && !view.stopped) ? screen.indicator : undefined;
@@ -272,7 +274,12 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
                 ? t("relayOffline")
                 : t("barReady");
   return (
-    <section ref={bar} className={`cu-statusbar cu-host-bar${compact ? " cu-host-bar-compact" : ""}`} aria-label={t("barLabel")}>
+    <section
+      ref={bar}
+      tabIndex={-1}
+      className={`cu-statusbar cu-host-bar${compact ? " cu-host-bar-compact" : ""}`}
+      aria-label={t("barLabel")}
+    >
       <span className="col" style={{ gap: 2, flex: "1 1 220px", minWidth: 0 }}>
         {/* One status region in every layout, holding the state, so each change is announced. */}
         <span className="col" style={{ gap: 2 }} role="status">
@@ -304,6 +311,8 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
             {t("resumeVirtual")}
           </Button>
         )}
+        {/* Before Pause and Stop, so both keep their place. */}
+        {access.button}
         {/* One button whose label changes, so it keeps focus. */}
         <Button small onClick={() => (view.stopped || view.paused ? host.resume() : host.pause())}>
           {t(view.stopped || view.paused ? "resume" : "pause")}
@@ -331,6 +340,7 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
           </Button>
         )}
       </span>
+      {access.list}
       {/* Below Stop, so Stop keeps its place. */}
       <KeepAwakeBarButton host={host} view={view} />
       {grantFailed && (
@@ -345,6 +355,82 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
       )}
     </section>
   );
+}
+
+/**
+ * Ending one grant: a button for the only live one, or one that opens the list to choose from.
+ * The host ends it at once; the row stays, as "Ending…", until the host's list drops it. It
+ * can only take access away, so it asks no confirmation.
+ */
+function useEndAccess(
+  host: ComputerUseHost,
+  computer: readonly ComputerUseLiveGrant[] | undefined,
+  virtual: readonly ComputerUseLiveGrant[] | undefined,
+  bar: { current: HTMLElement | null },
+): { button: ReactNode; list: ReactNode } {
+  const t = useT(computerUseMessages);
+  const locale = useLocale();
+  const listId = useId();
+  const [open, setOpen] = useState(false);
+  const [ending, setEnding] = useState<ReadonlySet<string>>(new Set());
+  const rows = host.stopGrant
+    ? [
+        ...(computer ?? []).map((grant) => ({ grant, scope: "barScopeComputer" as const })),
+        ...(virtual ?? []).map((grant) => ({ grant, scope: "barScopeVirtual" as const })),
+      ]
+    : [];
+  // A list opened once does not open by itself when a second grant arrives later.
+  if (open && rows.length < 2) setOpen(false);
+  const live = rows.map((r) => r.grant.grantId).join(" ");
+  useEffect(() => {
+    const ids = new Set(live.split(" "));
+    if (![...ending].some((id) => !ids.has(id))) return;
+    setEnding(new Set([...ending].filter((id) => ids.has(id))));
+    // The pressed button left with its grant: keep the keyboard on the bar.
+    if (document.activeElement === document.body) bar.current?.focus();
+  }, [live, ending, bar]);
+  const endButton = (grantId: string, describedBy?: string) => {
+    const pending = ending.has(grantId);
+    return (
+      <Button
+        small
+        aria-disabled={pending || undefined}
+        aria-describedby={describedBy}
+        onClick={() => {
+          if (pending) return;
+          setEnding(new Set(ending).add(grantId));
+          host.stopGrant?.(grantId);
+        }}
+      >
+        {t(pending ? "ending" : "endAccess")}
+      </Button>
+    );
+  };
+  const only = rows.length === 1 ? rows[0] : undefined;
+  if (only) return { button: endButton(only.grant.grantId), list: null };
+  if (rows.length === 0) return { button: null, list: null };
+  return {
+    button: (
+      <Button small onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={listId}>
+        {t("endAccessChoose")}
+      </Button>
+    ),
+    list: (
+      <ul id={listId} className="cu-access" aria-label={t("accessList")} hidden={!open}>
+        {rows.map(({ grant, scope }) => {
+          const lineId = `${listId}-${grant.grantId}`;
+          return (
+            <li key={grant.grantId} className="row wrap s13">
+              <span id={lineId} className="grow">
+                {grantLine({ ...grant, liveGrants: 1, liveAgents: 1 }, locale, t, scope)}
+              </span>
+              {endButton(grant.grantId, lineId)}
+            </li>
+          );
+        })}
+      </ul>
+    ),
+  };
 }
 
 /**

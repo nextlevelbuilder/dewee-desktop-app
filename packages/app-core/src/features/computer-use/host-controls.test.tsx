@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { createCapabilities, createFixtureTransport, createPreferences, DEMO_CAPABILITIES, type Locale, memoryStorage } from "@dewee/core";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Platform, type Runtime, RuntimeProvider } from "../../runtime";
@@ -36,6 +36,7 @@ class TestHost implements ComputerUseHost {
   setOptIn = vi.fn(async (on: boolean) => this.set({ optIn: on }));
   setVirtualScreen = vi.fn(async (on: boolean) => this.set({ virtualScreen: { ...VIRTUAL_OFF, optIn: on } }));
   stop = vi.fn();
+  stopGrant = vi.fn();
   pause = vi.fn(() => this.set({ paused: true, pausedBy: "person" }));
   resume = vi.fn();
   retry = vi.fn();
@@ -631,6 +632,99 @@ describe("the stop bar", () => {
     expect(said("en", {})).not.toContain("small window");
     // Nothing can run, so there is no access to miss.
     expect(said("en", { indicator: "not-shown", stopped: true })).not.toContain("small window");
+  });
+});
+
+describe("ending one grant from the stop bar", () => {
+  const grant = (grantId: string, agentName: string, resource = "desktop:dev-1") => ({
+    grantId,
+    agentId: `agent-${grantId}`,
+    agentName,
+    mode: { access: "control", presence: "background" },
+    resource,
+    actions: ["elements.press"],
+    expiresAtMs: Date.now() + 600_000,
+  });
+  const active = (grants: ReturnType<typeof grant>[]) => ({
+    ...grants[0]!,
+    liveGrants: grants.length,
+    liveAgents: grants.length,
+  });
+  const withGrants = (...grants: ReturnType<typeof grant>[]) => ({ ...RUNNING, activeGrant: active(grants), grants });
+
+  it("ends the only grant with one press, and keeps the keyboard on the bar once it is gone", () => {
+    const host = new TestHost(withGrants(grant("g-1", "Bot")));
+    mount(<ComputerUseBar host={host} />, { host });
+    const end = screen.getByRole("button", { name: "End access" });
+    end.focus();
+    fireEvent.click(end);
+    expect(host.stopGrant).toHaveBeenCalledWith("g-1");
+    expect(host.stop).not.toHaveBeenCalled();
+    // Until the host says it is gone, a second press sends nothing.
+    fireEvent.click(screen.getByRole("button", { name: "Ending…" }));
+    expect(host.stopGrant).toHaveBeenCalledTimes(1);
+    act(() => host.set({ activeGrant: undefined, grants: undefined }));
+    expect(screen.queryByRole("button", { name: /End/ })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("region", { name: "Computer Use" }));
+  });
+
+  it("lists several, the virtual screen's among them, and ends the chosen one", () => {
+    const host = new TestHost({
+      ...withGrants(grant("g-1", "Bot"), grant("g-2", "Scribe", "clipboard:dev-1")),
+      virtualScreen: {
+        optIn: true,
+        status: "running",
+        stopped: false,
+        paused: false,
+        activeGrant: active([grant("g-3", "Painter")]),
+        grants: [grant("g-3", "Painter")],
+      },
+    });
+    mount(<ComputerUseBar host={host} />, { host });
+    const open = screen.getByRole("button", { name: "End access…" });
+    expect(open.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("list")).toBeNull();
+    fireEvent.click(open);
+    const rows = screen.getAllByRole("listitem");
+    expect(rows).toHaveLength(3);
+    expect(rows[2]!.textContent).toContain("Painter");
+    expect(rows[2]!.textContent).toContain("the virtual screen");
+    expect(rows[0]!.textContent).not.toContain("permissions are active");
+    fireEvent.click(within(rows[1]!).getByRole("button", { name: "End access" }));
+    expect(host.stopGrant.mock.calls).toEqual([["g-2"]]);
+    // The others can still be ended while this one is ending.
+    expect(within(rows[0]!).getByRole("button", { name: "End access" })).toBeTruthy();
+    act(() => host.set(withGrants(grant("g-1", "Bot"))));
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+  });
+
+  it("offers nothing where the host cannot end one grant or does not list them", () => {
+    const listless = new TestHost({ ...RUNNING, activeGrant: active([grant("g-1", "Bot")]) });
+    mount(<ComputerUseBar host={listless} />, { host: listless });
+    expect(screen.queryByRole("button", { name: /End/ })).toBeNull();
+    cleanup();
+    const unable = new TestHost(withGrants(grant("g-1", "Bot")));
+    (unable as ComputerUseHost).stopGrant = undefined;
+    mount(<ComputerUseBar host={unable} />, { host: unable });
+    expect(screen.queryByRole("button", { name: /End/ })).toBeNull();
+  });
+
+  it("speaks Vietnamese", () => {
+    const host = new TestHost(withGrants(grant("g-1", "Bot"), grant("g-2", "Scribe")));
+    mount(<ComputerUseBar host={host} />, { host, locale: "vi" });
+    fireEvent.click(screen.getByRole("button", { name: "Kết thúc quyền…" }));
+    expect(screen.getByRole("list", { name: "Quyền đang hiệu lực" })).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Kết thúc quyền" })).toHaveLength(2);
+  });
+
+  it("reads the listed grants from the host's view, dropping any it cannot read", () => {
+    const view = parseComputerUseView({
+      optIn: true,
+      status: "running",
+      grants: [grant("g-1", "Bot"), { ...grant("g-2", "Bot"), grantId: "" }, { grantId: "g-3" }],
+    });
+    expect(view?.grants?.map((g) => g.grantId)).toEqual(["g-1"]);
+    expect(parseComputerUseView({ optIn: true, status: "running" })?.grants).toBeUndefined();
   });
 });
 

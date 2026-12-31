@@ -92,6 +92,10 @@ export const computerUseMessages = defineMessages({
     "grantFailed.not-created": "Your approval didn’t take effect, so the agent can’t use this computer yet. Ask the agent to try again.",
     "grantFailed.approve-again": "Computer Use access needs approving again. Ask the agent to try again.",
     dismiss: "Dismiss",
+    endAccess: "End access",
+    endAccessChoose: "End access…",
+    ending: "Ending…",
+    accessList: "Access that is active now",
     keepAwake: "Keep this computer awake while an agent is working",
     keepAwakeHint:
       "Off by default, and only for one session of an agent’s access. The computer does not sleep or lock itself, so it stays unlocked while you are away, until the time you choose. Stop, locking the screen or the end of the access turns it off.",
@@ -229,6 +233,10 @@ export const computerUseMessages = defineMessages({
     "grantFailed.not-created": "Quyền bạn vừa cho phép chưa có hiệu lực nên agent chưa dùng được máy tính này. Hãy nhờ agent thử lại.",
     "grantFailed.approve-again": "Cần cho phép lại quyền điều khiển máy tính. Hãy nhờ agent thử lại.",
     dismiss: "Đóng",
+    endAccess: "Kết thúc quyền",
+    endAccessChoose: "Kết thúc quyền…",
+    ending: "Đang kết thúc…",
+    accessList: "Quyền đang hiệu lực",
     keepAwake: "Giữ máy này thức khi agent đang làm việc",
     keepAwakeHint:
       "Mặc định tắt, và chỉ cho một phiên agent được cấp quyền. Máy không tự ngủ hay tự khoá, nên vẫn mở khoá khi bạn rời đi, cho đến hết thời gian bạn chọn. Bấm Dừng, khoá màn hình hoặc khi quyền truy cập kết thúc thì chế độ này tắt.",

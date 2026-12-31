@@ -13,7 +13,9 @@ const TITLE = "dewee-e2e-target";
 export async function startDesktop({ workDir, logDir, env }) {
   const display = process.env.DEWEE_E2E_DISPLAY ?? ":97";
   if (existsSync(`/tmp/.X11-unix/X${display.slice(1)}`)) throw new Error(`display ${display} is already in use`);
-  start("Xvfb", [display, "-screen", "0", `${SCREEN.width}x${SCREEN.height}x24`, "-nolisten", "tcp"], {
+  // Without -noreset the server resets when its last client leaves, as the first `xdotool` does,
+  // and a window manager that connects meanwhile cannot open the display.
+  start("Xvfb", [display, "-screen", "0", `${SCREEN.width}x${SCREEN.height}x24`, "-nolisten", "tcp", "-noreset"], {
     env,
     log: `${logDir}/xvfb.log`,
   });

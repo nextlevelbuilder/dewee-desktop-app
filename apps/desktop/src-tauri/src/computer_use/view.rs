@@ -3,7 +3,7 @@
 
 use serde::Serialize;
 
-use super::wire::{ActiveGrant, Relay};
+use super::wire::{ActiveGrant, LiveGrant, Relay};
 
 /// Why Computer Use cannot run on this device now. Each is shown as unavailable while the
 /// rest of the app keeps working.
@@ -191,6 +191,9 @@ pub struct VirtualScreen {
     pub paused: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_grant: Option<ActiveGrant>,
+    /// Every live grant, so the person can end one of them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub grants: Vec<LiveGrant>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_activity: Option<LastActivity>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -211,6 +214,7 @@ impl VirtualScreen {
             stopped: view.stopped,
             paused: view.paused,
             active_grant: view.active_grant.clone(),
+            grants: view.grants.clone(),
             last_activity: view.last_activity.clone(),
             grant_failed: view.grant_failed,
             indicator: view.indicator,
@@ -242,6 +246,9 @@ pub struct ComputerUseView {
     pub certificate_refused: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_grant: Option<ActiveGrant>,
+    /// Every live grant, so the person can end one of them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub grants: Vec<LiveGrant>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_activity: Option<LastActivity>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -275,6 +282,7 @@ impl ComputerUseView {
             paused_by: None,
             certificate_refused: false,
             active_grant: None,
+            grants: Vec::new(),
             last_activity: None,
             grant_failed: None,
             indicator: None,
@@ -294,6 +302,7 @@ impl ComputerUseView {
         self.paused_by = None;
         self.certificate_refused = false;
         self.active_grant = None;
+        self.grants.clear();
         self.last_activity = None;
         self.grant_failed = None;
         self.indicator = None;

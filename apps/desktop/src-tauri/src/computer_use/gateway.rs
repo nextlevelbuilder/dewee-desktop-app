@@ -11,7 +11,8 @@ use tokio::sync::watch;
 
 use crate::auth::issuer::Issuer;
 use crate::auth::session::{
-    ClientError, ComputerEnrollment, ComputerTicket, Installation, SessionManager, SessionView,
+    ClientError, ComputerEnrollment, ComputerTicket, DeviceGrantRevokeRequest, Installation,
+    SessionManager, SessionView,
 };
 
 /// A future the supervisor can run on its own task.
@@ -69,6 +70,14 @@ pub trait Gateway: Send + Sync {
         &self,
         account_id: String,
         installation: Installation,
+    ) -> Pending<Result<(), GatewayFailure>>;
+    /// Revokes one of the person's grants for good, under the one `key` of their press. One
+    /// the server no longer has is done with.
+    fn revoke_grant(
+        &self,
+        workspace_id: String,
+        grant_id: String,
+        key: String,
     ) -> Pending<Result<(), GatewayFailure>>;
     /// A relay key for the device.
     fn ticket(
@@ -207,6 +216,27 @@ impl Gateway for SessionGateway {
                 // A removed member's installation is left to an owner or admin.
                 Err(e) if e.code == "TENANT_ACCESS_REVOKED" => Ok(()),
                 other => other.map_err(|e| failure_of(&e)),
+            }
+        })
+    }
+
+    fn revoke_grant(
+        &self,
+        workspace_id: String,
+        grant_id: String,
+        key: String,
+    ) -> Pending<Result<(), GatewayFailure>> {
+        let manager = self.manager.clone();
+        Box::pin(async move {
+            let request = DeviceGrantRevokeRequest {
+                workspace_id,
+                grant_id,
+                idempotency_key: key,
+            };
+            match manager.device_grant_revoke(&request).await {
+                Ok(_) => Ok(()),
+                Err(e) if e.code == "NOT_FOUND" => Ok(()),
+                Err(e) => Err(failure_of(&e)),
             }
         })
     }

@@ -5,7 +5,8 @@
 
 use super::process::Os;
 use super::wire::{
-    ActiveGrant, ApprovalPreview, ApprovalRequest, ConsentRequest, ElementTarget, Takeover,
+    ActiveGrant, ApprovalPreview, ApprovalRequest, ConsentRequest, ElementTarget, LiveGrant,
+    Takeover,
 };
 
 /// The app's language for the prompt.
@@ -260,6 +261,12 @@ pub(super) fn quoted_agent(name: &str, locale: Locale) -> String {
 
 /// `grant` as the stop bar shows it, with the agent's name made safe to put in quotes.
 pub fn shown_grant(mut grant: ActiveGrant) -> ActiveGrant {
+    grant.agent_name = grant.agent_name.as_deref().and_then(shown_name);
+    grant
+}
+
+/// A listed grant as the stop bar shows it, with the same care for the agent's name.
+pub fn shown_live_grant(mut grant: LiveGrant) -> LiveGrant {
     grant.agent_name = grant.agent_name.as_deref().and_then(shown_name);
     grant
 }
