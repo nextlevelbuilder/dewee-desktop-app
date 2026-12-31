@@ -22,7 +22,7 @@ Dewee Gateway authoritative for tenant, identity, delegation, ACL, policy, appro
 | Files | `crates/provider-files` on cap-std: one folder the person picks, opened as a directory handle; list, read and write below it only. See [Folder access](#folder-access) |
 | Desktop | Native providers on public OS APIs, reachable only through the broker's policy path. Cua Driver and computer-use-rs NO-GO as bundled dependencies |
 | macOS | ScreenCaptureKit capture, CGEvent input, AX semantics where useful; Screen Recording and Accessibility granted by the person in System Settings; no private SPI or self-approved prompts |
-| Windows | GDI and `PrintWindow` capture, `SendInput`, low-level hooks for takeover and a registered stop hotkey in `crates/provider-windows` ([what it does and refuses](../crates/README.md)). Linked into the broker on Windows, which beta builds bundle; public-beta and stable Windows builds carry no broker. UI Automation is used only to refuse password fields; semantic control and the Job Object kill path of the P0 sketch are not built |
+| Windows | GDI and `PrintWindow` capture, `SendInput`, low-level hooks for takeover and a registered stop hotkey in `crates/provider-windows` ([what it does and refuses](../crates/README.md)). Linked into the broker on Windows, which beta builds bundle; public-beta and stable Windows builds carry no broker. UI Automation refuses password fields and reads the elements of the [background element actions](#windows-provider) on classic Win32 controls; semantic control of other toolkits and the Job Object kill path of the P0 sketch are not built |
 | Linux | Wayland: xdg-desktop-portal RemoteDesktop and ScreenCast (compositor consent, PipeWire frames). X11: XTest plus capture behind in-app consent. AT-SPI semantics optional |
 | Alternatives | DSH lifecycle reference, not runtime. A Cua sidecar needs the hardening in ADR 0007 and a new owner decision |
 
@@ -150,7 +150,7 @@ Start serialized; enable parallel control only after proof of provider/resource 
 
 ## Background element actions
 
-The first stage of collaborative mode: an agent works on the buttons and fields of one application through the platform's accessibility interface while the person keeps using the computer. The contract is ADR-039 §13 in the Gateway repository, copied here as fixtures. **No platform provider offers it yet**, so every installation declares nothing, the Gateway answers agents `unsupported_environment`, and nothing falls back to the pointer, the keyboard or the foreground. Only the fake provider of `dewee-desktop-control` runs it, in tests.
+The first stage of collaborative mode: an agent works on the buttons and fields of one application through the platform's accessibility interface while the person keeps using the computer. The contract is ADR-039 §13 in the Gateway repository, copied here as fixtures. **Of the platform providers, the [Windows one](#windows-provider) offers it**, for classic Win32 controls only; an installation without a provider that does declares nothing, the Gateway answers agents `unsupported_environment`, and nothing falls back to the pointer, the keyboard or the foreground.
 
 | Action | Access | What it does |
 |---|---|---|
@@ -197,9 +197,27 @@ Rules for all of them:
 |---|---|---|
 | macOS | Accessibility (`AXUIElement`): `AXUIElementPerformAction` with `kAXPressAction`, setting `kAXValueAttribute` | Which applications come forward on their own when pressed; secure text fields; apps that expose a tree only while active |
 | Linux | AT-SPI2 over the accessibility bus: the `Action`, `EditableText` and `Value` interfaces | Toolkits without a tree or with the bus off; X11 and Wayland both, since AT-SPI does not use the display server for this |
-| Windows | UI Automation: `InvokePattern` and `ValuePattern` | Which controls take the foreground when invoked; elevated windows; UWP and Chromium trees |
+| Windows | UI Automation to read, the controls' own messages to act ([why](#windows-provider)) | Which controls take the foreground when invoked; elevated windows; UWP and Chromium trees |
 
 A provider is done when, on a real machine, the foreground window, pointer position and clipboard are unchanged after every action (sampled before and after), the person can keep typing in another application throughout, and stop takes effect within 250 ms at the 95th percentile.
+
+### Windows provider
+
+`crates/provider-windows` (`src/provider/elements.rs` decides, `src/win/elements.rs` reads with UI Automation and acts with the controls' own messages). An element is a control that has a window of its own, or a top-level window, of a classic Win32 class: push button, check box, radio button, edit, rich edit, static text, combo box, list, list view, tree view, tab strip, slider, link and dialog. This follows ADR 0007: the semantic path stays off WPF, WinUI, UWP, browser, Electron and WebView2 content, and an application with no classic control is `unsupported_environment`. An elevated broker offers nothing, and press and set value need the stop hotkey.
+
+| Rule | How |
+|---|---|
+| A handle names one object | The window it is in, its window handle, process, thread, control id and class. A control that was destroyed, or whose handle Windows gave to another, is `target_unavailable` |
+| Behind a dialog | A control is not enabled, and is not acted on, when it or a window around it is disabled, when an owner of its window is disabled and its window is not that owner's newest popup, or when UI Automation reports a modal window over it |
+| Password fields | UI Automation's `IsPassword`, the edit control's password style, or a password character; when UI Automation cannot say, the field counts as one. The value is never read, and press and set value are `secure_input` |
+| Press | On push buttons, check boxes and radio buttons: the parent gets `WM_COMMAND` with `BN_CLICKED`, after the check mark is set for an automatic check box or radio button. Only where UI Automation takes the control for a classic one, and only when the parent belongs to the same process as the control; the other radio buttons of a group are cleared under the same rule. Split buttons are not pressed (a menu takes the keyboard) |
+| Set value | `WM_SETTEXT` on edit controls that are not read-only. A single line refuses a line break |
+| A press that brings the application forward | Windows cannot be told beforehand. The foreground is watched for 200 ms after each action; when the application came forward and the person did not bring it, the outcome is unknown and that control is not offered for press again while the broker runs. The foreground is not taken back |
+| The person comes first | The application is `busy` while it is in front, was in front while they used the mouse or keyboard in the last 3 seconds, while their pointer is over it and they moved it, and when any of this cannot be told |
+
+UI Automation is not used to act. On a hosted Windows 11 runner `Invoke`, `Toggle`, `Select` and `SetValue` each brought the classic fixture to the front, the three tried with the foreground lock at its longest included: the pattern sets the focus on the element first. The P0 measurement behind ADR 0007 used a fixture created with `WS_EX_NOACTIVATE`, so it did not show this.
+
+Limits, each of which refuses or lists nothing: items inside lists, trees, tab strips and menus are positions, not objects, so they are not elements; rich edit values are read but not set; only windows `windows.list` reports; a button that acts on mouse input rather than `BN_CLICKED` does nothing when pressed; setting a value sends no typing, and a multi-line edit does not tell its application that it changed; an application's own code runs on a press and can still come forward once, or open a menu or window over the person's; one find walks for at most 3 seconds, so a window with many controls is listed in part and marked truncated (narrow it by window or role). Run on a hosted Windows virtual machine only (`examples/selftest-windows.rs`), not on a person's computer.
 
 ## Fully configurable governance
 

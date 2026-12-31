@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const TIMEOUT_MS: u32 = 1000;
 
 /// A client of UI Automation whose calls give up after [`TIMEOUT_MS`].
-fn automation() -> Option<IUIAutomation2> {
+pub(super) fn automation() -> Option<IUIAutomation2> {
     // SAFETY: joins this thread to the multithreaded apartment; a thread that already chose
     // another model keeps it, and UI Automation works from either.
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
