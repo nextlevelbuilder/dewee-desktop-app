@@ -5,7 +5,9 @@
 //! fails the step.
 
 use super::{press_stop, Fixture, HotkeySlot, Session, ANSWER_WITHIN};
-use crate::common::{ms, trials, Load, Outcome, Report, Rng, StopRun, EMOJI, VIETNAMESE_NFD};
+use crate::common::{
+    ms, trials, AfterStop, Load, Outcome, Report, Rng, StopRun, EMOJI, VIETNAMESE_NFD,
+};
 use crate::macos::describe;
 use dewee_desktop_control::{
     ActionOutput, AppId, DesktopProvider, ElementRole, ElementView, RunError,
@@ -1021,6 +1023,13 @@ fn stop_trials(report: &mut Report, e: &mut Elements, slot: &HotkeySlot) -> Resu
                     .ok()
                     .and_then(|at| *at)
                     .ok_or("the lane stopped without the hotkey")?;
+            let calls =
+                e.s.log
+                    .lock()
+                    .map(|l| l.calls.clone())
+                    .map_err(|e| e.to_string())?;
+            run.after_stop
+                .push(AfterStop::new(&calls, pressed, stopped, returned));
             run.to_lane.push(ms(pressed, stopped));
             run.to_return.push(ms(pressed, returned));
             run.to_last_input.push(0.0);

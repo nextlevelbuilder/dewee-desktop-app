@@ -7,7 +7,7 @@ use dewee_desktop_control::{
     DisplayId, DisplayInfo, KeyCombo, PixelPoint, TakeoverSupport, WindowId, WindowInfo,
 };
 use dewee_provider_shared::DRAG_STEPS;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 const FIXTURE: &str = "dev.dewee.fixture";
 const OTHER: &str = "com.example.other";
@@ -41,6 +41,13 @@ pub(super) struct TestBackend {
     focus_moves: Option<(usize, WindowId)>,
     /// After this many posted events, this lane stops, once.
     stop_after: Option<(usize, Arc<StopLane>)>,
+    /// This lane stops while keyboard focus is asked for.
+    stops_on_focus: Option<Arc<StopLane>>,
+    /// How often keyboard focus, an app's process and the window under a point were asked
+    /// for.
+    focus_queries: Cell<usize>,
+    pid_queries: Cell<usize>,
+    hit_queries: Cell<usize>,
     /// From this many posted events on, the person has used the mouse just now.
     person_after: Option<usize>,
     /// From this many posted events on, the watch for the person's input has ended.
@@ -186,6 +193,7 @@ impl Backend for TestBackend {
         Some(stack)
     }
     fn window_at(&self, at: OsPoint) -> Option<StackedWindow> {
+        self.hit_queries.set(self.hit_queries.get() + 1);
         if let Some(overridden) = &self.hit_override {
             return overridden.clone();
         }
@@ -193,6 +201,10 @@ impl Backend for TestBackend {
             .and_then(|stack| dewee_provider_shared::topmost_at(&stack, at).cloned())
     }
     fn keyboard_focus(&self) -> Option<KeyboardFocus> {
+        self.focus_queries.set(self.focus_queries.get() + 1);
+        if let Some(lane) = &self.stops_on_focus {
+            lane.stop();
+        }
         if self.focus_unreadable {
             return None;
         }
@@ -242,6 +254,7 @@ impl Backend for TestBackend {
         Ok(vec![1, 2, 3])
     }
     fn app_pid(&self, app: &AppId) -> Option<i32> {
+        self.pid_queries.set(self.pid_queries.get() + 1);
         if self.stopped_apps.contains(app) {
             return None;
         }
@@ -703,6 +716,37 @@ fn a_stop_that_lands_before_the_first_event_sends_nothing() {
         assert_eq!(r, Err(ProviderError::TargetGone));
         assert!(p.backend.posted.is_empty());
     }
+}
+
+#[test]
+fn no_query_starts_once_a_stop_has_landed() {
+    // Before the next typed piece: keyboard focus is not asked for again.
+    let lane = Arc::new(StopLane::new());
+    let mut p = MacProvider::new(TestBackend::new()).interrupt_on(Arc::clone(&lane));
+    p.backend.stop_after = Some((1, lane));
+    let r = p.perform(&type_text(&"a".repeat(45)), &[], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    assert_eq!(p.backend.focus_queries.get(), 1);
+
+    // Landed during the focus query: the focused app's process is not looked up after it.
+    let lane = Arc::new(StopLane::new());
+    let mut p = MacProvider::new(TestBackend::new()).interrupt_on(Arc::clone(&lane));
+    p.backend.stops_on_focus = Some(lane);
+    let r = p.perform(&type_text("a"), &[], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::TargetGone));
+    assert!(p.backend.posted.is_empty());
+    // The one lookup is of the constrained app, before the action.
+    assert_eq!(p.backend.pid_queries.get(), 1);
+
+    // Before a pointer event: the window under the point is not asked for.
+    let lane = Arc::new(StopLane::new());
+    let mut p = MacProvider::new(TestBackend::new()).interrupt_on(Arc::clone(&lane));
+    lane.stop();
+    let action = click(Button::Left, 1, vec![]);
+    let r = p.perform(&action, &[IN_FIXTURE], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::TargetGone));
+    assert_eq!(p.backend.hit_queries.get(), 0);
+    assert!(p.backend.posted.is_empty());
 }
 
 #[test]
