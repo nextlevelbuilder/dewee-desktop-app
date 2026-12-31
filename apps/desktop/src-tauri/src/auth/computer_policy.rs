@@ -7,6 +7,12 @@ use serde_json::{Map, Value};
 
 use super::session::{workspace_path, ClientError, SessionManager, NOT_SENT};
 
+/// The check says the server takes `computer_policy`, the scope of changing the policy. It is
+/// consented on its own, and only beside `workspace_controls`, which the server requires.
+pub(crate) fn server_knows_computer_policy_scope(meta: &Value) -> bool {
+    meta.pointer("/supports/computer_policy") == Some(&Value::Bool(true))
+}
+
 /// The most rules a workspace policy holds.
 const RULES_MAX: usize = 50;
 const TEXT_MAX: usize = 300;

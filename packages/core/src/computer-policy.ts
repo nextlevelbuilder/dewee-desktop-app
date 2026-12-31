@@ -5,9 +5,21 @@
  * (`auth/computer_policy.rs`). This module has no imports, so the Worker can apply the same rule
  * without bundling the rest of the core package.
  *
- * Served behind the `workspace_controls` scope, for the workspace owner or an admin only. There is
- * no version: a change states only what it changes, and the server validates it.
+ * Served behind the `workspace_controls` scope, for the workspace owner or an admin only; a change
+ * also needs the `computer_policy` scope. There is no version: a change states only what it changes,
+ * and the server validates it.
  */
+
+/**
+ * The scope of changing the policy, a consent of its own: the server takes it only together with
+ * `workspace_controls`, and a sign-in from before it can read the policy but not change it.
+ */
+export const COMPUTER_POLICY_SCOPE = "computer_policy";
+
+/** True when the server's check says it knows `computer_policy`. */
+export function serverKnowsComputerPolicyScope(meta: unknown): boolean {
+  return (meta as { supports?: { computer_policy?: unknown } } | null | undefined)?.supports?.computer_policy === true;
+}
 
 export const COMPUTER_POLICY_BODY_MAX = 48 * 1024;
 /** The most rules a workspace policy holds. */

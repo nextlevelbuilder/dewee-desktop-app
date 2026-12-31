@@ -155,12 +155,14 @@ function ReadProblem({ error, onRetry, busy }: { error: unknown; onRetry: () => 
   );
 }
 
-type Problem = "saveForbidden" | "saveScope" | "saveRefused" | "saveLimited" | "saveUnknown";
+type Problem = "saveForbidden" | "saveScope" | "saveGrantActive" | "saveRefused" | "saveLimited" | "saveUnknown";
 
 function problemOf(error: unknown): Problem {
   const code = relayCodeOf(error);
   if (code === "forbidden") return "saveForbidden";
   if (code === "scope_required") return "saveScope";
+  // The server takes no change while an agent can act on the person's computer. Nothing was saved.
+  if (code === "computer_grant_active") return "saveGrantActive";
   if (code === "invalid_request") return "saveRefused";
   if (code === "rate_limited") return "saveLimited";
   return "saveUnknown";

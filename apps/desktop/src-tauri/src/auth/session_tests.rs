@@ -1789,6 +1789,33 @@ async fn sign_in_asks_for_workspace_controls_only_when_told_and_the_server_knows
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn sign_in_asks_to_change_the_computer_policy_only_with_workspace_controls() {
+    let base = "workspaces chat computer work usage knowledge activity connectors devices search";
+    for (known, controls, expected) in [
+        (
+            json!(true),
+            true,
+            format!("{base} workspace_controls computer_policy"),
+        ),
+        (json!(true), false, base.to_string()),
+        (json!("true"), true, format!("{base} workspace_controls")),
+    ] {
+        let h = Harness::new(Browser::Approve).await;
+        let meta = json!({ "supports": { "workspace_search": true, "computer_policy": known } });
+        h.server.with(|s| s.meta = Some(meta));
+        h.manager
+            .begin("", "self-hosted", PageLocale::En, controls, |_| {}, |_| {})
+            .await
+            .unwrap();
+        assert_eq!(
+            h.server.with(|s| s.authorize_scopes.clone()),
+            vec![expected],
+            "{known} {controls}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_account_keeps_the_console_origin_its_server_named_at_sign_in() {
     let console = "https://console.acme.example";
     for (meta, kept) in [

@@ -11,6 +11,7 @@
 
 import { AGENTS_SCOPE, serverKnowsAgentsScope } from "@dewee/core/agent-change-routes";
 import { attachmentDisposition, dispositionFileName, MAX_FILE_BYTES, servedFileType } from "@dewee/core/chat-file";
+import { COMPUTER_POLICY_SCOPE, serverKnowsComputerPolicyScope } from "@dewee/core/computer-policy";
 import { consoleOriginOf, needsConsoleOrigin, reconnectHandoff } from "@dewee/core/connector-reconnect";
 import {
   DEVBOX_ACTION_TIMEOUT_MS,
@@ -392,9 +393,13 @@ async function login(request: Request, url: URL, config: BffConfig, deps: Deps):
   // proved the server takes it; nothing before sign-in says so.
   const known = url.searchParams.get(WORKSPACE_CONTROLS_PARAM) === "1" ? SCOPE_WITH_WORKSPACE_CONTROLS : SCOPE_WITH_DEVICES_AND_SEARCH;
   const base = serverKnowsSearchScope(check?.meta) ? known : SCOPE;
+  // Changing the Computer Use policy is consented on its own, beside `workspace_controls`, which the
+  // server requires with it, and only where the check says it knows the scope.
+  const asked =
+    base === SCOPE_WITH_WORKSPACE_CONTROLS && serverKnowsComputerPolicyScope(check?.meta) ? `${base} ${COMPUTER_POLICY_SCOPE}` : base;
   // `devbox` has its own word in the check. An earlier sign-in without it reads "sign in again".
   const devbox = serverKnowsDevboxControlScope(check?.meta) ? DEVBOX_SCOPE_WITH_CONTROL : DEVBOX_SCOPE;
-  const withDevbox = serverKnowsDevboxScope(check?.meta) ? `${base} ${devbox}` : base;
+  const withDevbox = serverKnowsDevboxScope(check?.meta) ? `${asked} ${devbox}` : asked;
   // `actions` (setup cards) is asked for only when the check says the server has them.
   const withActions = serverKnowsActionsScope(check?.meta) ? `${withDevbox} ${SETUP_ACTIONS_SCOPE}` : withDevbox;
   // `agents` (creating and changing agents): the server drops it while its switch is off.

@@ -528,8 +528,15 @@ fn start_broker(
     input: impl Read + Send + 'static,
 ) -> io::Result<Child> {
     let mut command = Command::new(broker);
+    // The marker is an argument too: the broker closes its `/proc` environment to other
+    // programs, and a later keeper must still be able to tell it belongs to this session.
+    let marker = environment
+        .iter()
+        .find(|(name, _)| *name == MARKER_VAR)
+        .map(|(_, value)| format!("{MARKER_VAR}={}", value.to_string_lossy()));
     command
         .arg(BROKER_FLAG)
+        .args(marker)
         .env_clear()
         .envs(environment.iter().map(|(k, v)| (*k, v)))
         .stdin(Stdio::piped());

@@ -377,7 +377,14 @@ fn a_device_stop_revokes_and_fences_and_the_next_load_is_unclean() {
     );
     s.shutdown(NOW).unwrap();
     drop(s);
+    // A restart is not a resume: the device is still stopped, however often it restarts.
     let (mut s, outcome) = open(&journal, NOW + 1);
+    assert_eq!(outcome, LoadOutcome::DeviceStopped);
+    assert_eq!(s.device_lane().state(), LaneState::Stopped);
+    assert!(matches!(s.admit(&command()), Err(FailureCode::Stopped)));
+    s.shutdown(NOW + 1).unwrap();
+    drop(s);
+    let (mut s, outcome) = GrantStore::open_resumed(journal.clone(), NOW + 1).unwrap();
     assert_eq!(outcome, LoadOutcome::DeviceStopped);
     assert_eq!(s.device_lane().state(), LaneState::Running);
     assert_eq!(s.generation(&resource()), 1);

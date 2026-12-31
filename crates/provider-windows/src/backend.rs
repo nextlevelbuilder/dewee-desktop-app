@@ -174,6 +174,21 @@ pub struct CaptureRequest {
     pub quality: u8,
 }
 
+/// What UI Automation's answer for the focused element says about a password field.
+///
+/// A password field is one whatever else is reported. "Not a password field" only counts
+/// from an element that has the keyboard focus: a browser that has not described its page
+/// yet answers with the pane around it, which is no password field, and the keys would go
+/// to whatever field the page has focused.
+#[cfg(any(windows, test))]
+pub(crate) fn password_verdict(is_password: Option<bool>, has_focus: Option<bool>) -> Option<bool> {
+    match (is_password, has_focus) {
+        (Some(true), _) => Some(true),
+        (Some(false), Some(true)) => Some(false),
+        _ => None,
+    }
+}
+
 /// The Windows calls the provider makes. Every method is safe and has no effect unless its
 /// name says so.
 pub trait Backend {
@@ -209,7 +224,7 @@ pub trait Backend {
     /// "scroll inactive windows" off), it goes to the window with keyboard focus.
     fn wheel_follows_pointer(&self) -> bool;
     /// The element with keyboard focus is a password field; `None` when it cannot be told,
-    /// which counts as one.
+    /// which counts as one. See [`password_verdict`].
     fn password_focused(&self) -> Option<bool>;
     /// Which element has keyboard focus, as a value that changes when the focus moves to
     /// another one; `None` when it cannot be told.

@@ -1,6 +1,7 @@
 //! Window and app ids on Linux, worked out from what the OS reports. Nothing here calls the
 //! OS, so every rule is tested on every OS.
 
+use crate::names::{is_runtime, script_name};
 use dewee_desktop_control::{AppId, WindowId};
 use dewee_provider_shared::app_id;
 
@@ -67,6 +68,55 @@ pub fn window_owner(id: &WindowId) -> Option<ProcessKey<'_>> {
     window_parts(id).map(|(_, owner)| owner)
 }
 
+fn env_var<'a>(environ: &'a [u8], name: &str) -> Option<&'a str> {
+    environ.split(|b| *b == 0).find_map(|entry| {
+        let entry = std::str::from_utf8(entry).ok()?;
+        let (k, v) = entry.split_once('=')?;
+        (k == name && !v.is_empty()).then_some(v)
+    })
+}
+
+/// The desktop entry the launcher marked this very process with.
+fn launched_entry(environ: &[u8], pid: i32) -> Option<&str> {
+    let marked = env_var(environ, "GIO_LAUNCHED_DESKTOP_FILE_PID")?
+        .parse::<i32>()
+        .ok()?
+        == pid;
+    let file = env_var(environ, "GIO_LAUNCHED_DESKTOP_FILE").filter(|_| marked)?;
+    file.rsplit('/').next()?.strip_suffix(".desktop")
+}
+
+/// Every name a process gives its app, whichever of them its id was made from: its Flatpak
+/// id, the desktop entry it was launched from, and its executable, or the script when that
+/// is an interpreter. `cmdline` is NUL separated, as `/proc/<pid>/cmdline`.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+pub(crate) fn process_names(
+    environ: &[u8],
+    exe: Option<&str>,
+    cmdline: &[u8],
+    pid: i32,
+) -> Vec<String> {
+    let program = exe.and_then(|exe| {
+        if !is_runtime(exe) {
+            return Some(exe);
+        }
+        let args = cmdline
+            .split(|b| *b == 0)
+            .skip(1)
+            .filter_map(|a| std::str::from_utf8(a).ok());
+        script_name(args)
+    });
+    [
+        env_var(environ, "FLATPAK_ID"),
+        launched_entry(environ, pid),
+        program,
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::to_owned)
+    .collect()
+}
+
 /// The id of the app a process runs, from its environment (`/proc/<pid>/environ`, NUL
 /// separated) and executable name, as the contract names Linux apps:
 ///
@@ -86,21 +136,8 @@ pub fn linux_app_id(
     start: impl FnOnce() -> Option<u64>,
     boot: &str,
 ) -> Option<AppId> {
-    let var = |name: &str| {
-        environ.split(|b| *b == 0).find_map(|entry| {
-            let entry = std::str::from_utf8(entry).ok()?;
-            let (k, v) = entry.split_once('=')?;
-            (k == name && !v.is_empty()).then_some(v)
-        })
-    };
-    let launched = || {
-        let marked = var("GIO_LAUNCHED_DESKTOP_FILE_PID")?.parse::<i32>().ok()? == pid;
-        let file = var("GIO_LAUNCHED_DESKTOP_FILE").filter(|_| marked)?;
-        let name = file.rsplit('/').next()?;
-        name.strip_suffix(".desktop")
-    };
-    let name = var("FLATPAK_ID")
-        .or_else(launched)
+    let name = env_var(environ, "FLATPAK_ID")
+        .or_else(|| launched_entry(environ, pid))
         .or_else(|| exe.filter(|e| !is_runtime(e)));
     // The shared rule decides whether the name is usable; with no start time it makes no
     // generated id, which on Linux also names the boot.
@@ -111,16 +148,6 @@ pub fn linux_app_id(
         return None;
     }
     AppId::new(format!("pid.{pid}.{}.{boot}", start()?)).ok()
-}
-
-/// True for an executable that runs other programs, so its name does not name one app.
-fn is_runtime(exe: &str) -> bool {
-    const RUNTIMES: [&str; 22] = [
-        "python", "perl", "ruby", "node", "nodejs", "java", "mono", "dotnet", "gjs", "electron",
-        "wine", "qemu", "sh", "bash", "dash", "zsh", "fish", "env", "php", "lua", "tclsh", "wish",
-    ];
-    let base = exe.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '-');
-    RUNTIMES.contains(&base) || exe.starts_with("wine") || exe.starts_with("qemu-")
 }
 
 /// True when the machine a window names (`WM_CLIENT_MACHINE`) is this one, `local`: the
@@ -155,6 +182,28 @@ mod tests {
 
     const BOOT: &str = "3f0c9a5e71b2";
     const LATER_BOOT: &str = "9d41e07c2a55";
+
+    #[test]
+    fn a_process_gives_every_name_of_its_app() {
+        let marked = env(&[
+            "GIO_LAUNCHED_DESKTOP_FILE=/usr/share/applications/org.example.Tool.desktop",
+            "GIO_LAUNCHED_DESKTOP_FILE_PID=7",
+        ]);
+        let cmdline = b"/usr/bin/python3\0-u\0/usr/bin/example-tool\0";
+        assert_eq!(
+            process_names(&marked, Some("python3.12"), cmdline, 7),
+            ["org.example.Tool", "example-tool"]
+        );
+        // A child inherits the variables; only the marked process is that entry's.
+        assert_eq!(
+            process_names(&marked, Some("gedit"), b"gedit\0", 8),
+            ["gedit"]
+        );
+        assert_eq!(
+            process_names(&env(&["FLATPAK_ID=org.gimp.GIMP"]), Some("gimp"), b"", 8),
+            ["org.gimp.GIMP", "gimp"]
+        );
+    }
 
     #[test]
     fn a_reused_window_id_of_another_app_is_another_window() {
