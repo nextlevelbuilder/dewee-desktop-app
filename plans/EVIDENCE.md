@@ -244,6 +244,7 @@ Refs #567. 2026-12-31: **no physical device**, and no gate or slice status above
 
 - The macOS self-test records when each call into the OS ran and reports, per stop scenario, the call each stop found running, how long it took, what started after the stop and the time in no call.
 - The macOS provider copies an element's children 50 at a time and checks for a stop between the calls; a list whose length changes meanwhile is treated as possibly behind a sheet. A search ends after the children are read, without describing that element. The focused-window and hit-test queries are not started once a stop has landed, and no other query follows one that the stop landed in.
+- The first self-test with call times showed a drag step posted 100.9 ms after the hotkey, with the lane stopped within 5.8 ms: the stop had landed while the drag looked for a permission prompt. The shared drag order, used on macOS, Linux and Windows, now checks for a stop again after that look, and never moves back after a stop. Reproduced first by a failing test.
 - The broker still reports `stopped` only after the running command returns ([why](../docs/COMPUTER-USE.md#broker-ipc-pause-stop-one-grant-takeover-certificate-pins)).
 - Tests over the in-memory backend and accessibility tree (74 passed); Clippy with `-D warnings` for `dewee-provider-macos` with its self-test for `aarch64-apple-darwin` and `x86_64-apple-darwin`, checked from Linux; `dewee-device-host` tests. The pull request's "Computer Use VM" run is the macOS evidence.
 - **NOT TESTED**: a physical Mac.

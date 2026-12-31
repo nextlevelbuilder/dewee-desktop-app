@@ -73,8 +73,9 @@ pub trait Drag {
 /// - Before the button goes down: every point of the path lies on one of the displays,
 ///   read once (none in a gap between two, or off them), and a drop at `to` is allowed, as a drop on another
 ///   app's window is input there. A refusal sends nothing.
-/// - Between two steps: a stop, or the person using the mouse or keyboard, releases the
-///   button where the pointer is, with no move: the person may be holding the mouse.
+/// - Between two steps: a stop, also one that lands while the provider is asked whether to
+///   go on, or the person using the mouse or keyboard, releases the button where the
+///   pointer is, with no move: the person may be holding the mouse.
 ///   Anything else that fails ends the drag back at `from`, unless the person has taken
 ///   over by then.
 /// - Before the release: the person and then the drop are checked again, as another window
@@ -97,7 +98,13 @@ pub fn drag(d: &mut impl Drag, from: OsPoint, to: OsPoint) -> Result<(), Provide
         if d.taken_over() {
             return Err(d.abort(ProviderError::TakenOver));
         }
-        if let Err(reason) = d.may_continue().and_then(|()| d.step(at)) {
+        let may = d.may_continue();
+        // The answer can take a while on a loaded computer. A stop that landed meanwhile
+        // ends the drag here, before another step.
+        if d.stopped() {
+            return Err(d.abort(ProviderError::TargetGone));
+        }
+        if let Err(reason) = may.and_then(|()| d.step(at)) {
             return Err(give_up(d, from, reason));
         }
     }
@@ -111,10 +118,12 @@ pub fn drag(d: &mut impl Drag, from: OsPoint, to: OsPoint) -> Result<(), Provide
 }
 
 /// Ends a drag that failed after the press: back at `from`, unless the person has taken
-/// over, whose pointer is then not moved.
+/// over or a stop has landed, when the pointer is not moved.
 fn give_up(d: &mut impl Drag, from: OsPoint, reason: ProviderError) -> ProviderError {
     if d.taken_over() {
         d.abort(ProviderError::TakenOver)
+    } else if d.stopped() {
+        d.abort(ProviderError::TargetGone)
     } else {
         d.drop_back(from, reason)
     }
@@ -149,6 +158,9 @@ mod tests {
         prompt_after: Option<usize>,
         /// Steps sent before the person takes over.
         person_after: Option<usize>,
+        /// Steps sent before a stop lands while the provider is asked whether to go on.
+        stops_while_asked_after: Option<usize>,
+        stop_landed: bool,
         pauses: usize,
     }
 
@@ -193,12 +205,15 @@ mod tests {
             self.pauses += 1;
         }
         fn stopped(&self) -> bool {
-            self.stop_after.is_some_and(|n| steps(&self.sent) >= n)
+            self.stop_landed || self.stop_after.is_some_and(|n| steps(&self.sent) >= n)
         }
         fn taken_over(&mut self) -> bool {
             self.person_after.is_some_and(|n| steps(&self.sent) >= n)
         }
         fn may_continue(&mut self) -> Result<(), ProviderError> {
+            self.stop_landed |= self
+                .stops_while_asked_after
+                .is_some_and(|n| steps(&self.sent) >= n);
             match self.prompt_after {
                 Some(n) if steps(&self.sent) >= n => Err(ProviderError::PermissionPrompt),
                 _ => Ok(()),
@@ -306,6 +321,32 @@ mod tests {
         assert_eq!(steps(&d.sent), 3);
         assert_eq!(d.sent.last(), Some(&Sent::ReleaseAll));
         assert!(!d.sent.iter().any(|s| matches!(s, Sent::Back(_))));
+    }
+
+    #[test]
+    fn a_stop_that_lands_while_the_provider_is_asked_to_go_on_sends_no_move() {
+        // Before a step, and after the last one, before the release.
+        for n in [3, DRAG_STEPS as usize] {
+            // Also when the answer would have dropped back.
+            for prompt_after in [None, Some(n)] {
+                let mut d = Fake {
+                    stops_while_asked_after: Some(n),
+                    prompt_after,
+                    ..fake()
+                };
+                let result = drag(&mut d, at(100.0), at(200.0));
+                assert_eq!(steps(&d.sent), n);
+                assert!(!d.sent.iter().any(|s| matches!(s, Sent::Back(_))));
+                // Every step was sent and the drop is allowed: releasing completes it.
+                if n == DRAG_STEPS as usize && prompt_after.is_none() {
+                    assert_eq!(result, Ok(()));
+                    assert_eq!(d.sent.last(), Some(&Sent::Release(at(200.0))));
+                } else {
+                    assert_eq!(result, Err(ProviderError::TargetGone));
+                    assert_eq!(d.sent.last(), Some(&Sent::ReleaseAll));
+                }
+            }
+        }
     }
 
     #[test]
