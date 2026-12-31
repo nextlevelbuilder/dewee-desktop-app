@@ -19,6 +19,8 @@
 //! GTK 3, through `python3-gi`), and the stop latency while typing and dragging, idle and
 //! under CPU load. It replaces the clipboard. `DEWEE_SELFTEST_REPORT` names a file for the
 //! markdown report, `DEWEE_SELFTEST_TRIALS` the stop trials per scenario (40).
+//! `DEWEE_SELFTEST_MONITORS=1` also splits the display into two monitors for a few steps;
+//! leave it unset where the display's set-up is someone's own.
 //!
 //! With `DEWEE_SELFTEST_REVOKE=1`, on X11, it measures how long after a grant's authority
 //! ends the running action stops (`parity/revoke.rs`), through the whole broker.
@@ -50,6 +52,9 @@ mod elements;
 #[cfg(target_os = "linux")]
 #[path = "parity/linux.rs"]
 mod parity;
+#[cfg(target_os = "linux")]
+#[path = "parity/picture.rs"]
+mod picture;
 #[cfg(target_os = "linux")]
 #[path = "parity/revoke.rs"]
 mod revoke;

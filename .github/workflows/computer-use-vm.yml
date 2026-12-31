@@ -73,6 +73,8 @@ jobs:
         env:
           DEWEE_SELFTEST: "1"
           DEWEE_SELFTEST_PARITY: "1"
+          # The display is split into two monitors for a few steps.
+          DEWEE_SELFTEST_MONITORS: "1"
           DEWEE_SELFTEST_PYTHON: /usr/bin/python3
           DEWEE_SELFTEST_REPORT: ${{ runner.temp }}/computer-use-linux.md
           XDG_SESSION_TYPE: x11
