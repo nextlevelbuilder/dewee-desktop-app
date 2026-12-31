@@ -248,3 +248,13 @@ Refs #567. 2026-12-31: **no physical device**, and no gate or slice status above
 - The broker still reports `stopped` only after the running command returns ([why](../docs/COMPUTER-USE.md#broker-ipc-pause-stop-one-grant-takeover-certificate-pins)).
 - Tests over the in-memory backend and accessibility tree (74 passed); Clippy with `-D warnings` for `dewee-provider-macos` with its self-test for `aarch64-apple-darwin` and `x86_64-apple-darwin`, checked from Linux; `dewee-device-host` tests. The pull request's "Computer Use VM" run is the macOS evidence.
 - **NOT TESTED**: a physical Mac.
+
+## Computer Use: revoke under load, web page dialogs, VM steps (CI/VM and Linux container only)
+
+Refs #17, #18. 2026-12-31: **no physical device**, and no gate or slice status above changes. The 250 ms budget is unchanged.
+
+- Fixed: a grant revoke, lease fence or new policy epoch from the Gateway took effect only once the running command had finished, so a long typed text went on after a revoke. It now ends the running action between two input events. Reproduced by failing tests first.
+- Revoke to "command returned, held input released", through the broker's own loop and relay with a Gateway played on the loopback, 40 trials a step, Linux container (4 cores, Xvfb, openbox, picom), p95: idle 4.3 to 25.9 ms across typing ASCII and Vietnamese, dragging, a stop of one grant on the device and a lease fence; with 8 CPU burners 12.2 to 85.2 ms (maximum of any trial 97.2 ms). macOS is measured only by the pull request's "Computer Use VM" run.
+- Fixed: on Linux a modal dialog inside a wrapper that is not shown was not seen, and on macOS a dialog inside a wrapper blocked only what shared its parent; in both a button behind a web page's dialog could be pressed. A page that is loading or cannot be read in full now offers nothing to act on. Failing tests first; on Linux also with a real Chromium-based browser in the container, where the wrapper case failed without the fix.
+- VM steps added: region captures (compared with the whole picture and clicked through) on both, two monitors on X11, takeover on macOS, and the same web page in Chrome and Safari on macOS and in Chrome on Linux.
+- **NOT TESTED**: a physical computer, a real Gateway, takeover on X11 by a real input device (the hosted X server offers only XTest, which the watch ignores by design), Firefox, Electron applications, and real HiDPI or multiple physical monitors.
