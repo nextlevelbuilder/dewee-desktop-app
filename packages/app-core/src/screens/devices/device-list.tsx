@@ -69,6 +69,8 @@ function DeviceRow({
   const noGrantsId = useId();
   const os = device.osLabel ?? OS_NAMES[device.os];
   const gap = backgroundGap(device);
+  // Linux has no permission to allow: its desktop session's accessibility service is off or absent.
+  const gapMessage = gap === "permissionMissing" && device.os === "linux" ? "permissionMissingLinux" : gap;
   const showGrants = () => {
     const heading = document.getElementById(grantGroupId(device.id));
     heading?.scrollIntoView?.({ block: "start" });
@@ -82,7 +84,7 @@ function DeviceRow({
           {os ? ` · ${os}` : ""}
         </b>
         <div className="small muted">{detailLine(device, t, locale)}</div>
-        {gap && <div className="small muted">{t(`background_${gap}`)}</div>}
+        {gapMessage && <div className="small muted">{t(`background_${gapMessage}`)}</div>}
         {noGrants && (
           <div id={noGrantsId} className="small muted">
             {t("noGrantsHere")}

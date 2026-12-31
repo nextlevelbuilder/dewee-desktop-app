@@ -63,6 +63,10 @@ pub const APPROVAL_VALID_MS: u64 = 5 * 60_000;
 /// The most approvals given and not used yet; a new one beyond it drops the oldest.
 pub const MAX_GIVEN_APPROVALS: usize = 32;
 
+/// How long an approved input or element action's command is waited for before an element
+/// approval that had to wait is put to the person anyway.
+const APPROVED_COMMAND_WAIT_MS: u64 = 10_000;
+
 /// What an approval request asks of the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApprovalAsk {
@@ -70,6 +74,8 @@ pub enum ApprovalAsk {
     Prompt(ApprovalPrompt),
     /// Its prompt is already open: nothing to do.
     AlreadyOpen,
+    /// An element action's prompt waits its turn: see [`Broker::next_waiting_prompt`].
+    Waiting,
     /// Its answer time is over: nothing to show.
     Expired,
     /// The person already approved it, and the Gateway, which sends open requests again
@@ -533,6 +539,9 @@ pub struct Broker<P: DesktopProvider> {
     pending: VecDeque<PendingConsent>,
     /// Approval requests waiting for the person; input waits for them too.
     approvals: VecDeque<PendingApproval>,
+    /// Element approval requests with no prompt on screen yet, oldest first. They hold no
+    /// input back, as there is nothing to answer.
+    waiting: VecDeque<PendingApproval>,
     /// Approvals given and not used yet.
     given: VecDeque<GivenApproval>,
     /// Prompts withdrawn and not closed by the host yet.
@@ -644,6 +653,7 @@ impl<P: DesktopProvider> Broker<P> {
             policy_epoch: None,
             pending: VecDeque::new(),
             approvals: VecDeque::new(),
+            waiting: VecDeque::new(),
             given: VecDeque::new(),
             withdrawn: WithdrawnPrompts::default(),
             approved: VecDeque::new(),
@@ -696,6 +706,7 @@ impl<P: DesktopProvider> Broker<P> {
             // The Gateway forgot both, so an open prompt closes unanswered.
             if self.policy_epoch.is_some_and(|e| e != c.policy.epoch) {
                 self.given.clear();
+                self.waiting.clear();
                 self.withdrawn
                     .consents
                     .extend(self.pending.drain(..).map(|p| p.request.request_id));
@@ -733,6 +744,7 @@ impl<P: DesktopProvider> Broker<P> {
         self.session.halt();
         self.pending.clear();
         self.approvals.clear();
+        self.waiting.clear();
         self.given.clear();
         self.approved.clear();
         self.grants.clear();
@@ -757,6 +769,7 @@ impl<P: DesktopProvider> Broker<P> {
         self.switch.grant_revoked(grant_id);
         self.session.halt();
         self.given.retain(|g| &g.request.grant_id != grant_id);
+        self.waiting.retain(|p| &p.request.grant_id != grant_id);
         let (ended, kept): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut self.approvals)
             .into_iter()
             .partition(|p| &p.request.grant_id == grant_id);
@@ -1241,7 +1254,8 @@ impl<P: DesktopProvider> Broker<P> {
         let folder_label = self.folder_label(&request.resource)?;
         self.end_unanswered_approvals();
         let id = &request.approval_id;
-        if self.approvals.iter().any(|p| &p.request.approval_id == id) {
+        let mut open = self.approvals.iter().chain(&self.waiting);
+        if open.any(|p| &p.request.approval_id == id) {
             return Ok(ApprovalAsk::AlreadyOpen);
         }
         if self.given.iter().any(|g| &g.request.approval_id == id) {
@@ -1251,7 +1265,7 @@ impl<P: DesktopProvider> Broker<P> {
                 decision: Decision::Approved,
             }));
         }
-        if self.approvals.len() >= MAX_PENDING_APPROVALS {
+        if self.approvals.len() + self.waiting.len() >= MAX_PENDING_APPROVALS {
             return Err(FailureCode::Busy);
         }
         let now = self.clock.now_ms();
@@ -1264,13 +1278,37 @@ impl<P: DesktopProvider> Broker<P> {
         if until_ms <= now {
             return Ok(ApprovalAsk::Expired);
         }
-        // An element action is put to the person only with what the element is, read from
-        // it now. One that cannot be named opens no prompt, and the request expires.
+        let element = request.preview.element_id.is_some();
+        let asked = PendingApproval {
+            request,
+            owner,
+            until_ms,
+        };
+        if element && (!self.waiting.is_empty() || self.prompt_or_command_outstanding()) {
+            self.waiting.push_back(asked);
+            return Ok(ApprovalAsk::Waiting);
+        }
+        let prompt = self.approval_prompt(&asked.request, folder_label, until_ms - now)?;
+        self.approvals.push_back(asked);
+        Ok(ApprovalAsk::Prompt(prompt))
+    }
+
+    /// The prompt for `request`. An element action is put to the person only with what the
+    /// element is, read from it now: one that cannot be named gets no prompt.
+    fn approval_prompt(
+        &mut self,
+        request: &ApprovalRequest,
+        folder_label: Option<String>,
+        wait_ms: u64,
+    ) -> Result<ApprovalPrompt, FailureCode> {
         let target = match request.preview.element_id.as_deref() {
-            Some(id) => Some(self.session.element_target(&request.resource, id, now)?),
+            Some(id) => {
+                let now = self.clock.now_ms();
+                Some(self.session.element_target(&request.resource, id, now)?)
+            }
             None => None,
         };
-        let prompt = ApprovalPrompt {
+        Ok(ApprovalPrompt {
             approval_id: request.approval_id.clone(),
             agent_name: request.agent_name.clone(),
             resource: request.resource.clone(),
@@ -1278,14 +1316,69 @@ impl<P: DesktopProvider> Broker<P> {
             folder_label,
             preview: Some(Box::new(request.preview.clone())),
             target,
-            wait_ms: until_ms - now,
-        };
-        self.approvals.push_back(PendingApproval {
-            request,
-            owner,
-            until_ms,
-        });
-        Ok(ApprovalAsk::Prompt(prompt))
+            wait_ms,
+        })
+    }
+
+    /// Whether a prompt is on screen, or an input or element action the person just
+    /// approved has not reached this device yet. An element cannot be named while a prompt
+    /// is up where the OS reports the prompt as one of its own (macOS), and a prompt put up
+    /// now would refuse the approved command, which arrives a moment after the answer.
+    fn prompt_or_command_outstanding(&mut self) -> bool {
+        self.end_unanswered_consents();
+        self.end_unanswered_approvals();
+        let now = self.clock.now_ms();
+        self.input_held
+            || !self.pending.is_empty()
+            || !self.approvals.is_empty()
+            || self.given.iter().any(|g| {
+                let action = g.request.action.as_str();
+                let given_at_ms = g.expires_at_ms.saturating_sub(APPROVAL_VALID_MS);
+                action_access(action) == Some(Access::Control)
+                    && !action.starts_with("files.")
+                    && now < given_at_ms.saturating_add(APPROVED_COMMAND_WAIT_MS)
+            })
+    }
+
+    /// Whether an element approval waits for its prompt, so the host has to ask
+    /// [`Broker::next_waiting_prompt`] again.
+    pub fn has_waiting_prompts(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    /// The prompt of the oldest waiting element approval that can be named, once nothing
+    /// else is outstanding. One that cannot be named now stays, to be tried again until its
+    /// answer time is over: what stood in the way, such as the prompt just answered or one
+    /// of the OS's own, may still be on screen.
+    pub fn next_waiting_prompt(&mut self) -> Option<ApprovalPrompt> {
+        if self.waiting.is_empty() {
+            return None;
+        }
+        self.sync_stop();
+        if self.is_stopped() || self.is_paused() || self.prompt_or_command_outstanding() {
+            return None;
+        }
+        let owner = self.folder_owner()?;
+        for index in 0..self.waiting.len() {
+            let Some(asked) = self.waiting.get(index) else {
+                break;
+            };
+            let request = asked.request.clone();
+            let now = self.clock.now_ms();
+            let wait_ms = asked.until_ms.saturating_sub(now);
+            if asked.owner != owner
+                || self.policy_denies(&request.agent_id, &request.resource, &request.action)
+            {
+                continue;
+            }
+            let Ok(prompt) = self.approval_prompt(&request, None, wait_ms) else {
+                continue;
+            };
+            let asked = self.waiting.remove(index)?;
+            self.approvals.push_back(asked);
+            return Some(prompt);
+        }
+        None
     }
 
     /// The Gateway withdrew an approval request: it is forgotten, and an approval already
@@ -1298,6 +1391,7 @@ impl<P: DesktopProvider> Broker<P> {
         }
         let id = cancelled.approval_id;
         self.given.retain(|g| g.request.approval_id != id);
+        self.waiting.retain(|p| p.request.approval_id != id);
         let open = self
             .approvals
             .iter()
@@ -1310,6 +1404,8 @@ impl<P: DesktopProvider> Broker<P> {
     /// Gateway sends the requests still open again on the next attach. Returns the ids of
     /// the prompts to close.
     pub fn close_approval_prompts(&mut self) -> Vec<ApprovalId> {
+        // Those with no prompt yet are forgotten too; there is nothing to close.
+        self.waiting.clear();
         self.approvals
             .drain(..)
             .map(|p| p.request.approval_id)
@@ -1382,6 +1478,7 @@ impl<P: DesktopProvider> Broker<P> {
     fn end_unanswered_approvals(&mut self) {
         let now = self.clock.now_ms();
         self.approvals.retain(|p| now < p.until_ms);
+        self.waiting.retain(|p| now < p.until_ms);
         self.given.retain(|g| now < g.expires_at_ms);
     }
 

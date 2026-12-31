@@ -342,7 +342,8 @@ pub enum BackgroundReason {
     UnsupportedOs,
     /// The compositor or session type has no supported path.
     UnsupportedCompositor,
-    /// The OS permission they need is missing.
+    /// The OS permission they need is missing: on macOS the Accessibility permission, on
+    /// Linux an accessibility bus that cannot be reached.
     PermissionMissing,
 }
 

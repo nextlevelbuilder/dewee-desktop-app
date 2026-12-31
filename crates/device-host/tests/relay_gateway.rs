@@ -9,8 +9,8 @@ mod support {
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use dewee_desktop_control::{
-    Bounds, Clock, DisplayId, DisplayInfo, FakeProvider, Hook, LiveDisplays, LiveTakeover,
-    TakeoverSupport,
+    BackgroundReason, BackgroundSupport, Bounds, Clock, DisplayId, DisplayInfo, FakeProvider, Hook,
+    LiveDisplays, LiveTakeover, TakeoverSupport,
 };
 use dewee_device_broker::{CONSENT_TTL_MS, MAX_CONSENTS};
 use dewee_device_host::broker::StopSwitch;
@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -200,6 +200,7 @@ impl Broker {
                         io_timeout: Duration::from_secs(5),
                         poll: Duration::from_millis(10),
                         display_poll: DISPLAY_POLL,
+                        capabilities_poll: DISPLAY_POLL,
                         displays_debounce: DEBOUNCE,
                         displays_retry_min: RETRY_MIN,
                         displays_retry_max: RETRY_MIN * 2,
@@ -1041,6 +1042,203 @@ fn an_approval_of_an_element_action_names_the_element_read_from_the_application(
     );
     // Nothing the field holds reaches the host.
     assert!(!prompt.to_string().contains("Quarterly report"), "{prompt}");
+    broker.finish();
+}
+
+/// The Gateway's request to approve a background element action under `g-bg`.
+fn element_approval(approval_id: &str, action: &str, args: &Value) -> Value {
+    let mut preview = json!({"element_id": args["element_id"]});
+    if let Some(value) = args.get("value") {
+        preview["text_head"] = value.clone();
+        preview["truncated"] = json!(false);
+    }
+    json!({"device_id": DEVICE, "approval_id": approval_id, "agent_id": "agent-1",
+           "agent_name": "Research assistant", "session_id": "sess-1",
+           "grant_id": "g-bg", "resource": FIXTURE_APP, "action": action,
+           "params_digest": params_digest(args.as_object().unwrap()), "preview": preview,
+           "expires_at_ms": now() + 60_000, "required_by": "policy"})
+}
+
+/// A second approval arrives while the first prompt is up, and the OS reports that prompt
+/// as one of its own, as macOS does: nothing can be named then. It is put to the person
+/// once the first is answered and its command has run, which the second prompt must not
+/// refuse.
+#[test]
+fn a_second_element_approval_waits_for_the_first_prompt_and_its_command() {
+    let os_prompt = Arc::new(AtomicBool::new(false));
+    let mut provider = FakeProvider::with_background();
+    provider.os_prompt = Some(Arc::clone(&os_prompt));
+    let (mut broker, _gateway, mut peer, _key) = attached_providing(provider, effects("ask"), None);
+    background_grant(&mut broker, &mut peer);
+    let found = run_command(
+        &mut peer,
+        element_command("c-find", FIXTURE_APP, "elements.find", json!({})),
+    );
+    assert_eq!(found["status"], "succeeded", "{found}");
+    let args = |name: &str| {
+        let element = found["output"]["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == name)
+            .unwrap();
+        json!({"window_id": "fixture-1", "element_id": element["element_id"]})
+    };
+    let save = args("Save");
+    let mut title = args("Title");
+    title["value"] = json!("Draft");
+    let approved_command = |id: &str, approval_id: &str, action: &str, args: &Value| {
+        let mut cmd = element_command(id, "window:fixture-1", action, args.clone());
+        cmd["approval"] = json!({"approval_id": approval_id,
+                                 "params_digest": params_digest(args.as_object().unwrap())});
+        cmd
+    };
+
+    peer.event(
+        "computer.approval.request",
+        element_approval("apr-1", "elements.press", &save),
+    );
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "approval_request" && l["approval_id"] == "apr-1"
+    });
+    os_prompt.store(true, Ordering::SeqCst);
+    peer.event(
+        "computer.approval.request",
+        element_approval("apr-2", "elements.set_value", &title),
+    );
+    // A command answered after it shows the request was handled, and no prompt went up.
+    let refusal = run_command(
+        &mut peer,
+        approved_command("c-early", "apr-2", "elements.set_value", &title),
+    );
+    assert_eq!(refusal["status"], "failed", "{refusal}");
+    let prompts = |lines: &[Value]| {
+        lines
+            .iter()
+            .filter(|l| l["type"] == "approval_request")
+            .count()
+    };
+    assert_eq!(prompts(&broker.out.lines()), 1);
+
+    broker.host(json!({"type": "approval", "approval_id": "apr-1", "answer": "allow"}));
+    peer.expect("computer.approval.resolve");
+    // The answered prompt is gone; the second still waits, for the approved command.
+    os_prompt.store(false, Ordering::SeqCst);
+    let pressed = run_command(
+        &mut peer,
+        approved_command("c-press", "apr-1", "elements.press", &save),
+    );
+    assert_eq!(pressed, json!({"status": "succeeded", "output": {}}));
+    let prompt = broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "approval_request" && l["approval_id"] == "apr-2"
+    });
+    assert_eq!(
+        prompt["target"],
+        json!({"role": "textfield", "name": "Title"})
+    );
+    broker.host(json!({"type": "approval", "approval_id": "apr-2", "answer": "allow"}));
+    peer.expect("computer.approval.resolve");
+    let set = run_command(
+        &mut peer,
+        approved_command("c-set", "apr-2", "elements.set_value", &title),
+    );
+    assert_eq!(set, json!({"status": "succeeded", "output": {}}));
+    broker.finish();
+}
+
+/// What stood in the way of naming a waiting element may outlast the answer: the prompt
+/// goes up once the element can be read.
+#[test]
+fn a_waiting_element_approval_is_shown_once_its_element_can_be_named() {
+    let os_prompt = Arc::new(AtomicBool::new(false));
+    let mut provider = FakeProvider::with_background();
+    provider.os_prompt = Some(Arc::clone(&os_prompt));
+    let (mut broker, _gateway, mut peer, _key) = attached_providing(provider, effects("ask"), None);
+    background_grant(&mut broker, &mut peer);
+    let found = run_command(
+        &mut peer,
+        element_command(
+            "c-find",
+            FIXTURE_APP,
+            "elements.find",
+            json!({"name": "Save"}),
+        ),
+    );
+    let save = json!({"element_id": found["output"]["elements"][0]["element_id"]});
+    peer.event(
+        "computer.approval.request",
+        element_approval("apr-1", "elements.press", &save),
+    );
+    broker.expect(&mut Some(&mut peer), |l| l["type"] == "approval_request");
+    os_prompt.store(true, Ordering::SeqCst);
+    peer.event(
+        "computer.approval.request",
+        element_approval("apr-2", "elements.press", &save),
+    );
+    // A command answered after the request shows it was handled, while the first prompt was
+    // still up.
+    let barrier = run_command(
+        &mut peer,
+        element_command("c-late", FIXTURE_APP, "elements.press", save.clone()),
+    );
+    assert_eq!(barrier["status"], "failed", "{barrier}");
+    // Denied, so no command is waited for; the OS still shows a prompt.
+    broker.host(json!({"type": "approval", "approval_id": "apr-1", "answer": "deny"}));
+    peer.expect("computer.approval.resolve");
+    peer.pump(Duration::from_millis(700));
+    assert!(!broker
+        .out
+        .lines()
+        .iter()
+        .any(|l| l["approval_id"] == "apr-2"));
+    os_prompt.store(false, Ordering::SeqCst);
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "approval_request" && l["approval_id"] == "apr-2"
+    });
+    broker.finish();
+}
+
+/// Granting or removing the permission while the broker runs is declared on the same
+/// socket, and again after the next attach.
+#[test]
+fn a_change_in_background_support_is_declared_again() {
+    let support = FakeProvider::with_background().background;
+    let without = BackgroundSupport::unsupported(BackgroundReason::PermissionMissing);
+    let live = Arc::new(Mutex::new(without));
+    let provider = FakeProvider {
+        live_background: Some(Arc::clone(&live)),
+        ..FakeProvider::default()
+    };
+    let (mut broker, gateway, mut peer, key) = attached(provider);
+    let declaration = |peer: &mut Peer, actions: usize| {
+        let until = Instant::now() + WAIT;
+        loop {
+            let declared = peer.declared.as_ref();
+            if declared
+                .is_some_and(|d| d["background"]["actions"].as_array().unwrap().len() == actions)
+            {
+                return peer.declared.clone().unwrap();
+            }
+            assert!(Instant::now() < until, "not declared: {declared:?}");
+            peer.pump(Duration::from_millis(20));
+        }
+    };
+    let first = declaration(&mut peer, 0);
+    assert_eq!(first["background"]["reason"], "permission_missing");
+
+    *live.lock().unwrap() = support;
+    let granted = declaration(&mut peer, 4);
+    assert_eq!(granted["background"]["isolation"], "application");
+
+    drop(peer);
+    let mut peer = gateway.accept();
+    peer.attach(&key, GENERATION, "running", json!([]));
+    broker.expect(&mut Some(&mut peer), is_state("attached"));
+    declaration(&mut peer, 4);
+
+    *live.lock().unwrap() = BackgroundSupport::unsupported(BackgroundReason::PermissionMissing);
+    let removed = declaration(&mut peer, 0);
+    assert_eq!(removed["background"]["reason"], "permission_missing");
     broker.finish();
 }
 

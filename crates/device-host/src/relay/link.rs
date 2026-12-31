@@ -7,8 +7,8 @@
 use super::pin::{self, CertificatePin};
 use super::wire::{self, codes, names, InFrame};
 use super::{
-    Attached, CancelledCommands, DisplaySnapshot, Outbound, Queued, RelayEvent, RelayNote,
-    RelayOptions, WorkspacePolicy, MAX_EARLY_EVENTS,
+    Attached, CancelledCommands, CapabilitiesSnapshot, DisplaySnapshot, Outbound, Queued,
+    RelayEvent, RelayNote, RelayOptions, WorkspacePolicy, MAX_EARLY_EVENTS,
 };
 use crate::host::Event;
 use crate::install_key::InstallKey;
@@ -369,7 +369,7 @@ pub(super) struct Link {
     pub broker_version: String,
     pub actions: Vec<String>,
     pub displays: DisplaySnapshot,
-    pub capabilities: wire::Capabilities,
+    pub capabilities: CapabilitiesSnapshot,
     pub options: RelayOptions,
     pub first_delay: Duration,
     pub backoff: SharedBackoff,
@@ -888,6 +888,17 @@ impl Link {
             }
             // Taken by `serve`, which sends the latest list once the displays settle.
             Outbound::DisplaysChanged => None,
+            Outbound::CapabilitiesChanged => {
+                let capabilities = self.capabilities.get();
+                let params = wire::raw(&wire::CapabilitiesRequest {
+                    device_id: &self.device_id,
+                    capabilities: &capabilities,
+                })?;
+                Some((
+                    wire::request(id, names::DEVICE_CAPABILITIES, &params),
+                    Pending::Capabilities,
+                ))
+            }
             Outbound::ControlState { state, reason } => {
                 let params = wire::raw(&wire::ControlState {
                     device_id: &self.device_id,
@@ -919,23 +930,17 @@ impl Link {
         let heartbeat = self.options.heartbeat;
         let mut next_heartbeat = Instant::now() + heartbeat;
         let mut last_inbound = Instant::now();
-        // Declared once per socket, without waiting: a Gateway without the method refuses
-        // it and simply never issues a background command.
+        // Declared after each attach, and again when it changes, without waiting: a Gateway
+        // without the method refuses it and simply never issues a background command.
         *ids += 1;
-        let Some(params) = wire::raw(&wire::CapabilitiesRequest {
-            device_id: &self.device_id,
-            capabilities: &self.capabilities,
-        }) else {
+        let Some((frame, awaited)) = self.encode(*ids, Outbound::CapabilitiesChanged) else {
             return End::Stopped;
         };
         if !self.stopped() {
-            if !Self::send(
-                socket,
-                &wire::request(*ids, names::DEVICE_CAPABILITIES, &params),
-            ) {
+            if !Self::send(socket, &frame) {
                 return lost;
             }
-            pending.insert(*ids, Pending::Capabilities);
+            pending.insert(*ids, awaited);
         }
         loop {
             if self.stopped() {

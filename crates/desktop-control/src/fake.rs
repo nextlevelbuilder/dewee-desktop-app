@@ -16,6 +16,7 @@ use crate::provider::{
 use dewee_device_broker::{Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 /// Something the fake is holding down.
@@ -189,6 +190,12 @@ pub struct FakeProvider {
     pub during_element_preflight: Option<Hook>,
     /// How many `preflight_elements` calls pass before `during_element_preflight` runs.
     pub element_preflights_before_hook: usize,
+    /// When set and true, a prompt the OS reports as its own is on screen: element calls
+    /// are refused until it is gone.
+    pub os_prompt: Option<Arc<AtomicBool>>,
+    /// When set, what `background_support` reports instead of `background`: a test changes
+    /// it while the provider runs, as granting a permission would.
+    pub live_background: Option<Arc<Mutex<BackgroundSupport>>>,
     /// Encoded size in bytes of a capture of `width` by `height` pixels in a format at a
     /// JPEG quality (100 for the first encoding); tests replace it to model large displays.
     pub encoded_size: fn(ImageFormat, u32, u32, u8) -> usize,
@@ -304,6 +311,8 @@ impl Default for FakeProvider {
             stop_during_recapture: None,
             during_element_preflight: None,
             element_preflights_before_hook: 0,
+            os_prompt: None,
+            live_background: None,
             encoded_size: |_, _, _, _| 64,
             recaptures: Vec::new(),
             background: BackgroundSupport::unsupported(BackgroundReason::NotImplemented),
@@ -375,6 +384,14 @@ impl FakeProvider {
             },
             ..Self::default()
         }
+    }
+
+    fn check_os_prompt(&self) -> Result<(), ProviderError> {
+        let up = self.os_prompt.as_ref();
+        if up.is_some_and(|p| p.load(Ordering::SeqCst)) {
+            return Err(ProviderError::PermissionPrompt);
+        }
+        Ok(())
     }
 
     fn element_at(&mut self, handle: &ElementHandle) -> Result<&mut ElementNode, ProviderError> {
@@ -753,7 +770,10 @@ impl DesktopProvider for FakeProvider {
     }
 
     fn background_support(&self) -> BackgroundSupport {
-        self.background.clone()
+        match &self.live_background {
+            Some(live) => live.lock().unwrap_or_else(PoisonError::into_inner).clone(),
+            None => self.background.clone(),
+        }
     }
 
     fn preflight_elements(&mut self, _app: &AppId) -> Result<(), ProviderError> {
@@ -768,6 +788,7 @@ impl DesktopProvider for FakeProvider {
         if let Some(lane) = self.stop_during_preflight.take() {
             lane.stop();
         }
+        self.check_os_prompt()?;
         self.preflight_error.take().map_or(Ok(()), Err)
     }
 
@@ -813,6 +834,7 @@ impl DesktopProvider for FakeProvider {
 
     fn press_element(&mut self, _app: &AppId, handle: &ElementHandle) -> Result<(), ProviderError> {
         self.performed.push("elements.press");
+        self.check_os_prompt()?;
         if let Some(error) = self.element_error.take() {
             return Err(error);
         }
@@ -828,6 +850,7 @@ impl DesktopProvider for FakeProvider {
         value: &str,
     ) -> Result<(), ProviderError> {
         self.performed.push("elements.set_value");
+        self.check_os_prompt()?;
         if let Some(error) = self.element_error.take() {
             return Err(error);
         }
