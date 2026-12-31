@@ -6,8 +6,8 @@ use crate::keys;
 use dewee_desktop_control::{
     ActionOutput, AppId, BackgroundSupport, Bounds, Button, CaptureTarget, DesktopAction,
     DesktopProvider, DisplayInfo, ElementHandle, ElementNode, ElementQuery, FocusConstraint,
-    FoundElements, Frame, ImageFormat, Key, Modifier, OsPoint, Permission, ProviderError,
-    ProviderInfo, Region,
+    FoundElements, Frame, ImageFormat, Key, Modifier, OsPoint, Permission, Picture, ProviderError,
+    ProviderInfo, Region, WindowBinding, WindowId,
 };
 use dewee_device_broker::{LaneState, Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
@@ -22,6 +22,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 mod elements;
+mod picture;
 
 /// The provider's name, as the broker reports it on attach.
 pub const PROVIDER_NAME: &str = "macos-native";
@@ -782,6 +783,25 @@ impl<B: Backend> DesktopProvider for MacProvider<B> {
 
     fn background_support(&self) -> BackgroundSupport {
         self.background()
+    }
+
+    fn bind_window(
+        &mut self,
+        app: &AppId,
+        window: &WindowId,
+    ) -> Result<WindowBinding, ProviderError> {
+        self.bind_picture(app, window)
+    }
+
+    fn picture_window(
+        &mut self,
+        app: &AppId,
+        binding: &WindowBinding,
+        max_width: Option<u32>,
+        format: ImageFormat,
+        quality: u8,
+    ) -> Result<Picture, ProviderError> {
+        self.take_picture(app, binding, max_width, format, quality)
     }
 
     fn preflight_elements(&mut self, app: &AppId) -> Result<(), ProviderError> {

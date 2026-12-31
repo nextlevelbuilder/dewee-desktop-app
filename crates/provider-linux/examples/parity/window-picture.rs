@@ -151,9 +151,9 @@ impl Gate {
         }
         let all = picture.width as usize * picture.height as usize;
         let (secret, own, mark) = (
-            picture.count(SECRET),
-            picture.count(OWN),
-            picture.count(MARK),
+            picture.count(|p| p == SECRET),
+            picture.count(|p| p == OWN),
+            picture.count(|p| p == MARK),
         );
         let detail = format!(
             "{}x{}: {secret} pixels of the other program, {own} of the window's colour and \
@@ -224,7 +224,7 @@ impl Gate {
             }
             Ok(ActionOutput::WindowPicture { picture, .. }) => {
                 let picture = Picture::decode(&picture.data)?;
-                let (secret, own) = (picture.count(SECRET), picture.count(OWN));
+                let (secret, own) = (picture.count(|p| p == SECRET), picture.count(|p| p == OWN));
                 let detail = format!(
                     "a picture with {secret} pixels of the other program and {own} of the \
                      window's colour"

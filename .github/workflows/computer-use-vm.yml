@@ -235,6 +235,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           grep -F "| PASS | elements: the person's desktop |" "$RUNNER_TEMP/computer-use-macos.md"
+          grep -F "| PASS | elements.capture: a covered window |" "$RUNNER_TEMP/computer-use-macos.md"
 
   # The broker as this change builds it, the way the release does: on Ubuntu 24.04.
   broker:

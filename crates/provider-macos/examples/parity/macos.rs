@@ -238,6 +238,9 @@ fn main_menu(app: &NSApplication) {
 /// The child run: one window of `kind`, answering JSON-line commands on standard input
 /// until it closes.
 pub(crate) fn fixture(kind: &str) -> ExitCode {
+    if kind == elements::COVER_ROLE {
+        return elements::cover_fixture();
+    }
     if kind == elements::ROLE {
         return elements::fixture();
     }

@@ -31,9 +31,9 @@ impl Picture {
         })
     }
 
-    /// How many pixels are `colour`.
-    pub fn count(&self, colour: [u8; 3]) -> usize {
-        self.pixels.iter().filter(|p| **p == colour).count()
+    /// How many pixels `is` holds for.
+    pub fn count(&self, is: impl Fn([u8; 3]) -> bool) -> usize {
+        self.pixels.iter().filter(|p| is(**p)).count()
     }
 
     /// Whether `part` is what this picture shows from `(x, y)`. A few pixels may differ, as
