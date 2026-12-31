@@ -29,10 +29,13 @@
 //!   its own password box and reports it to neither is not recognised.
 //! - An app's id is its executable's file name, so two programs with the same file name
 //!   share it.
-//! - A broker that is killed outright cannot release what it holds: the key or button
-//!   stays down until it is pressed and released again.
+//! - A broker that is killed outright cannot release what it holds. Its guard, a small
+//!   process of its own that is told what is held, releases it then. Where the guard is
+//!   killed with it ("end process tree"), the key or button stays down until it is pressed
+//!   and released again.
 
 mod backend;
+mod guard;
 mod image;
 mod keys;
 mod program;
@@ -48,6 +51,7 @@ pub use backend::{
     PersonRecent, Press, Target, Toggled, MAX_CONTROLS, MAX_UNICODE_UNITS,
 };
 pub use dewee_provider_shared::{CaptureSource, OsRect, OwnProcesses};
+pub use guard::{held, releases_at_end, snapshot};
 pub use image::Rgb;
 pub use program::may_start;
 pub use provider::{WinProvider, PROVIDER_NAME};

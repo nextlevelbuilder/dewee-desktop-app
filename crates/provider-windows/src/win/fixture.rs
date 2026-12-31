@@ -1,5 +1,6 @@
-//! For the self-test only: a window of its own with a text field and a password field, the
-//! message pump that runs it, and input sent as if by the person.
+//! For the self-test only: a window of its own with a text field, a password field and a
+//! pad that counts what the mouse does to it, the message pump that runs it, input sent as
+//! if by the person, and a job to kill a process in.
 //!
 //! The window's thread must be inside [`run_until`] while another thread reads or drives it.
 
@@ -7,11 +8,17 @@ use super::{dpi_aware, input};
 use crate::backend::InputEvent;
 use dewee_desktop_control::{OsPoint, ProviderError};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::core::{w, Owned, PCWSTR};
+use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+    SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetAsyncKeyState, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -20,18 +27,22 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowTextW, PeekMessageW, PostMessageW, RegisterClassW, SendMessageTimeoutW, SendMessageW,
     SetForegroundWindow, SetTimer, SetWindowTextW, ShowWindow, SystemParametersInfoW,
     TranslateMessage, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON,
-    BS_PUSHBUTTON, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_PASSWORD, ES_WANTRETURN,
-    GUITHREADINFO, GW_OWNER, HMENU, MSG, PM_REMOVE, SMTO_ABORTIFHUNG, SPI_GETFOREGROUNDLOCKTIMEOUT,
-    SPI_SETFOREGROUNDLOCKTIMEOUT, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_ACTIVATEAPP, WM_CLOSE, WM_COMMAND, WM_GETTEXT, WM_SETFOCUS, WM_TIMER,
-    WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_DISABLED, WS_EX_TOPMOST, WS_GROUP,
-    WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU, WS_VISIBLE, WS_VSCROLL,
+    BS_PUSHBUTTON, CS_DBLCLKS, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_PASSWORD,
+    ES_WANTRETURN, GUITHREADINFO, GW_OWNER, HMENU, MSG, PM_REMOVE, SMTO_ABORTIFHUNG,
+    SPI_GETFOREGROUNDLOCKTIMEOUT, SPI_SETFOREGROUNDLOCKTIMEOUT, SW_SHOW,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATEAPP, WM_CLOSE,
+    WM_COMMAND, WM_GETTEXT, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETFOCUS, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_DISABLED, WS_EX_TOPMOST,
+    WS_GROUP, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU, WS_VISIBLE, WS_VSCROLL,
 };
 
 /// The control id of the text field.
 const TEXT: i32 = 1;
 /// The control id of the password field.
 const PASSWORD: i32 = 2;
+/// The control id of the mouse pad.
+const PAD_ID: i32 = 3;
 /// Asks an edit control for its selection.
 const EM_GETSEL: u32 = 0x00B0;
 /// Asks an edit control for the first line it shows.
@@ -57,12 +68,78 @@ unsafe extern "system" fn procedure(
     unsafe { DefWindowProcW(window, message, wparam, lparam) }
 }
 
+/// What the pad has seen of the mouse since it was last cleared.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PadCounts {
+    /// Left button presses, a double-click's second one aside.
+    pub left_down: u32,
+    /// Left button releases.
+    pub left_up: u32,
+    /// Double-clicks of the left button, as Windows tells them.
+    pub left_double: u32,
+    /// Right button presses, double-clicks included.
+    pub right_down: u32,
+    /// Right button releases.
+    pub right_up: u32,
+    /// Middle button presses, double-clicks included.
+    pub middle_down: u32,
+    /// Middle button releases.
+    pub middle_up: u32,
+    /// Where the pointer last moved over the pad, from its top-left corner.
+    pub last_move: (i32, i32),
+}
+
+static PAD: Mutex<PadCounts> = Mutex::new(PadCounts {
+    left_down: 0,
+    left_up: 0,
+    left_double: 0,
+    right_down: 0,
+    right_up: 0,
+    middle_down: 0,
+    middle_up: 0,
+    last_move: (-1, -1),
+});
+
+fn pad_counts() -> std::sync::MutexGuard<'static, PadCounts> {
+    PAD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+unsafe extern "system" fn pad_procedure(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // The pointer's place is in the low and high halves, each signed.
+    let at = (
+        i32::from(lparam.0 as u16 as i16),
+        i32::from((lparam.0 >> 16) as u16 as i16),
+    );
+    {
+        let mut pad = pad_counts();
+        match message {
+            WM_LBUTTONDOWN => pad.left_down += 1,
+            WM_LBUTTONUP => pad.left_up += 1,
+            WM_LBUTTONDBLCLK => pad.left_double += 1,
+            WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => pad.right_down += 1,
+            WM_RBUTTONUP => pad.right_up += 1,
+            WM_MBUTTONDOWN | WM_MBUTTONDBLCLK => pad.middle_down += 1,
+            WM_MBUTTONUP => pad.middle_up += 1,
+            WM_MOUSEMOVE => pad.last_move = at,
+            _ => {}
+        }
+    }
+    // SAFETY: passes on exactly what this procedure received.
+    unsafe { DefWindowProcW(window, message, wparam, lparam) }
+}
+
 /// The test window. Its handles are plain numbers, so it can be read from any thread.
 #[derive(Debug, Clone, Copy)]
 pub struct FixtureWindow {
     window: isize,
     text: isize,
     password: isize,
+    pad: isize,
 }
 
 fn hwnd(value: isize) -> HWND {
@@ -123,7 +200,7 @@ impl FixtureWindow {
             w!("dewee self-test"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             WS_EX_TOPMOST,
-            [80, 80, 640, 420],
+            [80, 80, 640, 480],
             None,
             0,
         )?;
@@ -149,11 +226,62 @@ impl FixtureWindow {
             Some(window),
             PASSWORD,
         )?;
+        let pad_class = w!("dewee-selftest-pad");
+        let definition = WNDCLASSW {
+            style: CS_DBLCLKS,
+            lpfnWndProc: Some(pad_procedure),
+            hInstance: HINSTANCE(module.0),
+            lpszClassName: pad_class,
+            ..Default::default()
+        };
+        // SAFETY: as above.
+        unsafe { RegisterClassW(&definition) };
+        let pad = create(
+            pad_class,
+            w!(""),
+            field,
+            WINDOW_EX_STYLE(0),
+            [10, 340, 600, 80],
+            Some(window),
+            PAD_ID,
+        )?;
         Some(Self {
             window: window.0 as isize,
             text: text.0 as isize,
             password: password.0 as isize,
+            pad: pad.0 as isize,
         })
+    }
+
+    /// The middle of the mouse pad, in OS coordinates.
+    pub fn pad_center(&self) -> Option<OsPoint> {
+        Self::center(self.pad)
+    }
+
+    /// Where `at`, in OS coordinates, lies from the pad's top-left corner.
+    pub fn in_pad(&self, at: OsPoint) -> Option<(i32, i32)> {
+        dpi_aware();
+        let mut p = POINT {
+            x: at.x as i32,
+            y: at.y as i32,
+        };
+        // SAFETY: `p` is writable; a window that is gone makes the call fail.
+        unsafe { ScreenToClient(hwnd(self.pad), &mut p) }
+            .as_bool()
+            .then_some((p.x, p.y))
+    }
+
+    /// What the pad has seen since [`Self::clear_pad`].
+    pub fn pad(&self) -> PadCounts {
+        *pad_counts()
+    }
+
+    /// Forgets what the pad has seen.
+    pub fn clear_pad(&self) {
+        *pad_counts() = PadCounts {
+            last_move: (-1, -1),
+            ..PadCounts::default()
+        };
     }
 
     /// The window's handle, as `windows.list` names it first.
@@ -709,4 +837,37 @@ pub fn set_foreground_lock_timeout(ms: u32) -> bool {
         )
     }
     .is_ok()
+}
+
+/// A job that ends every process in it, and lets one leave that asks, as the host's job for
+/// the broker does.
+#[derive(Debug)]
+pub struct KillJob(Owned<HANDLE>);
+
+impl KillJob {
+    /// A job holding the process `process` is a handle to.
+    pub fn around(process: std::os::windows::io::RawHandle) -> windows::core::Result<Self> {
+        // SAFETY: no security attributes and no name; the handle is owned below.
+        let job = unsafe { Owned::new(CreateJobObjectW(None, PCWSTR::null())?) };
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        // SAFETY: `limits` is the structure this information class takes, with its size.
+        unsafe {
+            SetInformationJobObject(
+                *job,
+                JobObjectExtendedLimitInformation,
+                std::ptr::addr_of!(limits).cast(),
+                std::mem::size_of_val(&limits) as u32,
+            )?;
+            AssignProcessToJobObject(*job, HANDLE(process))?;
+        }
+        Ok(Self(job))
+    }
+
+    /// Ends every process in the job now.
+    pub fn end(&self) -> windows::core::Result<()> {
+        // SAFETY: the job handle is open.
+        unsafe { TerminateJobObject(*self.0, 1) }
+    }
 }

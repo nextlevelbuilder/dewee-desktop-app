@@ -10,7 +10,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use windows::core::{Owned, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{ERROR_SUCCESS, FILETIME, HANDLE};
+use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SUCCESS, FILETIME, HANDLE};
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenElevationType,
     TokenElevationTypeFull, TokenIntegrityLevel, TOKEN_DUPLICATE, TOKEN_ELEVATION_TYPE,
@@ -26,8 +26,9 @@ use windows::Win32::System::Registry::{
 use windows::Win32::System::SystemInformation::{GetSystemDirectoryW, GetWindowsDirectoryW};
 use windows::Win32::System::Threading::{
     CreateProcessW, GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken,
-    CREATE_NEW_CONSOLE, CREATE_NEW_PROCESS_GROUP, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_CONSOLE, CREATE_NEW_PROCESS_GROUP,
+    CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    STARTUPINFOW,
 };
 
 /// Every process's id, parent and executable file name, lower-cased. The snapshot names
@@ -329,22 +330,31 @@ fn launch(path: &str, arguments: &str, folder: &str) -> Option<Owned<HANDLE>> {
         ..Default::default()
     };
     let mut started = PROCESS_INFORMATION::default();
-    // SAFETY: every string is NUL-terminated and lives through the call, the command line
-    // is writable as CreateProcessW requires, the environment block is UTF-16 as the flag
-    // says and lives through the call, and the structures are initialised.
-    unsafe {
-        CreateProcessW(
-            PCWSTR(program.as_ptr()),
-            Some(PWSTR(command.as_mut_ptr())),
-            None,
-            None,
-            false,
-            CREATE_NEW_CONSOLE | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT,
-            Some(environment.0),
-            PCWSTR(folder.as_ptr()),
-            &startup,
-            &mut started,
-        )
+    let flags = CREATE_NEW_CONSOLE | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT;
+    let mut create = |flags| {
+        // SAFETY: every string is NUL-terminated and lives through the call, the command
+        // line is writable as CreateProcessW requires, the environment block is UTF-16 as
+        // the flag says and lives through the call, and the structures are initialised.
+        unsafe {
+            CreateProcessW(
+                PCWSTR(program.as_ptr()),
+                Some(PWSTR(command.as_mut_ptr())),
+                None,
+                None,
+                false,
+                flags,
+                Some(environment.0),
+                PCWSTR(folder.as_ptr()),
+                &startup,
+                &mut started,
+            )
+        }
+    };
+    // The app is the person's, so it leaves the broker's job: ending the broker must not
+    // close what an agent opened for them. A job that does not let it leave keeps it.
+    match create(flags | CREATE_BREAKAWAY_FROM_JOB) {
+        Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => create(flags),
+        created => created,
     }
     .ok()?;
     // SAFETY: the two handles of the new process, owned here and closed on drop.

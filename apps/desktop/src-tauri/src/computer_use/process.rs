@@ -143,11 +143,43 @@ pub struct SidecarLauncher {
     pub args: Vec<String>,
 }
 
-struct Child(tokio::process::Child);
+struct Child {
+    process: tokio::process::Child,
+    /// Windows: the broker's job, so ending it ends whatever it started too.
+    #[cfg(windows)]
+    job: super::job_windows::Job,
+}
 
 impl Process for Child {
     fn kill(&mut self) {
-        let _ = self.0.start_kill();
+        #[cfg(windows)]
+        self.job.end();
+        let _ = self.process.start_kill();
+    }
+}
+
+impl Child {
+    /// The started broker, in a job of its own on Windows. One that cannot be put in a job
+    /// is not run: the host could not end all of it.
+    fn new(process: tokio::process::Child) -> Result<Self, LaunchError> {
+        #[cfg(windows)]
+        let job = match process
+            .raw_handle()
+            .ok_or_else(|| std::io::Error::other("it already ended"))
+            .and_then(super::job_windows::Job::around)
+        {
+            Ok(job) => job,
+            Err(e) => {
+                eprintln!("Computer Use: the broker's job could not be made: {e}");
+                // Dropping it ends it.
+                return Err(LaunchError::Failed);
+            }
+        };
+        Ok(Self {
+            #[cfg(windows)]
+            job,
+            process,
+        })
     }
 }
 
@@ -173,14 +205,18 @@ impl Launcher for SidecarLauncher {
         // A console program started by a windowed app would otherwise open a console.
         #[cfg(windows)]
         command.creation_flags(CREATE_NO_WINDOW);
-        let mut child = command.spawn().map_err(|e| match e.kind() {
+        let child = command.spawn().map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => LaunchError::Missing,
             _ => LaunchError::Failed,
         })?;
-        let (Some(stdin), Some(stdout), Some(stderr)) =
-            (child.stdin.take(), child.stdout.take(), child.stderr.take())
-        else {
-            let _ = child.start_kill();
+        let mut child = Child::new(child)?;
+        let process = &mut child.process;
+        let (Some(stdin), Some(stdout), Some(stderr)) = (
+            process.stdin.take(),
+            process.stdout.take(),
+            process.stderr.take(),
+        ) else {
+            child.kill();
             return Err(LaunchError::Failed);
         };
         tokio::spawn(async move {
@@ -196,7 +232,7 @@ impl Launcher for SidecarLauncher {
         Ok(Launched {
             output: Box::new(BufReader::new(stdout)),
             input: Box::new(stdin),
-            process: Box::new(Child(child)),
+            process: Box::new(child),
         })
     }
 }
@@ -235,6 +271,62 @@ pub async fn read_line(output: &mut Output) -> Read {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stand-in broker that starts a process of its own only once it has read a line, as
+    /// the broker starts none before `hello`; both hold its stdout.
+    #[cfg(windows)]
+    async fn tree() -> Launched {
+        use tokio::io::AsyncWriteExt;
+        let launcher = SidecarLauncher {
+            program: PathBuf::from(r"C:\Windows\System32\cmd.exe"),
+            args: ["/d", "/c", "set /p go=& ping -n 60 127.0.0.1"]
+                .map(str::to_owned)
+                .to_vec(),
+        };
+        let mut launched = launcher.launch().expect("cmd.exe starts");
+        launched.input.write_all(b"go\r\n").await.expect("a line");
+        launched.input.flush().await.expect("a line");
+        // The second process is running once it says whom it pings.
+        loop {
+            match read_line(&mut launched.output).await {
+                Read::Line(line) if String::from_utf8_lossy(&line).contains("127.0.0.1") => break,
+                Read::Line(_) => {}
+                other => panic!("no ping: {other:?}"),
+            }
+        }
+        launched
+    }
+
+    /// Reads until every process holding the other end has gone.
+    #[cfg(windows)]
+    async fn ends(output: &mut Output) {
+        let all_gone = async { while matches!(read_line(output).await, Read::Line(_)) {} };
+        tokio::time::timeout(std::time::Duration::from_secs(10), all_gone)
+            .await
+            .expect("a process of the broker's tree is still running");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn killing_the_broker_ends_everything_it_started() {
+        let mut launched = tree().await;
+        launched.process.kill();
+        ends(&mut launched.output).await;
+    }
+
+    /// The host letting go of the broker, its own end included, leaves nothing running.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn dropping_the_broker_leaves_nothing_running() {
+        let Launched {
+            mut output,
+            input,
+            process,
+        } = tree().await;
+        drop(process);
+        ends(&mut output).await;
+        drop(input);
+    }
 
     #[test]
     fn names_the_broker_of_each_channel() {

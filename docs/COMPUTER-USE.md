@@ -24,7 +24,7 @@ Dewee Gateway authoritative for tenant, identity, delegation, ACL, policy, appro
 | Files | `crates/provider-files` on cap-std: one folder the person picks, opened as a directory handle; list, read and write below it only. See [Folder access](#folder-access) |
 | Desktop | Native providers on public OS APIs, reachable only through the broker's policy path. Cua Driver and computer-use-rs NO-GO as bundled dependencies |
 | macOS | ScreenCaptureKit capture, CGEvent input, AX semantics where useful; Screen Recording and Accessibility granted by the person in System Settings; no private SPI or self-approved prompts |
-| Windows | GDI and `PrintWindow` capture, `SendInput`, low-level hooks for takeover and a registered stop hotkey in `crates/provider-windows` ([what it does and refuses](../crates/README.md)). Linked into the broker on Windows, which beta builds bundle; public-beta and stable Windows builds carry no broker. UI Automation refuses password fields and reads the elements of the [background element actions](#windows-provider) on classic Win32 controls; semantic control of other toolkits and the Job Object kill path of the P0 sketch are not built |
+| Windows | GDI and `PrintWindow` capture, `SendInput`, low-level hooks for takeover and a registered stop hotkey in `crates/provider-windows` ([what it does and refuses](../crates/README.md)). Linked into the broker on Windows, which beta builds bundle; public-beta and stable Windows builds carry no broker. UI Automation refuses password fields and reads the elements of the [background element actions](#windows-provider) on classic Win32 controls; the host keeps the broker in a [Job Object](#windows-kill-path); semantic control of other toolkits is not built |
 | Linux | Wayland: xdg-desktop-portal RemoteDesktop and ScreenCast (compositor consent, PipeWire frames). X11: XTest plus capture behind in-app consent. AT-SPI semantics optional |
 | Alternatives | DSH lifecycle reference, not runtime. A Cua sidecar needs the hardening in ADR 0007 and a new owner decision |
 
@@ -51,7 +51,7 @@ Owner test on the macOS beta:
 
 Owner test on the Linux beta: start the AppImage on a real Ubuntu 22.04 desktop. The app works as before, and Computer Use shows as unavailable because PipeWire is older than 1.0. On Ubuntu 24.04 in an Xorg session ("Ubuntu on Xorg" on the sign-in screen), Computer Use can be opted in; in the default Wayland session it shows as unavailable ([#315](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/315)).
 
-Owner test on the Windows beta, against staging. CI runs the broker, the provider, the indicator and the prompt on a hosted Windows virtual machine, never on a person's computer:
+Owner test on the Windows beta, against staging. CI runs the broker, the provider, the indicator and the prompt on a hosted Windows virtual machine, never on a person's computer, and measures there how long a stop and a revoked grant take to end input (p95 at most 250 ms, idle and with every processor busy):
 
 1. Install the beta. Turn Computer Use on: it shows as ready, and `dewee-device-broker-beta.exe` runs without a console window.
 2. Ask for consent from an agent: the dialog comes to the front, its default button is the refusal, and Allow, Don't allow, Esc and 2 minutes without an answer each give the expected result.
@@ -61,7 +61,7 @@ Owner test on the Windows beta, against staging. CI runs the broker, the provide
 6. Lock the screen, open a UAC prompt and bring an app run as administrator to the front: the agent's input is refused.
 7. Turn keep-awake on, then lock the screen: the hold ends.
 
-What Windows does not have: a way to end the broker's whole process tree from the host (a Job Object kill path), and release of held keys when the broker is killed.
+<a id="windows-kill-path"></a>**Windows kill path.** The host starts the broker in a Job Object that ends every process in it once nothing holds it, and ends the job when it kills the broker. When the host itself goes away, the broker sees its input end, releases what it holds and records a clean end; the job ends what is left once the broker has gone, and a broker still running 5 seconds after its input ended exits. Apps the broker opened for the person leave the job and stay. A broker that is killed cannot release anything itself, so it starts a guard, a second broker process (`--release-held`) outside the job that is told what is held and releases it when the broker's end of their pipe closes. Keys and buttons stay down if the guard is ended too (as by ending the whole process tree in Task Manager), or if something else runs the broker in a job that does not let the guard leave and ends that job.
 
 Owner test of the consent prompt on Linux: the prompt is a GTK dialog that does not block Dewee's window. On Ubuntu 24.04 with GNOME on Xorg, and on a Wayland desktop with global shortcuts (GNOME 48 or later, or KDE Plasma), ask for consent from an agent and check:
 

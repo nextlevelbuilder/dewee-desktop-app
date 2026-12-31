@@ -287,3 +287,30 @@ Refs #12, #17. 2026-12-31, Linux container: **no physical device**, and no gate 
 - Devices says what an online computer is doing and what waits there, and the stop bar ends one grant. Ran: Vitest for the sharing, Devices and Computer Use features and the desktop host adapter, `pnpm typecheck`, Biome, and in `apps/desktop/src-tauri` the `computer_use` library tests and `cargo clippy --all-targets -- -D warnings`. The broker and server in those tests are fakes.
 - [`tests/e2e/computer-use-gateway`](../tests/e2e/computer-use-gateway/README.md) gained a picked folder, writes that wait for approval, ending one grant, element actions on a GTK window and a virtual screen. 26 of 26 checks passed on Xvfb (X11) against a Gateway built from the change that adds the waiting counts (nextlevelbuilder/dewee#5573). Against the published image, see the workflow run.
 - **NOT TESTED**: a physical computer, the desktop app's own windows, Wayland, macOS, Windows, staging, and Qt, Chromium or Electron programs. The run ends one grant over the broker's IPC only; revoking it on the server is covered by the host's tests.
+
+## Computer Use: Windows stop and revoke latency, input steps and kill path (CI virtual machine only)
+
+Refs #18, #17. 2026-12-31, `windows-latest` runner, 4 logical processors, debug build: **no physical device**, and no gate or slice status above changes. Workflow "Computer Use on Windows", pull request #570. 40 trials a case; under load 8 processes spin.
+
+Stop, from the hotkey (or the app's stop) to the lane stopped and the action returned with nothing held, p50 / p95 / max in ms:
+
+| Action under way | idle | loaded |
+|---|---|---|
+| typing ASCII, hotkey | 21.2 / 51.1 / 53.0 | 73.8 / 135.8 / 141.3 |
+| typing Vietnamese NFD, hotkey | 22.8 / 40.0 / 51.5 | 69.6 / 150.2 / 165.9 |
+| dragging, hotkey | 5.3 / 7.6 / 9.0 | 6.4 / 9.1 / 42.7 |
+| typing ASCII, stop from the app | 29.1 / 52.3 / 54.6 | 69.4 / 136.4 / 138.2 |
+
+Revoke while typing, through the broker's loop and relay with a stand-in Gateway, p50 / p95 / max in ms:
+
+| Revoke | to last text sent | to command returned | to answer at the Gateway |
+|---|---|---|---|
+| Gateway, idle | 20.0 / 44.1 / 45.7 | 27.0 / 50.9 / 52.6 | 40.0 / 70.0 / 74.5 |
+| stop of the grant in the app, idle | 22.5 / 44.7 / 45.2 | 29.6 / 51.1 / 51.8 | 46.8 / 70.1 / 75.6 |
+| Gateway, loaded | 76.0 / 131.5 / 166.4 | 82.7 / 138.4 / 172.8 | 118.8 / 203.9 / 304.1 |
+| stop of the grant in the app, loaded | 77.1 / 123.1 / 131.0 | 84.1 / 130.5 / 137.5 | 117.3 / 216.9 / 233.6 |
+
+- The 250 ms limit applies to the stop column and to "last text sent" and "command returned". The answer at the Gateway is not held to it: its p95 was 208 to 269 ms in earlier loaded runs of the same job, and the test relay looks for queued messages every 10 ms while the broker in the app does so every 100 ms.
+- A revoke from the Gateway used to wait behind the running command. The relay now interrupts it; the relay test fails without that.
+- Self-test: 40 steps passed, among them CJK typing, right, middle and double click, pointer move, and the release of a held key and button after the process was killed, directly and through a job (2 to 19 ms after the kill). The real broker binary starts its guard, which ends after a shutdown and after a kill.
+- **NOT TESTED**: a physical computer, a real Gateway, the installed app's job around its broker, the guard with a real person's input held, lock screen, UAC and elevated windows.

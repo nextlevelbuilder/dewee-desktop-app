@@ -6,6 +6,14 @@
 //! Its background steps work on a second application, a copy of itself with its own window,
 //! and on Character Map, behind the first window.
 //!
+//! Its kill-path steps run a copy of itself that holds a key and a mouse button down, kill
+//! it outright and through a job, and see its guard release them.
+//!
+//! With `DEWEE_SELFTEST_STOP_LATENCY=1` it instead measures the time from the stop to no
+//! more input, idle and with the processors busy (`selftest/latency.rs`), and fails when the
+//! 95th percentile is over 250 ms. `DEWEE_SELFTEST_TRIALS` sets the trials of each case and
+//! `DEWEE_SELFTEST_REPORT` a file for the table.
+//!
 //! It takes over the mouse, keyboard and clipboard while it runs, so leave them alone:
 //!
 //! ```text
@@ -39,7 +47,7 @@ mod selftest {
     };
     use dewee_device_broker::{
         AuthorityContext, ConsentScope, ConsentWindow, GovernanceMode, Grant, GrantStore, Policy,
-        PolicyLayer, Resolved, Risk, TargetState,
+        PolicyLayer, Resolved, Risk, StopLane, TargetState,
     };
     use dewee_device_protocol::{
         Access, ActionName, AgentId, CommandEnvelope, CommandId, DeviceId, FailureCode, GrantId,
@@ -47,8 +55,8 @@ mod selftest {
         PROTOCOL_VERSION,
     };
     use dewee_provider_windows::win::{
-        act_as_person, close_window, key_is_down, run_background_fixture, run_until, wait_idle,
-        FixtureWindow, System, STOP_HOTKEY,
+        act_as_person, close_window, desktop_sample, key_is_down, run_background_fixture,
+        run_until, wait_idle, FixtureWindow, PadCounts, StopHotkey, System, STOP_HOTKEY,
     };
     use dewee_provider_windows::{Backend, InputEvent, OwnProcesses, WinProvider};
     use serde_json::{json, Value};
@@ -56,11 +64,15 @@ mod selftest {
     use std::path::PathBuf;
     use std::process::ExitCode;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{mpsc, Arc};
+    use std::sync::{mpsc, Arc, Mutex, PoisonError};
     use std::time::{Duration, Instant};
 
     #[path = "background.rs"]
     mod background;
+    #[path = "kill_path.rs"]
+    mod kill_path;
+    #[path = "latency.rs"]
+    mod latency;
 
     const EPOCH: u64 = 3;
     const DEVICE: &str = "this-pc";
@@ -75,6 +87,11 @@ mod selftest {
     const TYPED: &str = "Tiếng Việt: Đặng Thị Hồng, phở bò.\n\
                          NFD: Vie\u{302}\u{323}t Nam\tcột 🎉\n\
                          \u{2713} done";
+
+    /// Japanese, Chinese in both scripts, Korean, an ideograph outside the Basic
+    /// Multilingual Plane, and full- and half-width forms: more than one input event's worth.
+    const CJK: &str = "日本語の入力テストです。中文输入测试与繁體中文測試。\
+                       한국어 입력 시험 𠮷野家 ＡＢＣ１２３ ｶﾀｶﾅ";
 
     const F13: u16 = 0x7C;
     const SHIFT: u16 = 0xA0;
@@ -242,6 +259,131 @@ mod selftest {
     }
 
     impl Runner {
+        /// A session over `system` with grants for the fixture window, its clipboard, the
+        /// desktop and the background applications, and the stop hotkey, which calls
+        /// `on_stop` with the device lane.
+        fn open(
+            fixture: FixtureWindow,
+            system: System,
+            on_stop: impl Fn(&StopLane) + Send + 'static,
+        ) -> Result<(Self, StopHotkey), String> {
+            let listed = system
+                .windows()
+                .into_iter()
+                .find(|w| w.id.as_str().starts_with(&format!("{}-", fixture.handle())))
+                .ok_or("windows.list does not show the fixture window")?;
+
+            let scope = |grant: &'static str, resource: String, target: String| {
+                Ok::<_, String>(Scope {
+                    grant,
+                    resource: ResourceRef::new(resource).map_err(|e| format!("{e:?}"))?,
+                    target,
+                    mode: control(),
+                })
+            };
+            let window_target = format!("window:{}", listed.id);
+            let app = scope(
+                "selftest-app",
+                format!("app:{}", listed.app),
+                window_target.clone(),
+            )?;
+            let clipboard = Scope {
+                grant: "selftest-clipboard",
+                ..app.clone()
+            };
+            let desktop = scope(
+                "selftest-desktop",
+                format!("desktop:{DEVICE}"),
+                "screen".into(),
+            )?;
+
+            let clock = Clock::system();
+            let mut store = GrantStore::new();
+            let now = clock.now_ms();
+            // The store hands out its consent window once.
+            let consents = store.consent_window().ok_or("no consent window")?;
+            grant(
+                &mut store,
+                &consents,
+                &app,
+                &[
+                    "windows.focus",
+                    "screen.capture",
+                    "pointer.click",
+                    "pointer.move",
+                    "pointer.drag",
+                    "pointer.scroll",
+                    "keyboard.type",
+                    "keyboard.key",
+                    "observe.wait",
+                ],
+                now,
+            )?;
+            grant(
+                &mut store,
+                &consents,
+                &clipboard,
+                &["clipboard.read", "clipboard.write"],
+                now,
+            )?;
+            grant(
+                &mut store,
+                &consents,
+                &desktop,
+                &[
+                    "screen.capture",
+                    "apps.open",
+                    "apps.focus",
+                    "windows.focus",
+                    "keyboard.type",
+                ],
+                now,
+            )?;
+
+            for (grant_id, app) in [
+                ("selftest-background", background::APP),
+                ("selftest-charmap", "charmap.exe"),
+                ("selftest-edge", "msedge.exe"),
+            ] {
+                grant(
+                    &mut store,
+                    &consents,
+                    &scope_of(grant_id, app)?,
+                    &[
+                        "elements.find",
+                        "elements.read",
+                        "elements.press",
+                        "elements.set_value",
+                    ],
+                    now,
+                )?;
+            }
+
+            let lane = Arc::clone(store.device_lane());
+            let stop = Arc::clone(&lane);
+            let hotkey = system
+                .register_stop_hotkey(move || on_stop(&stop))
+                .map_err(|e| e.to_string())?;
+            // The self-test drives a window of its own process, and it is not the broker: no
+            // Dewee window is on screen to protect.
+            let provider = WinProvider::new(system)
+                .own_processes(OwnProcesses::new(&[]))
+                .interrupt_on(lane);
+            let runner = Runner {
+                session: ControlSession::new(provider, ON),
+                store,
+                policy: policy(),
+                clock,
+                fixture,
+                window: listed.id,
+                app,
+                clipboard,
+                desktop,
+                sent: 0,
+            };
+            Ok((runner, hotkey))
+        }
+
         fn send(
             &mut self,
             scope: &Scope,
@@ -424,6 +566,119 @@ mod selftest {
                     "selection {start}..{end}, Shift down: {}",
                     key_is_down(SHIFT)
                 ),
+            )
+        }
+
+        fn cjk(&mut self) -> Step {
+            let at = self.fixture.text_center().ok_or("no text field")?;
+            self.click(at)?;
+            self.fixture.set_text("");
+            self.type_text(CJK).map_err(describe)?;
+            Self::settle();
+            let fixture = self.fixture;
+            eventually(|| fixture.text() == CJK);
+            let text = fixture.text();
+            check(
+                text == CJK,
+                format!(
+                    "the field holds exactly the {} typed characters",
+                    CJK.chars().count()
+                ),
+                format!("the field holds {text:?}, expected {CJK:?}"),
+            )
+        }
+
+        /// Clicks the middle of the pad and returns what it saw.
+        fn click_pad(&mut self, button: &str, count: u8) -> Result<PadCounts, String> {
+            let at = self.fixture.pad_center().ok_or("no pad")?;
+            let (id, p) = self.aim(&[at])?;
+            self.fixture.clear_pad();
+            self.run(
+                "pointer.click",
+                json!({ "capture_id": id, "x": p[0].0, "y": p[0].1, "button": button,
+                        "count": count }),
+            )
+            .map_err(describe)?;
+            Self::settle();
+            let fixture = self.fixture;
+            eventually(|| {
+                let pad = fixture.pad();
+                pad.left_up + pad.right_up + pad.middle_up >= u32::from(count)
+            });
+            Ok(fixture.pad())
+        }
+
+        /// The pad saw exactly `want` of the buttons, wherever the pointer moved.
+        fn pad_saw(saw: PadCounts, want: PadCounts, what: &str) -> Step {
+            let want = PadCounts {
+                last_move: saw.last_move,
+                ..want
+            };
+            check(
+                saw == want,
+                format!("the target saw {what} and no other button"),
+                format!("the target saw {saw:?}, expected {want:?}"),
+            )
+        }
+
+        fn right_click(&mut self) -> Step {
+            let want = PadCounts {
+                right_down: 1,
+                right_up: 1,
+                ..PadCounts::default()
+            };
+            Self::pad_saw(self.click_pad("right", 1)?, want, "one right click")
+        }
+
+        fn middle_click(&mut self) -> Step {
+            let want = PadCounts {
+                middle_down: 1,
+                middle_up: 1,
+                ..PadCounts::default()
+            };
+            Self::pad_saw(self.click_pad("middle", 1)?, want, "one middle click")
+        }
+
+        fn double_click(&mut self) -> Step {
+            // Windows tells the second press of a double-click apart from a first one.
+            let want = PadCounts {
+                left_down: 1,
+                left_up: 2,
+                left_double: 1,
+                ..PadCounts::default()
+            };
+            Self::pad_saw(self.click_pad("left", 2)?, want, "one double-click")
+        }
+
+        fn pointer_move(&mut self) -> Step {
+            let center = self.fixture.pad_center().ok_or("no pad")?;
+            let at = OsPoint {
+                x: center.x.round() + 120.0,
+                y: center.y.round() + 20.0,
+            };
+            let (id, p) = self.aim(&[at])?;
+            self.fixture.clear_pad();
+            self.run(
+                "pointer.move",
+                json!({ "capture_id": id, "x": p[0].0, "y": p[0].1 }),
+            )
+            .map_err(describe)?;
+            Self::settle();
+            let fixture = self.fixture;
+            let want = fixture.in_pad(at).ok_or("no pad")?;
+            let near = |(x, y): (i32, i32), (to_x, to_y): (i32, i32)| {
+                (x - to_x).abs() <= 1 && (y - to_y).abs() <= 1
+            };
+            eventually(|| near(fixture.pad().last_move, want));
+            let pad = fixture.pad();
+            let cursor = desktop_sample().cursor;
+            let clicked = pad.left_down + pad.right_down + pad.middle_down;
+            check(
+                near(cursor, (at.x as i32, at.y as i32))
+                    && near(pad.last_move, want)
+                    && clicked == 0,
+                format!("the pointer is at {cursor:?}, the target saw it move there, unclicked"),
+                format!("the pointer is at {cursor:?}, expected {at:?}; the target saw {pad:?}"),
             )
         }
 
@@ -843,7 +1098,7 @@ mod selftest {
 
     /// With a held key, the stop hotkey's thread must release it on its own, while the
     /// thread that pressed it does nothing.
-    fn kill_path() -> Step {
+    fn release_paths() -> Step {
         let mut system = System::new();
         let hotkey = system
             .register_stop_hotkey(|| {})
@@ -910,129 +1165,15 @@ mod selftest {
             system.human_input_mark() != mark
         );
 
-        let listed = system
-            .windows()
-            .into_iter()
-            .find(|w| w.id.as_str().starts_with(&format!("{}-", fixture.handle())))
-            .ok_or("windows.list does not show the fixture window")?;
-        println!(
-            "selftest: fixture window {} of app {} at {:?}",
-            listed.id, listed.app, listed.bounds
-        );
-
-        let scope = |grant: &'static str, resource: String, target: String| {
-            Ok::<_, String>(Scope {
-                grant,
-                resource: ResourceRef::new(resource).map_err(|e| format!("{e:?}"))?,
-                target,
-                mode: control(),
-            })
+        let lane_stop = |lane: &StopLane| {
+            lane.stop();
         };
-        let window_target = format!("window:{}", listed.id);
-        let app = scope(
-            "selftest-app",
-            format!("app:{}", listed.app),
-            window_target.clone(),
-        )?;
-        let clipboard = Scope {
-            grant: "selftest-clipboard",
-            ..app.clone()
-        };
-        let desktop = scope(
-            "selftest-desktop",
-            format!("desktop:{DEVICE}"),
-            "screen".into(),
-        )?;
-
-        let clock = Clock::system();
-        let mut store = GrantStore::new();
-        let now = clock.now_ms();
-        // The store hands out its consent window once.
-        let consents = store.consent_window().ok_or("no consent window")?;
-        grant(
-            &mut store,
-            &consents,
-            &app,
-            &[
-                "windows.focus",
-                "screen.capture",
-                "pointer.click",
-                "pointer.drag",
-                "pointer.scroll",
-                "keyboard.type",
-                "keyboard.key",
-                "observe.wait",
-            ],
-            now,
-        )?;
-        grant(
-            &mut store,
-            &consents,
-            &clipboard,
-            &["clipboard.read", "clipboard.write"],
-            now,
-        )?;
-        grant(
-            &mut store,
-            &consents,
-            &desktop,
-            &[
-                "screen.capture",
-                "apps.open",
-                "apps.focus",
-                "windows.focus",
-                "keyboard.type",
-            ],
-            now,
-        )?;
-
-        for (grant_id, app) in [
-            ("selftest-background", background::APP),
-            ("selftest-charmap", "charmap.exe"),
-            ("selftest-edge", "msedge.exe"),
-        ] {
-            grant(
-                &mut store,
-                &consents,
-                &scope_of(grant_id, app)?,
-                &[
-                    "elements.find",
-                    "elements.read",
-                    "elements.press",
-                    "elements.set_value",
-                ],
-                now,
-            )?;
-        }
-
-        let lane = Arc::clone(store.device_lane());
-        let stop = Arc::clone(&lane);
-        let hotkey = system
-            .register_stop_hotkey(move || {
-                stop.stop();
-            })
-            .map_err(|e| e.to_string())?;
+        let (mut r, hotkey) = Runner::open(fixture, system, lane_stop)?;
+        println!("selftest: fixture window {} of {}", r.window, r.app.target);
         record(
             "stop hotkey registered",
             Ok(format!("{STOP_HOTKEY} is registered")),
         );
-        // The self-test drives a window of its own process, and it is not the broker: no
-        // Dewee window is on screen to protect.
-        let provider = WinProvider::new(system)
-            .own_processes(OwnProcesses::new(&[]))
-            .interrupt_on(lane);
-        let mut r = Runner {
-            session: ControlSession::new(provider, ON),
-            store,
-            policy: policy(),
-            clock,
-            fixture,
-            window: listed.id,
-            app,
-            clipboard,
-            desktop,
-            sent: 0,
-        };
         // The person's input just before counts against the first input for a second.
         std::thread::sleep(Duration::from_millis(1_100));
 
@@ -1046,7 +1187,13 @@ mod selftest {
         );
         record("windows.focus after the browser", r.focus());
         record("click and type Unicode", r.typing());
+        // Right after it: the selection it checks is the last line that was just typed.
         record("key combination", r.key_combo());
+        record("type CJK", r.cjk());
+        record("right click", r.right_click());
+        record("middle click", r.middle_click());
+        record("double click", r.double_click());
+        record("pointer move", r.pointer_move());
         record("drag", r.drag());
         record("scroll", r.scroll());
         record("clipboard", r.clipboard());
@@ -1073,7 +1220,8 @@ mod selftest {
         record("stop hotkey", r.stop_hotkey());
         drop(hotkey);
         drop(r);
-        record("kill path", kill_path());
+        record("release on stop and on drop", release_paths());
+        kill_path::run(fixture, &mut |name, step| record(name, step));
         out.append(&mut background);
         Ok(())
     }
@@ -1093,12 +1241,17 @@ mod selftest {
     }
 
     pub fn main() -> ExitCode {
-        if std::env::var("DEWEE_SELFTEST_FIXTURE").as_deref() == Ok("background") {
-            return if run_background_fixture() {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            };
+        latency::burn_if_asked();
+        match std::env::var("DEWEE_SELFTEST_FIXTURE").as_deref() {
+            Ok("background") => {
+                return if run_background_fixture() {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                };
+            }
+            Ok(role) => return kill_path::fixture(role),
+            Err(_) => {}
         }
         if std::env::var("DEWEE_SELFTEST").as_deref() != Ok("1") {
             println!(
@@ -1111,6 +1264,9 @@ mod selftest {
             eprintln!("selftest: the test window could not be created");
             return ExitCode::FAILURE;
         };
+        if std::env::var("DEWEE_SELFTEST_STOP_LATENCY").as_deref() == Ok("1") {
+            return latency::measure(fixture);
+        }
         let done = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
         // The steps run on a worker thread while this one runs the window.

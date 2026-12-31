@@ -75,5 +75,10 @@ rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws
 sha2 = "0.10"
 x509-cert = { version = "0.2", default-features = false, features = ["std"] }
 
+# The window the revoke latency test types into, and its watch of what is sent. A build of
+# the broker itself takes no dev-dependency's features.
+[target.'cfg(windows)'.dev-dependencies]
+dewee-provider-windows = { path = "../provider-windows", features = ["selftest"] }
+
 [lints]
 workspace = true

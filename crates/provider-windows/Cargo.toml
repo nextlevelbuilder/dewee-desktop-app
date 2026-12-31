@@ -51,7 +51,7 @@ serde_json.workspace = true
 ## The self-test only: lets it name no own processes, so it can drive its own fixture
 ## windows, and builds that fixture window and the injection of "the person's" input. A
 ## release build never turns off the refusal of Dewee's own windows.
-selftest = []
+selftest = ["windows/Win32_System_JobObjects"]
 
 [[example]]
 name = "selftest-windows"
