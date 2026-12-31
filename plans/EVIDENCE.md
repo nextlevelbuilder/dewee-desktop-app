@@ -216,6 +216,16 @@ Refs #17. 2026-12-31, hosted Linux VM and Linux container: **no physical device*
 - Independent review fix, same day: a link is pressed only as a web address in a known browser's page; nothing inside a password field is read or listed, also once revealed; a combo box's arrow button, portal permission dialogs and the sandbox bus proxy are left alone; the person is asked about again immediately before a change; describing found elements is bounded in time. Tests over the in-memory bus (161 passed); the element self-test (25 steps) and the X11 parity self-test (43 steps, 8 trials) passed again in the container. The stop trial now waits 45 s for an action to start, longer than the provider's 30 s wait for the window manager.
 - **NOT TESTED**: a physical computer, Wayland (the CI runner has no portal session), the virtual screen as the keeper starts it, Qt, Chromium, Electron and Flatpak programs, and the real Gateway end to end.
 
+## Computer Use: second review of the element-action review fixes (container only)
+
+Refs #17. 2026-12-31, Linux container: **no physical device**, and no gate or slice status above changes.
+
+- Stop: on macOS and Linux, a stop that landed while the provider asked again whether the person was in the application did not keep the element from being pressed or set. The stop is now the last question.
+- Linux: a GTK 3 link button is a push button by role and a hyperlink by interface, so `press` was offered on it in any application and would have opened the person's browser. It is now held to the link rule, also when asking it where it leads gets no answer.
+- Windows: a password field whose text was revealed became readable. A field seen as a password field now stays one, as on macOS and Linux.
+- Each was reproduced by a failing test first. Ran: the tests of `dewee-provider-linux`, `dewee-provider-macos`, `dewee-provider-windows`, `dewee-desktop-control` and `dewee-device-host`; Clippy with `-D warnings` for the three providers, also for `aarch64-apple-darwin` (macOS) and `x86_64-pc-windows-gnu` (Windows); the Linux element self-test (25 steps, GTK 3 under Xvfb and openbox, with a link button).
+- **NOT TESTED**: a physical computer, Wayland, real browsers, and the Windows and macOS changes on their own systems (CI covers those).
+
 ## Computer Use: background-mode follow-ups from review (Linux container only)
 
 Refs #564, #17. 2026-12-31, Linux container: **no physical device**, and no gate or slice status above changes.

@@ -636,6 +636,7 @@ fn find_step(run: &mut Run) -> Result<String, String> {
         ("Save", R::Button, true, false, false),
         ("report.txt", R::Label, false, false, false),
         ("Delete", R::Button, true, false, false),
+        ("Help online", R::Button, false, false, false),
     ];
     let listed: Vec<String> = elements
         .iter()
