@@ -5,6 +5,9 @@
 //! `dewee_desktop_control::ControlSession`, behind its enablement, grants, policy and stop
 //! lanes.
 //!
+//! - Background element actions work on the classic Win32 controls of one application
+//!   through UI Automation, without the foreground, the pointer, the keyboard or the
+//!   clipboard. Nothing else is offered to them.
 //! - [`WinProvider`] holds every decision: what each action sends, where its input may
 //!   land, what is refused (lock screen, secure desktop, permission prompts, elevated
 //!   windows, password fields, Dewee Desktop's own windows) and what it must release. It
@@ -41,7 +44,8 @@ mod synth;
 pub mod win;
 
 pub use backend::{
-    Backend, CaptureRequest, Desktop, HeldInput, InputEvent, MouseButton, Target, MAX_UNICODE_UNITS,
+    Backend, CaptureRequest, Control, ControlDetails, Desktop, HeldInput, InputEvent, MouseButton,
+    PersonRecent, Press, Target, Toggled, MAX_CONTROLS, MAX_UNICODE_UNITS,
 };
 pub use dewee_provider_shared::{CaptureSource, OsRect, OwnProcesses};
 pub use image::Rgb;

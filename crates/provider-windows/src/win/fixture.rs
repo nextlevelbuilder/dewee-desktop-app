@@ -6,18 +6,26 @@
 use super::{dpi_aware, input};
 use crate::backend::InputEvent;
 use dewee_desktop_control::{OsPoint, ProviderError};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetAsyncKeyState, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetDlgItem, GetWindowRect, GetWindowTextW,
-    PeekMessageW, PostMessageW, RegisterClassW, SendMessageW, SetWindowTextW, TranslateMessage,
-    ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_PASSWORD, ES_WANTRETURN, HMENU, MSG,
-    PM_REMOVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_SETFOCUS, WNDCLASSW, WS_BORDER,
-    WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetDlgItem,
+    GetForegroundWindow, GetGUIThreadInfo, GetWindow, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, PeekMessageW, PostMessageW, RegisterClassW, SendMessageTimeoutW, SendMessageW,
+    SetForegroundWindow, SetTimer, SetWindowTextW, ShowWindow, SystemParametersInfoW,
+    TranslateMessage, BM_GETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, BS_PUSHBUTTON,
+    ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_PASSWORD, ES_WANTRETURN, GUITHREADINFO,
+    GW_OWNER, HMENU, MSG, PM_REMOVE, SMTO_ABORTIFHUNG, SPI_GETFOREGROUNDLOCKTIMEOUT,
+    SPI_SETFOREGROUNDLOCKTIMEOUT, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_ACTIVATEAPP, WM_CLOSE, WM_COMMAND, WM_GETTEXT, WM_SETFOCUS, WM_TIMER,
+    WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_DISABLED, WS_EX_TOPMOST, WS_GROUP,
+    WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU, WS_VISIBLE, WS_VSCROLL,
 };
 
 /// The control id of the text field.
@@ -288,4 +296,406 @@ pub fn key_is_down(vk: u16) -> bool {
     // SAFETY: a query on a key number.
     let state = unsafe { GetAsyncKeyState(i32::from(vk)) };
     state < 0
+}
+
+/// The class of the background fixture's windows.
+const BACKGROUND_CLASS: PCWSTR = w!("dewee-selftest-background");
+
+/// The control ids of the background fixture.
+pub mod background {
+    /// The single-line "Name" field.
+    pub const NAME: i32 = 101;
+    /// The password field.
+    pub const PASSWORD: i32 = 103;
+    /// The multi-line "Notes" field.
+    pub const NOTES: i32 = 105;
+    /// The "Apply" push button.
+    pub const APPLY: i32 = 106;
+    /// The "Subscribe" check box.
+    pub const SUBSCRIBE: i32 = 107;
+    /// The "Alpha" radio button.
+    pub const ALPHA: i32 = 108;
+    /// The "Beta" radio button.
+    pub const BETA: i32 = 109;
+    /// The disabled button.
+    pub const LOCKED: i32 = 110;
+    /// The button that brings its own window to the front.
+    pub const FRONT: i32 = 111;
+    /// Shows `clicks=N activations=N password=N`.
+    pub const STATUS: i32 = 120;
+    /// The dialog's "OK" button.
+    pub const OK: i32 = 201;
+    /// Asks the window to destroy its "Name" field and make another in its place.
+    pub const REBUILD: u32 = 0x8001;
+    /// Asks the window to open its modal dialog.
+    pub const ASK: u32 = 0x8002;
+}
+
+static CLICKS: AtomicU32 = AtomicU32::new(0);
+static ACTIVATIONS: AtomicU32 = AtomicU32::new(0);
+static DIALOG: AtomicIsize = AtomicIsize::new(0);
+
+fn child(window: HWND, id: i32) -> Option<HWND> {
+    // SAFETY: a query that accepts any handle value.
+    unsafe { GetDlgItem(Some(window), id) }.ok()
+}
+
+fn set_window_text(window: HWND, value: &str) {
+    let value: Vec<u16> = value.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: a NUL-terminated string alive for the call.
+    let _ = unsafe { SetWindowTextW(window, PCWSTR(value.as_ptr())) };
+}
+
+fn name_field(window: HWND) -> Option<HWND> {
+    let style = WS_CHILD | WS_VISIBLE | WS_BORDER | WINDOW_STYLE(ES_AUTOHSCROLL as u32);
+    create(
+        w!("EDIT"),
+        w!(""),
+        style,
+        WINDOW_EX_STYLE(0),
+        [90, 10, 300, 26],
+        Some(window),
+        background::NAME,
+    )
+}
+
+fn open_dialog(owner: HWND) {
+    // SAFETY: the owner is a window of this thread.
+    unsafe {
+        let _ = EnableWindow(owner, false);
+    }
+    let Some(dialog) = create(
+        BACKGROUND_CLASS,
+        w!("dewee background dialog"),
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+        WINDOW_EX_STYLE(0),
+        [600, 420, 260, 140],
+        Some(owner),
+        0,
+    ) else {
+        return;
+    };
+    let _ = create(
+        w!("BUTTON"),
+        w!("OK"),
+        WS_CHILD | WS_VISIBLE,
+        WINDOW_EX_STYLE(0),
+        [80, 40, 90, 30],
+        Some(dialog),
+        background::OK,
+    );
+    DIALOG.store(dialog.0 as isize, Ordering::SeqCst);
+    // SAFETY: a window this thread just made.
+    let _ = unsafe { ShowWindow(dialog, SW_SHOW) };
+}
+
+fn close_dialog(dialog: HWND) {
+    // SAFETY: the dialog and its owner are windows of this thread.
+    unsafe {
+        if let Ok(owner) = GetWindow(dialog, GW_OWNER) {
+            let _ = EnableWindow(owner, true);
+        }
+        let _ = DestroyWindow(dialog);
+    }
+    DIALOG.store(0, Ordering::SeqCst);
+}
+
+unsafe extern "system" fn background_procedure(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let id = (wparam.0 & 0xFFFF) as i32;
+    let clicked = (wparam.0 >> 16) as u32 == BN_CLICKED;
+    let dialog = DIALOG.load(Ordering::SeqCst) == window.0 as isize;
+    match message {
+        WM_ACTIVATEAPP if wparam.0 != 0 => {
+            ACTIVATIONS.fetch_add(1, Ordering::SeqCst);
+        }
+        WM_COMMAND if clicked && id == background::APPLY => {
+            CLICKS.fetch_add(1, Ordering::SeqCst);
+        }
+        WM_COMMAND if clicked && id == background::FRONT => {
+            // SAFETY: this thread's own window.
+            let _ = unsafe { SetForegroundWindow(window) };
+        }
+        WM_COMMAND if clicked && id == background::OK && dialog => close_dialog(window),
+        WM_CLOSE if dialog => close_dialog(window),
+        background::REBUILD => {
+            if let Some(old) = child(window, background::NAME) {
+                // SAFETY: a child of this thread's window.
+                let _ = unsafe { DestroyWindow(old) };
+                let _ = name_field(window);
+            }
+        }
+        background::ASK => open_dialog(window),
+        WM_TIMER => {
+            let password = child(window, background::PASSWORD).map_or(0, |c| {
+                // SAFETY: a query on this process's own control.
+                unsafe { GetWindowTextLengthW(c) }
+            });
+            if let Some(status) = child(window, background::STATUS) {
+                set_window_text(
+                    status,
+                    &format!(
+                        "clicks={} activations={} password={password}",
+                        CLICKS.load(Ordering::SeqCst),
+                        ACTIVATIONS.load(Ordering::SeqCst)
+                    ),
+                );
+            }
+        }
+        // SAFETY: passes on exactly what this procedure received.
+        _ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },
+    }
+    LRESULT(0)
+}
+
+fn background_window() -> Option<HWND> {
+    // SAFETY: a null name asks for this executable's own module handle.
+    let module = unsafe { GetModuleHandleW(None) }.ok()?;
+    let definition = WNDCLASSW {
+        lpfnWndProc: Some(background_procedure),
+        hInstance: HINSTANCE(module.0),
+        lpszClassName: BACKGROUND_CLASS,
+        ..Default::default()
+    };
+    // SAFETY: the structure is initialised and its procedure lives as long as the program.
+    unsafe { RegisterClassW(&definition) };
+    let window = create(
+        BACKGROUND_CLASS,
+        w!("dewee background fixture"),
+        WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+        WINDOW_EX_STYLE(0),
+        [560, 260, 420, 440],
+        None,
+        0,
+    )?;
+    let base = WS_CHILD | WS_VISIBLE;
+    let edit = base | WS_BORDER | WINDOW_STYLE(ES_AUTOHSCROLL as u32);
+    let hidden = edit | WINDOW_STYLE(ES_PASSWORD as u32);
+    let lines =
+        base | WS_BORDER | WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32);
+    let button = |style: i32| base | WINDOW_STYLE(style as u32);
+    let add = |class, text, style, rect, id| {
+        create(
+            class,
+            text,
+            style,
+            WINDOW_EX_STYLE(0),
+            rect,
+            Some(window),
+            id,
+        )
+    };
+    add(w!("STATIC"), w!("Name:"), base, [10, 12, 70, 22], 100)?;
+    name_field(window)?;
+    add(w!("STATIC"), w!("Password:"), base, [10, 46, 70, 22], 102)?;
+    let password = add(
+        w!("EDIT"),
+        w!(""),
+        hidden,
+        [90, 44, 300, 26],
+        background::PASSWORD,
+    )?;
+    add(w!("STATIC"), w!("Notes:"), base, [10, 80, 70, 22], 104)?;
+    add(
+        w!("EDIT"),
+        w!(""),
+        lines,
+        [90, 78, 300, 80],
+        background::NOTES,
+    )?;
+    let push = button(BS_PUSHBUTTON);
+    add(
+        w!("BUTTON"),
+        w!("Apply"),
+        push,
+        [10, 170, 100, 30],
+        background::APPLY,
+    )?;
+    let check = button(BS_AUTOCHECKBOX);
+    add(
+        w!("BUTTON"),
+        w!("Subscribe"),
+        check,
+        [130, 170, 120, 30],
+        background::SUBSCRIBE,
+    )?;
+    let first = button(BS_AUTORADIOBUTTON) | WS_GROUP;
+    add(
+        w!("BUTTON"),
+        w!("Alpha"),
+        first,
+        [10, 210, 100, 30],
+        background::ALPHA,
+    )?;
+    let next = button(BS_AUTORADIOBUTTON);
+    add(
+        w!("BUTTON"),
+        w!("Beta"),
+        next,
+        [130, 210, 100, 30],
+        background::BETA,
+    )?;
+    let off = push | WS_DISABLED | WS_GROUP;
+    add(
+        w!("BUTTON"),
+        w!("Locked"),
+        off,
+        [10, 250, 100, 30],
+        background::LOCKED,
+    )?;
+    add(
+        w!("BUTTON"),
+        w!("Front"),
+        push,
+        [130, 250, 100, 30],
+        background::FRONT,
+    )?;
+    add(
+        w!("STATIC"),
+        w!(""),
+        base,
+        [10, 300, 380, 22],
+        background::STATUS,
+    )?;
+    if let Some(name) = child(window, background::NAME) {
+        set_window_text(name, "Ada");
+    }
+    set_window_text(password, "hunter2");
+    // SAFETY: a timer on this thread's window, ended with it.
+    unsafe { SetTimer(Some(window), 1, 50, None) };
+    Some(window)
+}
+
+/// Runs the background fixture: a second application with classic Win32 controls. It
+/// prints its window handle and ends when its input closes.
+pub fn run_background_fixture() -> bool {
+    dpi_aware();
+    let Some(window) = background_window() else {
+        return false;
+    };
+    println!("window={}", super::shell::number(window));
+    let done = Arc::new(AtomicBool::new(false));
+    let closed = Arc::clone(&done);
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+        closed.store(true, Ordering::SeqCst);
+    });
+    run_until(&done);
+    true
+}
+
+/// The text of control `id` of the window `handle`, of another process too.
+pub fn control_text(handle: u32, id: i32) -> Option<String> {
+    let control = child(super::shell::handle(handle), id)?;
+    let mut buffer = vec![0u16; 4096];
+    let mut length = 0usize;
+    // SAFETY: the buffer is writable for the length passed and outlives the call.
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            control,
+            WM_GETTEXT,
+            WPARAM(buffer.len()),
+            LPARAM(buffer.as_mut_ptr() as isize),
+            SMTO_ABORTIFHUNG,
+            2_000,
+            Some(&mut length),
+        )
+    };
+    (sent.0 != 0).then(|| String::from_utf16_lossy(&buffer[..length.min(buffer.len())]))
+}
+
+/// Whether the check box or radio button `id` of the window `handle` is checked.
+pub fn control_checked(handle: u32, id: i32) -> Option<bool> {
+    let control = child(super::shell::handle(handle), id)?;
+    let mut state = 0usize;
+    // SAFETY: `state` is writable; the message carries no pointers.
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            control,
+            BM_GETCHECK,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            2_000,
+            Some(&mut state),
+        )
+    };
+    (sent.0 != 0).then_some(state == 1)
+}
+
+/// Posts `message` to the window `handle`.
+pub fn post(handle: u32, message: u32) {
+    let window = super::shell::handle(handle);
+    // SAFETY: a posted message with no pointers; a window that is gone makes it fail.
+    let _ = unsafe { PostMessageW(Some(window), message, WPARAM(0), LPARAM(0)) };
+}
+
+/// What a background action must leave alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DesktopSample {
+    /// The window in front.
+    pub foreground: u32,
+    /// The window with keyboard focus in it.
+    pub focus: u32,
+    /// The pointer.
+    pub cursor: (i32, i32),
+    /// The clipboard's change count.
+    pub clipboard: u32,
+}
+
+/// The foreground, keyboard focus, pointer and clipboard now.
+pub fn desktop_sample() -> DesktopSample {
+    dpi_aware();
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    let mut cursor = POINT::default();
+    // SAFETY: both are writable and `info` says its size; thread 0 is the foreground's.
+    unsafe {
+        let _ = GetGUIThreadInfo(0, &mut info);
+        let _ = GetCursorPos(&mut cursor);
+        DesktopSample {
+            foreground: super::shell::number(GetForegroundWindow()),
+            focus: super::shell::number(info.hwndFocus),
+            cursor: (cursor.x, cursor.y),
+            clipboard: GetClipboardSequenceNumber(),
+        }
+    }
+}
+
+/// How long after the person's last input Windows keeps other programs from taking the
+/// foreground.
+pub fn foreground_lock_timeout() -> Option<u32> {
+    let mut ms = 0u32;
+    // SAFETY: for this action the pointer is a writable DWORD.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETFOREGROUNDLOCKTIMEOUT,
+            0,
+            Some((std::ptr::addr_of_mut!(ms)).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }
+    .ok()?;
+    Some(ms)
+}
+
+/// Sets [`foreground_lock_timeout`] until the next sign-in; 0 lets any program take the
+/// foreground at any time, the worst case for a background action.
+pub fn set_foreground_lock_timeout(ms: u32) -> bool {
+    // SAFETY: for this action the pointer argument is the number itself.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_SETFOREGROUNDLOCKTIMEOUT,
+            0,
+            Some(ms as usize as *mut std::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }
+    .is_ok()
 }

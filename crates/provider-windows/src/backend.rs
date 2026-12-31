@@ -174,6 +174,81 @@ pub struct CaptureRequest {
     pub quality: u8,
 }
 
+/// A window as an object: the control, or the top-level window, that an element is.
+///
+/// Windows gives every window a handle that is another one for a window made later in the
+/// same place, so with the process, its thread, the control id and the class this names one
+/// object and never a position.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Control {
+    /// The window handle.
+    pub handle: u32,
+    /// The process that owns it.
+    pub pid: i32,
+    /// The thread that runs it.
+    pub thread: u32,
+    /// Its control id (0 for a top-level window).
+    pub id: i32,
+    /// Its window class.
+    pub class: String,
+    /// Its window style.
+    pub style: u32,
+    /// Where it is, in virtual screen coordinates.
+    pub rect: OsRect,
+    /// The top-level window it is in, as `windows.list` names it.
+    pub window: WindowId,
+}
+
+/// What UI Automation says about a [`Control`], without its content.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ControlDetails {
+    /// Its accessible name, such as a button's text or a field's label.
+    pub name: String,
+    /// The toolkit UI Automation reports, `Win32` for a classic control.
+    pub framework: String,
+    /// It takes a password; `None` when that cannot be told, which counts as yes.
+    pub password: Option<bool>,
+    /// It has the Invoke pattern.
+    pub invoke: bool,
+    /// The state of its Toggle pattern.
+    pub toggled: Option<Toggled>,
+    /// Whether its Selection Item pattern says it is selected.
+    pub selected: Option<bool>,
+    /// It has a Value pattern that is not read-only.
+    pub settable: bool,
+}
+
+/// The state of a control with the Toggle pattern.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Toggled {
+    /// Cleared.
+    Off,
+    /// Checked.
+    On,
+    /// Neither.
+    Mixed,
+}
+
+/// The UI Automation pattern a press goes through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Press {
+    /// `InvokePattern.Invoke`.
+    Invoke,
+    /// `TogglePattern.Toggle`.
+    Toggle,
+    /// `SelectionItemPattern.Select`.
+    Select,
+}
+
+/// Where the person's input went lately.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PersonRecent {
+    /// The apps that were in front while they used the mouse or keyboard.
+    pub apps: Vec<AppId>,
+    /// They used the mouse, so the window under the pointer is one they are at.
+    pub mouse: bool,
+}
+
 /// What UI Automation's answer for the focused element says about a password field.
 ///
 /// A password field is one whatever else is reported. "Not a password field" only counts
@@ -255,4 +330,36 @@ pub trait Backend {
     fn raise_window(&mut self, window: &WindowId) -> Result<(), ProviderError>;
     /// Waits, with no effect.
     fn sleep_ms(&mut self, ms: u64);
+
+    /// UI Automation can be used.
+    fn automation_available(&self) -> bool;
+    /// The Windows version (`10.0`) and build, where the system says.
+    fn os_version(&self) -> (Option<String>, Option<String>);
+    /// The top-level window `window` names, as an object.
+    fn window_control(&self, window: &WindowId) -> Option<Control>;
+    /// The visible child windows of `window` that belong to its process, at most
+    /// [`MAX_CONTROLS`], and whether there are more. Empty for a window that hangs.
+    fn controls(&self, window: &WindowId) -> (Vec<Control>, bool);
+    /// The window with this handle now, as a control of a listed window; `None` when there
+    /// is none.
+    fn control(&self, handle: u32) -> Option<Control>;
+    /// What UI Automation says about it; `None` when it does not answer.
+    fn describe(&self, control: &Control) -> Option<ControlDetails>;
+    /// The text a field or combo box holds, at most `max_units` UTF-16 units of it. Never
+    /// called for a password field.
+    fn text(&self, control: &Control, max_units: usize) -> Option<String>;
+    /// The person could act on it now: it and the windows around it are enabled, and no
+    /// modal dialog is over its window.
+    fn operable(&self, control: &Control) -> bool;
+    /// Presses it through `how`. [`ProviderError::TargetGone`] with nothing done,
+    /// [`ProviderError::FailedAfterStart`] when it may have happened.
+    fn press(&mut self, control: &Control, how: Press) -> Result<(), ProviderError>;
+    /// Sets its whole value through the Value pattern. Errors as [`Backend::press`].
+    fn set_value(&mut self, control: &Control, value: &str) -> Result<(), ProviderError>;
+    /// Where the person's input went within the last `within_ms`; `None` while it cannot be
+    /// told.
+    fn person_recent(&self, within_ms: u64) -> Option<PersonRecent>;
 }
+
+/// The most child windows of one window looked at.
+pub const MAX_CONTROLS: usize = 1_000;

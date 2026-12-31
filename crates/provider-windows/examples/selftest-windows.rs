@@ -3,6 +3,9 @@
 //! field and a password field, and drives that window; it also captures the screen, opens
 //! Notepad, and opens a page of its own in Edge with a throwaway profile, closing both again.
 //!
+//! Its background steps work on a second application, a copy of itself with its own window,
+//! and on Character Map, behind the first window.
+//!
 //! It takes over the mouse, keyboard and clipboard while it runs, so leave them alone:
 //!
 //! ```text
@@ -44,8 +47,8 @@ mod selftest {
         PROTOCOL_VERSION,
     };
     use dewee_provider_windows::win::{
-        act_as_person, close_window, key_is_down, run_until, wait_idle, FixtureWindow, System,
-        STOP_HOTKEY,
+        act_as_person, close_window, key_is_down, run_background_fixture, run_until, wait_idle,
+        FixtureWindow, System, STOP_HOTKEY,
     };
     use dewee_provider_windows::{Backend, InputEvent, OwnProcesses, WinProvider};
     use serde_json::{json, Value};
@@ -55,6 +58,9 @@ mod selftest {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{mpsc, Arc};
     use std::time::{Duration, Instant};
+
+    #[path = "background.rs"]
+    mod background;
 
     const EPOCH: u64 = 3;
     const DEVICE: &str = "this-pc";
@@ -120,6 +126,27 @@ mod selftest {
         }
     }
 
+    fn to_outcome(step: Step) -> Outcome {
+        match step {
+            Ok(d) => Outcome::Pass(d),
+            Err(d) => Outcome::Fail(d),
+        }
+    }
+
+    /// The scope of a grant for background actions on one application.
+    fn scope_of(grant: &'static str, app: &str) -> Result<Scope, String> {
+        let resource = format!("app:{app}");
+        Ok(Scope {
+            grant,
+            target: resource.clone(),
+            resource: ResourceRef::new(resource).map_err(|e| format!("{e:?}"))?,
+            mode: Mode {
+                access: Access::Control,
+                presence: Presence::Background,
+            },
+        })
+    }
+
     fn context(now: u64, target: &str) -> AuthorityContext {
         AuthorityContext {
             tenant_id: TenantId::new("selftest").expect("tenant id"),
@@ -152,6 +179,7 @@ mod selftest {
         grant: &'static str,
         resource: ResourceRef,
         target: String,
+        mode: Mode,
     }
 
     struct Runner {
@@ -186,7 +214,7 @@ mod selftest {
             device_id: DeviceId::new(DEVICE).expect("device id"),
             agent_id: AgentId::new("selftest-agent").expect("agent id"),
             session_id: SessionId::new("selftest-session").expect("session id"),
-            mode: control(),
+            mode: scope.mode,
             resource: scope.resource.clone(),
             actions: actions
                 .iter()
@@ -225,6 +253,11 @@ mod selftest {
             let Value::Object(args) = args else {
                 unreachable!("args are objects")
             };
+            // An element action names the window it works in as its target.
+            let target = match args.get("window_id").and_then(Value::as_str) {
+                Some(w) if scope.mode.presence == Presence::Background => format!("window:{w}"),
+                _ => scope.target.clone(),
+            };
             let cmd = CommandEnvelope {
                 v: PROTOCOL_VERSION,
                 command_id: CommandId::new(format!("selftest-{}", self.sent)).expect("command id"),
@@ -232,11 +265,11 @@ mod selftest {
                 tenant_id: TenantId::new("selftest").expect("tenant id"),
                 principal_id: PrincipalId::new("selftest-user").expect("principal id"),
                 device_id: DeviceId::new(DEVICE).expect("device id"),
-                target_id: TargetId::new(scope.target.as_str()).expect("target id"),
+                target_id: TargetId::new(target.as_str()).expect("target id"),
                 grant_id: GrantId::new(scope.grant).expect("grant id"),
                 agent_id: AgentId::new("selftest-agent").expect("agent id"),
                 session_id: SessionId::new("selftest-session").expect("session id"),
-                mode: control(),
+                mode: scope.mode,
                 resource: scope.resource.clone(),
                 action: ActionName::new(action).expect("action name"),
                 args,
@@ -247,7 +280,7 @@ mod selftest {
                 approval: None,
             };
             let received = self.clock.receive();
-            let ctx = context(received.at_ms(), &scope.target);
+            let ctx = context(received.at_ms(), &target);
             self.session.run(Request {
                 cmd: &cmd,
                 received: &received,
@@ -892,6 +925,7 @@ mod selftest {
                 grant,
                 resource: ResourceRef::new(resource).map_err(|e| format!("{e:?}"))?,
                 target,
+                mode: control(),
             })
         };
         let window_target = format!("window:{}", listed.id);
@@ -952,6 +986,25 @@ mod selftest {
             now,
         )?;
 
+        for (grant_id, app) in [
+            ("selftest-background", background::APP),
+            ("selftest-charmap", "charmap.exe"),
+            ("selftest-edge", "msedge.exe"),
+        ] {
+            grant(
+                &mut store,
+                &consents,
+                &scope_of(grant_id, app)?,
+                &[
+                    "elements.find",
+                    "elements.read",
+                    "elements.press",
+                    "elements.set_value",
+                ],
+                now,
+            )?;
+        }
+
         let lane = Arc::clone(store.device_lane());
         let stop = Arc::clone(&lane);
         let hotkey = system
@@ -1005,12 +1058,23 @@ mod selftest {
             "browser password field after Tab",
             r.in_browser(SIGN_IN_PAGE, Runner::tab_into_password),
         );
-        // Opening other apps moved the focus; the stop test types afterwards.
+        record(
+            "background actions on a browser",
+            r.in_browser(PASSWORD_PAGE, Runner::browser_is_unsupported),
+        );
+        // Opening other apps moved the focus; the next steps start from the fixture.
         record("windows.focus again", r.focus());
+        let mut background = Vec::new();
+        r.background(&mut |name, outcome| {
+            report(name, &outcome);
+            background.push((name, outcome));
+        });
+        record("windows.focus before the stop", r.focus());
         record("stop hotkey", r.stop_hotkey());
         drop(hotkey);
         drop(r);
         record("kill path", kill_path());
+        out.append(&mut background);
         Ok(())
     }
 
@@ -1029,6 +1093,13 @@ mod selftest {
     }
 
     pub fn main() -> ExitCode {
+        if std::env::var("DEWEE_SELFTEST_FIXTURE").as_deref() == Ok("background") {
+            return if run_background_fixture() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
+        }
         if std::env::var("DEWEE_SELFTEST").as_deref() != Ok("1") {
             println!(
                 "selftest: skipped: set DEWEE_SELFTEST=1 to let it drive this computer's mouse, \

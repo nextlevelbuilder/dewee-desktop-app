@@ -11,6 +11,7 @@ mod capture;
 mod clipboard;
 mod credential;
 mod desktop;
+mod elements;
 #[cfg(feature = "selftest")]
 mod fixture;
 mod hooks;
@@ -22,10 +23,18 @@ mod shell;
 
 pub use credential::keep_credential_on_this_computer;
 #[cfg(feature = "selftest")]
-pub use fixture::{act_as_person, close_window, key_is_down, run_until, wait_idle, FixtureWindow};
+pub use fixture::{
+    act_as_person, background, close_window, control_checked, control_text, desktop_sample,
+    foreground_lock_timeout, key_is_down, post, run_background_fixture, run_until,
+    set_foreground_lock_timeout, wait_idle, DesktopSample, FixtureWindow,
+};
 pub use hotkey::{HotkeyError, StopHotkey, STOP_HOTKEY};
 
-use crate::backend::{Backend, CaptureRequest, Desktop, HeldInput, InputEvent, Target};
+use crate::backend::{
+    Backend, CaptureRequest, Control, ControlDetails, Desktop, HeldInput, InputEvent, PersonRecent,
+    Press, Target,
+};
+use crate::state::{parse_window_id, Activity};
 use dewee_desktop_control::{
     AppId, AppInfo, Bounds, DisplayId, DisplayInfo, OsPoint, ProviderError, TakeoverSupport,
     WindowId, WindowInfo,
@@ -34,7 +43,7 @@ use dewee_provider_shared::Keeper;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
@@ -170,6 +179,8 @@ pub struct System {
     takeover: Keeper<hooks::Watch>,
     /// Counts the person's input, and each time the watch for it started or was lost.
     marks: Arc<AtomicU64>,
+    /// Which application was in front when the person used the mouse or keyboard lately.
+    activity: Arc<Mutex<Activity>>,
     held: Arc<Mutex<HeldInput>>,
     hotkeys: Arc<AtomicUsize>,
     tag: usize,
@@ -191,13 +202,18 @@ impl System {
         let tag = next_own_tag();
         let marks = Arc::new(AtomicU64::new(0));
         let watch_marks = Arc::clone(&marks);
+        let activity = Arc::new(Mutex::new(Activity::default()));
+        let watch_activity = Arc::clone(&activity);
         let own = [
             i32::try_from(std::process::id()).ok(),
             process::parent_pid(),
         ];
         Self {
-            takeover: Keeper::new(move || hooks::Watch::start(tag, Arc::clone(&watch_marks))),
+            takeover: Keeper::new(move || {
+                hooks::Watch::start(tag, Arc::clone(&watch_marks), Arc::clone(&watch_activity))
+            }),
             marks,
+            activity,
             held: Arc::default(),
             hotkeys: Arc::default(),
             tag,
@@ -403,5 +419,74 @@ impl Backend for System {
 
     fn sleep_ms(&mut self, ms: u64) {
         std::thread::sleep(Duration::from_millis(ms));
+    }
+
+    fn automation_available(&self) -> bool {
+        elements::available()
+    }
+
+    fn os_version(&self) -> (Option<String>, Option<String>) {
+        process::os_version()
+    }
+
+    fn window_control(&self, window: &WindowId) -> Option<Control> {
+        dpi_aware();
+        let (handle, pid, _) = parse_window_id(window)?;
+        elements::control_of(shell::handle(handle), window).filter(|c| c.pid == pid)
+    }
+
+    fn controls(&self, window: &WindowId) -> (Vec<Control>, bool) {
+        dpi_aware();
+        match parse_window_id(window) {
+            Some((handle, ..)) => elements::children(shell::handle(handle), window),
+            None => (Vec::new(), false),
+        }
+    }
+
+    fn control(&self, handle: u32) -> Option<Control> {
+        dpi_aware();
+        let window = shell::handle(handle);
+        let root = elements::root_of(window)?;
+        // The id `windows.list` gives the window it is in now.
+        let top = shell::Shell::new(self.integrity).listed_id(root)?;
+        elements::control_of(window, &top)
+    }
+
+    fn describe(&self, control: &Control) -> Option<ControlDetails> {
+        elements::describe(shell::handle(control.handle))
+    }
+
+    fn text(&self, control: &Control, max_units: usize) -> Option<String> {
+        elements::text(shell::handle(control.handle), max_units)
+    }
+
+    fn operable(&self, control: &Control) -> bool {
+        elements::operable(shell::handle(control.handle))
+    }
+
+    fn press(&mut self, control: &Control, how: Press) -> Result<(), ProviderError> {
+        elements::press(shell::handle(control.handle), how)
+    }
+
+    fn set_value(&mut self, control: &Control, value: &str) -> Result<(), ProviderError> {
+        elements::set_value(shell::handle(control.handle), value)
+    }
+
+    fn person_recent(&self, within_ms: u64) -> Option<PersonRecent> {
+        // Without a running watch their input cannot be placed.
+        if self.takeover.support() != TakeoverSupport::Reliable {
+            return None;
+        }
+        let (fronts, mouse) = self
+            .activity
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .within(Duration::from_millis(within_ms), Instant::now());
+        dpi_aware();
+        let shell = shell::Shell::new(self.integrity);
+        Some(PersonRecent {
+            apps: fronts.into_iter().filter_map(|p| shell.app_of(p)).collect(),
+            mouse,
+        })
     }
 }

@@ -2,6 +2,7 @@
 //! they may land, what is refused, and what is released.
 
 use super::*;
+use crate::{Control, ControlDetails, PersonRecent, Press};
 use dewee_desktop_control::{
     AppInfo, Bounds, CaptureId, DisplayId, KeyCombo, PixelPoint, TakeoverSupport,
 };
@@ -75,6 +76,7 @@ struct TestBackend {
     slept: Cell<u64>,
     /// Events sent before each sleep, and its length.
     sleeps: Vec<(usize, u64)>,
+    ui: elements::Ui,
 }
 
 fn bounds(x: i64, y: i64, width: u32, height: u32) -> Bounds {
@@ -142,6 +144,7 @@ impl TestBackend {
             raised: Vec::new(),
             slept: Cell::new(0),
             sleeps: Vec::new(),
+            ui: elements::Ui::default(),
         }
     }
 
@@ -234,7 +237,7 @@ impl Backend for TestBackend {
         }
     }
     fn cursor(&self) -> Option<OsPoint> {
-        None
+        self.ui.cursor
     }
     fn takeover_support(&self) -> TakeoverSupport {
         match self.mark {
@@ -297,6 +300,58 @@ impl Backend for TestBackend {
         self.slept.set(self.slept.get() + ms);
         self.sleeps.push((self.sent.len(), ms));
     }
+    fn automation_available(&self) -> bool {
+        !self.ui.no_automation
+    }
+    fn os_version(&self) -> (Option<String>, Option<String>) {
+        (Some("10.0".into()), Some("26100.1".into()))
+    }
+    fn window_control(&self, id: &WindowId) -> Option<Control> {
+        let w = self.windows.iter().find(|w| w.id == *id)?;
+        let (handle, pid, _) = crate::parse_window_id(&w.id)?;
+        Some(elements::top_control(handle, pid, id.clone()))
+    }
+    fn controls(&self, id: &WindowId) -> (Vec<Control>, bool) {
+        let controls = self.ui.controls.iter().map(|c| c.control.clone());
+        (controls.filter(|c| c.window == *id).collect(), false)
+    }
+    fn control(&self, handle: u32) -> Option<Control> {
+        self.ui.get(handle).map(|c| c.control.clone())
+    }
+    fn describe(&self, control: &Control) -> Option<ControlDetails> {
+        match self.ui.get(control.handle) {
+            Some(c) => c.details.clone(),
+            None => Some(ControlDetails {
+                name: "Editor".into(),
+                framework: "Win32".into(),
+                password: Some(false),
+                ..Default::default()
+            }),
+        }
+    }
+    fn text(&self, control: &Control, max_units: usize) -> Option<String> {
+        self.ui.texts_read.borrow_mut().push(control.handle);
+        let text = &self.ui.get(control.handle)?.text;
+        Some(text.chars().take(max_units).collect())
+    }
+    fn operable(&self, control: &Control) -> bool {
+        !self.ui.modal && self.ui.get(control.handle).map_or(true, |c| !c.disabled)
+    }
+    fn press(&mut self, control: &Control, how: Press) -> Result<(), ProviderError> {
+        self.ui.pressed.push((control.handle, how));
+        if self.ui.activates {
+            self.focused = Some(0);
+        }
+        self.ui.act_error.take().map_or(Ok(()), Err)
+    }
+    fn set_value(&mut self, control: &Control, value: &str) -> Result<(), ProviderError> {
+        self.ui.values.push((control.handle, value.to_owned()));
+        self.ui.act_error.take().map_or(Ok(()), Err)
+    }
+    fn person_recent(&self, _within_ms: u64) -> Option<PersonRecent> {
+        self.mark?;
+        Some(self.ui.person.clone())
+    }
 }
 
 impl TestBackend {
@@ -326,6 +381,9 @@ impl TestBackend {
         )
     }
 }
+
+#[path = "element_tests.rs"]
+mod elements;
 
 fn provider() -> WinProvider<TestBackend> {
     provider_with(|_| {})
