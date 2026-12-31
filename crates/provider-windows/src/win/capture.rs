@@ -14,7 +14,10 @@ use windows::Win32::Graphics::Gdi::{
     HBITMAP, HDC, HGDIOBJ, SRCCOPY,
 };
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
-use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, PW_RENDERFULLCONTENT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowDisplayAffinity, GetWindowRect, IsHungAppWindow, IsWindowVisible,
+    PW_RENDERFULLCONTENT, WDA_NONE,
+};
 
 /// The largest image read, in pixels: two 8K displays side by side.
 const MAX_PIXELS: u64 = 15360 * 4320;
@@ -149,6 +152,44 @@ fn window(handle: HWND) -> Result<Rgb, ProviderError> {
         size(frame.left, frame.right),
         size(frame.top, frame.bottom),
     ))
+}
+
+/// The window's own drawing for a picture under a background grant: cut to its visible
+/// frame, with what another program drew inside it black. `own` says whether a window
+/// inside it is its application's.
+pub(super) fn picture(handle: HWND, own: impl Fn(HWND) -> bool) -> Result<Rgb, ProviderError> {
+    // SAFETY: a query that accepts any handle value.
+    if unsafe { IsHungAppWindow(handle) }.as_bool() {
+        return Err(ProviderError::TargetGone);
+    }
+    let mut affinity = 0u32;
+    // An application that keeps its window out of captures is left out of this one too.
+    // SAFETY: `affinity` is writable; a window that is gone makes the call fail.
+    if unsafe { GetWindowDisplayAffinity(handle, &mut affinity) }.is_err() || affinity != WDA_NONE.0
+    {
+        return Err(ProviderError::TargetGone);
+    }
+    let mut image = window(handle)?;
+    let frame = shell::frame_of(handle).ok_or(ProviderError::TargetGone)?;
+    for child in shell::children(handle) {
+        // SAFETY: a query that accepts any handle value.
+        if !unsafe { IsWindowVisible(child) }.as_bool() || own(child) {
+            continue;
+        }
+        let mut r = RECT::default();
+        // SAFETY: `r` is writable; a window that is gone makes the call fail.
+        unsafe { GetWindowRect(child, &mut r) }.map_err(|_| ProviderError::TargetGone)?;
+        image.blank(
+            i64::from(r.left) - i64::from(frame.left),
+            i64::from(r.top) - i64::from(frame.top),
+            u32::try_from(r.right.saturating_sub(r.left)).unwrap_or(0),
+            u32::try_from(r.bottom.saturating_sub(r.top)).unwrap_or(0),
+        );
+    }
+    if image.is_uniform() {
+        return Err(ProviderError::TargetGone);
+    }
+    Ok(image)
 }
 
 pub(super) fn capture(

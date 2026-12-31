@@ -9,7 +9,8 @@ use crate::state::parse_window_id;
 use dewee_desktop_control::{
     ActionOutput, AppId, BackgroundSupport, Button, CaptureTarget, DesktopAction, DesktopProvider,
     DisplayInfo, ElementHandle, ElementNode, ElementQuery, FocusConstraint, FoundElements, Frame,
-    ImageFormat, Key, Modifier, OsPoint, ProviderError, ProviderInfo, Region, WindowId, WindowInfo,
+    ImageFormat, Key, Modifier, OsPoint, Picture, ProviderError, ProviderInfo, Region,
+    WindowBinding, WindowId, WindowInfo,
 };
 use dewee_device_broker::{LaneState, Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
@@ -738,6 +739,25 @@ impl<B: Backend> DesktopProvider for WinProvider<B> {
 
     fn preflight_elements(&mut self, app: &AppId) -> Result<(), ProviderError> {
         self.check_elements(app)
+    }
+
+    fn bind_window(
+        &mut self,
+        app: &AppId,
+        window: &WindowId,
+    ) -> Result<WindowBinding, ProviderError> {
+        self.bind_picture(app, window)
+    }
+
+    fn picture_window(
+        &mut self,
+        app: &AppId,
+        binding: &WindowBinding,
+        max_width: Option<u32>,
+        format: ImageFormat,
+        quality: u8,
+    ) -> Result<Picture, ProviderError> {
+        self.take_picture(app, binding, max_width, format, quality)
     }
 
     fn find_elements(

@@ -66,6 +66,28 @@ impl Rgb {
         out
     }
 
+    /// Makes the part `(x, y, width, height)` black, as far as it lies inside the image.
+    pub fn blank(&mut self, x: i64, y: i64, width: u32, height: u32) {
+        let inside = |from: i64, length: u32, most: u32| {
+            let most = i64::from(most);
+            let end = from.saturating_add(i64::from(length)).clamp(0, most);
+            (from.clamp(0, most) as usize, end as usize)
+        };
+        let (x0, x1) = inside(x, width, self.width);
+        let (y0, y1) = inside(y, height, self.height);
+        for row in y0..y1 {
+            let start = row * self.width as usize * 3;
+            self.data[start + x0 * 3..start + x1 * 3].fill(0);
+        }
+    }
+
+    /// Every pixel is the same, as a window that drew nothing is.
+    pub fn is_uniform(&self) -> bool {
+        let mut pixels = self.data.chunks_exact(3);
+        let first = pixels.next();
+        pixels.all(|p| Some(p) == first)
+    }
+
     /// The image scaled to `width` by `height`, each pixel the average of the pixels it
     /// covers (the nearest one when enlarging).
     pub fn scaled(&self, width: u32, height: u32) -> Self {
@@ -136,6 +158,24 @@ impl Rgb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_blanked_part_stays_inside_the_picture_and_a_plain_picture_is_uniform() {
+        let mut image = Rgb {
+            width: 3,
+            height: 2,
+            data: vec![9; 18],
+        };
+        assert!(image.is_uniform());
+        image.blank(2, -5, 40, 6);
+        assert_eq!(
+            image.data,
+            [9, 9, 9, 9, 9, 9, 0, 0, 0, 9, 9, 9, 9, 9, 9, 9, 9, 9]
+        );
+        assert!(!image.is_uniform());
+        image.blank(-1, -1, 9, 9);
+        assert_eq!(image.data, vec![0; 18]);
+    }
 
     #[test]
     fn bgrx_rows_become_rgb_and_wrong_lengths_are_refused() {

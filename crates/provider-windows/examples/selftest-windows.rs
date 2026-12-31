@@ -73,6 +73,8 @@ mod selftest {
     mod kill_path;
     #[path = "latency.rs"]
     mod latency;
+    #[path = "picture.rs"]
+    mod picture;
 
     const EPOCH: u64 = 3;
     const DEVICE: &str = "this-pc";
@@ -358,6 +360,13 @@ mod selftest {
                     now,
                 )?;
             }
+            grant(
+                &mut store,
+                &consents,
+                &scope_of("selftest-picture", background::APP)?,
+                &["elements.capture"],
+                now,
+            )?;
 
             let lane = Arc::clone(store.device_lane());
             let stop = Arc::clone(&lane);
@@ -1250,6 +1259,7 @@ mod selftest {
                     ExitCode::FAILURE
                 };
             }
+            Ok("cover") => return picture::cover_fixture(),
             Ok(role) => return kill_path::fixture(role),
             Err(_) => {}
         }
