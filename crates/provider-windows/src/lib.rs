@@ -47,7 +47,8 @@ mod synth;
 pub mod win;
 
 pub use backend::{
-    Backend, CaptureRequest, Control, ControlDetails, Desktop, HeldInput, InputEvent, MouseButton,
+    Backend, CaptureRequest, Control, ControlDetails, Desktop, ElementBackend, HeldInput,
+    InputEvent, MouseButton,
     PersonRecent, Press, Target, Toggled, MAX_CONTROLS, MAX_UNICODE_UNITS,
 };
 pub use dewee_provider_shared::{CaptureSource, OsRect, OwnProcesses};

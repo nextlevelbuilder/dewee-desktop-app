@@ -15,6 +15,7 @@ use std::collections::hash_map::{DefaultHasher, Entry};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// How recently the person's pointer or keys, or the application being in front, still count
@@ -76,9 +77,21 @@ struct Held {
     print: Print,
 }
 
+/// The elements handed out, shared by the provider and its element lanes. Locked for one
+/// look or entry at a time, never across a question to an application, so that a lane
+/// waiting for one does not hold back the others.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Shared(Arc<Mutex<Handles>>);
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Handles> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// The elements handed out, by the number in their handle.
 #[derive(Debug, Default)]
-pub(super) struct Handles {
+struct Handles {
     held: BTreeMap<u64, Held>,
     by_element: HashMap<(AxNode, Print), u64>,
     next: u64,
@@ -331,7 +344,7 @@ fn may_be_modal(info: &AxInfo) -> bool {
 /// Reads all of the web content under `area`, until `deadline`.
 fn page_of(
     tree: &mut Tree<'_>,
-    handles: &mut Handles,
+    handles: &Shared,
     area: AxNode,
     pid: i32,
     deadline: Instant,
@@ -363,7 +376,7 @@ fn page_of(
             page.dialogs.push(node);
         }
         // Nothing inside a secure field is looked at.
-        if handles.secure(node, &info) {
+        if handles.lock().secure(node, &info) {
             continue;
         }
         let Ok(children) = copy_children(&mut *tree.ax, node, MAX_CHILDREN, &*tree.stopped) else {
@@ -744,7 +757,7 @@ impl<B: Backend> MacProvider<B> {
         let mut visited = HashSet::new();
         let mut window_found = false;
         let mut failed = None;
-        'search: for pid in pids {
+        'search: for &pid in &pids {
             let mut windows = match tree.ax.windows(pid) {
                 Ok(w) => w,
                 Err(e) => {
@@ -795,7 +808,7 @@ impl<B: Backend> MacProvider<B> {
                     }
                     let in_page_dialog = page.as_ref().is_some_and(|p| p.blocks(&chain));
                     // Nothing inside a secure field is looked at.
-                    let secure = handles.secure(node, &info);
+                    let secure = handles.lock().secure(node, &info);
                     let children = if secure {
                         None
                     } else {
@@ -825,7 +838,7 @@ impl<B: Backend> MacProvider<B> {
                             break 'search;
                         }
                         let print = print_of(&mut tree, &info, &chain);
-                        let handle = handles.issue(app, pid, node, print);
+                        let handle = handles.lock().issue(app, pid, node, print);
                         elements.push(describe(
                             &mut tree,
                             &info,
@@ -856,7 +869,7 @@ impl<B: Backend> MacProvider<B> {
                 }
             }
         }
-        tree.ax.retain(&handles.nodes());
+        self.forget(&pids);
         if elements.is_empty() {
             if let Some(e) = failed {
                 return Err(fault(e));
@@ -878,15 +891,37 @@ impl<B: Backend> MacProvider<B> {
         handle: &ElementHandle,
     ) -> Result<(ElementNode, AxNode), ProviderError> {
         let pids = self.element_guard(app)?;
+        let seen = self.look_again(app, handle, &pids);
+        self.forget(&pids);
+        seen
+    }
+
+    /// Forgets what was read of the application's processes, `pids`, apart from the
+    /// elements handed out and the password fields.
+    fn forget(&mut self, pids: &[i32]) {
+        let keep = self.handles.lock().nodes();
+        if let Some(ax) = self.backend.accessibility() {
+            ax.retain(pids, &keep);
+        }
+    }
+
+    /// [`MacProvider::inspect`] for an application running in `pids`.
+    fn look_again(
+        &mut self,
+        app: &AppId,
+        handle: &ElementHandle,
+        pids: &[i32],
+    ) -> Result<(ElementNode, AxNode), ProviderError> {
         let stopped = self.stop_check();
         let Self {
             backend, handles, ..
         } = self;
-        let held = handles.get(handle).ok_or(ProviderError::TargetGone)?;
-        if held.app != *app || !pids.contains(&held.pid) {
-            return Err(ProviderError::TargetGone);
-        }
-        let (held_node, pid, print) = (held.node, held.pid, held.print.clone());
+        let (held_node, pid, print) = handles
+            .lock()
+            .get(handle)
+            .filter(|held| held.app == *app && pids.contains(&held.pid))
+            .map(|held| (held.node, held.pid, held.print.clone()))
+            .ok_or(ProviderError::TargetGone)?;
         let ax = backend
             .accessibility()
             .ok_or(ProviderError::UnsupportedAction)?;
@@ -907,14 +942,14 @@ impl<B: Backend> MacProvider<B> {
         // Nothing inside a secure field is looked at, also one that became secure since.
         for &ancestor in &chain[1..] {
             let info = tree.info(ancestor).map_err(fault)?;
-            if handles.secure(ancestor, info) {
+            if handles.lock().secure(ancestor, info) {
                 return Err(ProviderError::TargetGone);
             }
         }
         if chain.iter().any(|&n| tree.ax.foreign(n, pid)) {
             return Err(ProviderError::TargetGone);
         }
-        let secure = handles.secure(held_node, &info);
+        let secure = handles.lock().secure(held_node, &info);
         let window = chain[chain.len() - 1];
         let windows = tree.ax.windows(pid).map_err(fault)?;
         if !windows.contains(&window) {
@@ -952,9 +987,7 @@ impl<B: Backend> MacProvider<B> {
             browser: is_browser(app),
         };
         let node = describe(&mut tree, &info, &chain, handle.clone(), seen);
-        let element = held_node;
-        tree.ax.retain(&handles.nodes());
-        Ok((node, element))
+        Ok((node, held_node))
     }
 
     /// Asked again immediately before a change, as reading the element can take a while:

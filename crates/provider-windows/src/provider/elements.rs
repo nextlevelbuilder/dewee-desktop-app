@@ -199,11 +199,12 @@ impl<B: Backend> WinProvider<B> {
 
     /// Whether `handle` is a password field now or was one when seen before.
     fn stays_secure(&mut self, handle: ElementHandle, password: bool) -> bool {
-        let seen = self.secure.contains(&handle);
+        let mut secure = self.secure.lock();
+        let seen = secure.contains(&handle);
         if password && !seen {
-            self.secure.push_back(handle);
-            while self.secure.len() > MAX_REMEMBERED_SECURE {
-                self.secure.pop_front();
+            secure.push_back(handle);
+            while secure.len() > MAX_REMEMBERED_SECURE {
+                secure.pop_front();
             }
         }
         password || seen
@@ -464,7 +465,7 @@ impl<B: Backend> WinProvider<B> {
     }
 
     fn activates(&self, app: &AppId, control: &Control, name: &str) -> bool {
-        self.activating.iter().any(|a| {
+        self.activating.lock().iter().any(|a| {
             a.app == *app && a.class == control.class && a.id == control.id && a.name == name
         })
     }
@@ -491,7 +492,7 @@ impl<B: Backend> WinProvider<B> {
                     .backend
                     .person_recent(ACTIVATION_WATCH_MS + ACTIVATION_POLL_MS);
                 if person.is_some_and(|p| p.apps.is_empty() && !p.mouse) {
-                    self.activating.push(Activates {
+                    self.activating.lock().push(Activates {
                         app: app.clone(),
                         class: control.class.clone(),
                         id: control.id,

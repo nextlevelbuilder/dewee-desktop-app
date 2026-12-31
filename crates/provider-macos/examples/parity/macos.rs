@@ -662,6 +662,10 @@ impl Backend for Tap {
         timed(&self.log, "window_stack", || self.inner.window_stack())
     }
 
+    fn window_app(&self, window: &str) -> Option<AppId> {
+        timed(&self.log, "window_app", || self.inner.window_app(window))
+    }
+
     fn window_at(&self, at: OsPoint) -> Option<StackedWindow> {
         timed(&self.log, "window_at", || self.inner.window_at(at))
     }
@@ -857,9 +861,9 @@ impl AxTree for Tap {
         })
     }
 
-    fn retain(&mut self, keep: &HashSet<AxNode>) {
+    fn retain(&mut self, pids: &[i32], keep: &HashSet<AxNode>) {
         timed(&self.log, "ax retain", || {
-            AxTree::retain(&mut self.inner, keep)
+            AxTree::retain(&mut self.inner, pids, keep)
         })
     }
 }

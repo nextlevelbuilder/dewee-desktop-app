@@ -547,3 +547,54 @@ fn what_happens_while_an_element_is_read_keeps_it_untouched() {
         assert!(p.backend.ui.pressed.is_empty() && p.backend.ui.values.is_empty());
     }
 }
+
+/// The form with the password field's text shown.
+fn revealed() -> Vec<Fake> {
+    let mut controls = form();
+    for c in &mut controls {
+        if c.control.handle == 202 {
+            c.control.style = 0;
+        }
+    }
+    controls
+}
+
+#[test]
+fn element_lanes_share_the_password_fields_and_the_controls_that_came_forward() {
+    let mut p = background(|b| b.ui.activates = true);
+    assert!(p.element_lanes().is_none(), "a backend that makes no lanes");
+    p.backend.lane_controls = Some(revealed);
+    let lanes = p.element_lanes().unwrap();
+    assert_eq!(lanes.count, 2);
+    let password = handle(&mut p, "Password");
+    let apply = handle(&mut p, "Apply");
+    assert_eq!(
+        p.press_element(&app(), &apply),
+        Err(ProviderError::FailedAfterStart)
+    );
+    let lane = Arc::new(StopLane::new());
+    let mut other = (lanes.factory)(Arc::clone(&lane)).unwrap();
+    let shown = other.read_element(&app(), &password).unwrap();
+    assert!(shown.secure && shown.value.is_none() && !shown.set_value);
+    assert_eq!(
+        other.set_element_value(&app(), &password, "x"),
+        Err(ProviderError::SecureInput)
+    );
+    assert_eq!(
+        other.press_element(&app(), &apply),
+        Err(ProviderError::UnsupportedAction)
+    );
+}
+
+#[test]
+fn an_application_is_named_by_its_executable_and_the_processes_of_its_windows() {
+    let p = background(|_| {});
+    assert_eq!(
+        p.app_identity(&app()),
+        Some(vec![
+            format!("app:{EDITOR}"),
+            format!("pid:{EDITOR_PID}")
+        ])
+    );
+    assert_eq!(p.app_identity(&AppId::new("gone.exe").unwrap()), None);
+}

@@ -8,8 +8,9 @@ use crate::keys;
 use crate::state::parse_window_id;
 use dewee_desktop_control::{
     ActionOutput, AppId, BackgroundSupport, Button, CaptureTarget, DesktopAction, DesktopProvider,
-    DisplayInfo, ElementHandle, ElementNode, ElementQuery, FocusConstraint, FoundElements, Frame,
-    ImageFormat, Key, Modifier, OsPoint, ProviderError, ProviderInfo, Region, WindowId, WindowInfo,
+    DisplayInfo, ElementHandle, ElementLanes, ElementNode, ElementQuery, FocusConstraint,
+    FoundElements, Frame, ImageFormat, Key, Modifier, OsPoint, ProviderError, ProviderInfo, Region,
+    WindowId, WindowInfo,
 };
 use dewee_device_broker::{LaneState, Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
@@ -17,9 +18,9 @@ use dewee_provider_shared::{
     cursor_pixel, drag_path, plan_capture, Drag, OwnProcesses, DRAG_STEPS,
 };
 use std::collections::hash_map::DefaultHasher;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 mod elements;
@@ -27,6 +28,9 @@ mod elements;
 /// The provider's name, as the broker reports it on attach.
 pub const PROVIDER_NAME: &str = "windows-native";
 
+/// How many element lanes a backend that makes them gets: element commands on two
+/// applications at once.
+const ELEMENT_LANES: usize = 2;
 /// Pause between two steps of a drag, so apps see a movement.
 const DRAG_STEP_MS: u64 = 8;
 /// Longest single sleep of `observe.wait`, so a stop ends it early.
@@ -83,9 +87,26 @@ pub struct WinProvider<B: Backend> {
     /// Processes whose windows input never reaches: Dewee Desktop and this broker.
     own: OwnProcesses,
     /// Controls that brought their application to the front when acted on.
-    activating: Vec<elements::Activates>,
+    activating: Shared<Vec<elements::Activates>>,
     /// Password fields seen so far: one whose text is later revealed stays one.
-    secure: VecDeque<ElementHandle>,
+    secure: Shared<VecDeque<ElementHandle>>,
+}
+
+/// What the provider and its element lanes remember together. Locked for one look or entry
+/// at a time, never across a call into an application.
+#[derive(Debug, Default)]
+struct Shared<T>(Arc<Mutex<T>>);
+
+impl<T> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<T> Shared<T> {
+    fn lock(&self) -> MutexGuard<'_, T> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// Where an action stands: before any input was sent, a refusal means nothing happened.
@@ -104,8 +125,8 @@ impl<B: Backend> WinProvider<B> {
             held: HeldInput::default(),
             interrupt: None,
             own,
-            activating: Vec::new(),
-            secure: VecDeque::new(),
+            activating: Shared::default(),
+            secure: Shared::default(),
         }
     }
 
@@ -771,6 +792,44 @@ impl<B: Backend> DesktopProvider for WinProvider<B> {
 
     fn person_using(&mut self, app: &AppId) -> bool {
         self.in_use(app)
+    }
+
+    /// The application's id and the processes that own its windows, whose controls are the
+    /// only elements of it. Listing windows sends them no message.
+    fn app_identity(&self, app: &AppId) -> Option<Vec<String>> {
+        let pids: BTreeSet<i32> = self
+            .backend
+            .windows()
+            .iter()
+            .filter(|w| w.app == *app)
+            .filter_map(|w| parse_window_id(&w.id))
+            .map(|(_, pid, _)| pid)
+            .collect();
+        if pids.is_empty() {
+            return None;
+        }
+        let mut keys = vec![format!("app:{}", app.as_str())];
+        keys.extend(pids.iter().map(|pid| format!("pid:{pid}")));
+        Some(keys)
+    }
+
+    fn element_lanes(&self) -> Option<ElementLanes> {
+        let backend = self.backend.element_backend()?;
+        let own = self.own.clone();
+        let (secure, activating) = (self.secure.clone(), self.activating.clone());
+        Some(ElementLanes {
+            count: ELEMENT_LANES,
+            factory: Arc::new(move |interrupt| {
+                let backend = backend().ok_or(ProviderError::UnsupportedEnvironment)?;
+                let mut lane = WinProvider::new(backend).interrupt_on(interrupt);
+                // The same processes are refused, a password field stays one and a control
+                // that came forward is not acted on again, on every lane.
+                lane.own = own.clone();
+                lane.secure = secure.clone();
+                lane.activating = activating.clone();
+                Ok(Box::new(lane) as Box<dyn DesktopProvider>)
+            }),
+        })
     }
 
     fn preflight(&mut self, action: &DesktopAction) -> Result<(), ProviderError> {

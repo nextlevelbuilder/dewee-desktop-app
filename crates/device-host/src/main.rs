@@ -484,8 +484,8 @@ mod platform {
     use super::common::{code, events_from, options};
     use dewee_desktop_control::{
         ActionOutput, AppId, BackgroundSupport, DesktopAction, DesktopProvider, DisplayInfo,
-        ElementHandle, ElementNode, ElementQuery, FocusConstraint, FoundElements, Frame, OsPoint,
-        ProviderError, ProviderInfo,
+        ElementHandle, ElementLanes, ElementNode, ElementQuery, FocusConstraint, FoundElements,
+        Frame, OsPoint, ProviderError, ProviderInfo,
     };
     use dewee_device_broker::TargetState;
     use dewee_device_host::host::{run, HostOptions, ProviderSetup};
@@ -580,6 +580,14 @@ mod platform {
             value: &str,
         ) -> Result<(), ProviderError> {
             self.provider.set_element_value(app, handle, value)
+        }
+
+        fn app_identity(&self, app: &AppId) -> Option<Vec<String>> {
+            self.provider.app_identity(app)
+        }
+
+        fn element_lanes(&self) -> Option<ElementLanes> {
+            self.provider.element_lanes()
         }
 
         fn person_using(&mut self, app: &AppId) -> bool {

@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, GetWindowThreadProcessId, IsHungAppWindow, IsWindow, IsWindowVisible,
     PostMessageW, SendMessageTimeoutW, BM_GETCHECK, BM_SETCHECK, ES_PASSWORD, GA_ROOT,
     GET_WINDOW_CMD, GWL_STYLE, GW_HWNDNEXT, GW_HWNDPREV, GW_OWNER, SMTO_ABORTIFHUNG, WM_COMMAND,
-    WM_GETTEXT, WM_SETTEXT, WS_GROUP,
+    WM_GETTEXT, WM_NULL, WM_SETTEXT, WS_GROUP,
 };
 
 /// Asks an edit control which character it shows instead of the typed ones.
@@ -147,7 +147,7 @@ pub(super) fn root_of(window: HWND) -> Option<HWND> {
 }
 
 pub(super) fn describe(window: HWND) -> Option<ControlDetails> {
-    if hung(window) {
+    if !responds(window) {
         return None;
     }
     with_automation(|automation| {
@@ -208,6 +208,13 @@ fn ask(window: HWND, message: u32, wparam: usize, lparam: isize) -> Option<usize
     (sent.0 != 0).then_some(result)
 }
 
+/// The window's thread handles a message within the time a control gets. Asked before a UI
+/// Automation call about the window, which is not otherwise sure to give up on a thread
+/// that does not run its messages before Windows counts it as hung.
+fn responds(window: HWND) -> bool {
+    !hung(window) && ask(window, WM_NULL, 0, 0).is_some()
+}
+
 /// The edit control hides what is typed: by its style or by a password character. One that
 /// does not answer counts as hiding it.
 pub(super) fn hides_text(window: HWND) -> bool {
@@ -256,8 +263,11 @@ fn owners(window: HWND) -> impl Iterator<Item = HWND> {
     std::iter::successors(owner(window), |w| owner(*w)).take(MAX_OWNERS)
 }
 
-/// UI Automation reports a modal window.
+/// UI Automation reports a modal window, or the window does not answer: then it may be one.
 fn modal(window: HWND) -> bool {
+    if !responds(window) {
+        return true;
+    }
     with_automation(|automation| {
         let element = element_of(automation, window)?;
         // SAFETY: calls on live COM objects of this thread.

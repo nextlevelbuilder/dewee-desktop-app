@@ -5,9 +5,9 @@ use crate::backend::{Backend, CaptureRequest, Flags, InputEvent, MouseButton, MA
 use crate::keys;
 use dewee_desktop_control::{
     ActionOutput, AppId, BackgroundSupport, Bounds, Button, CaptureTarget, DesktopAction,
-    DesktopProvider, DisplayInfo, ElementHandle, ElementNode, ElementQuery, FocusConstraint,
-    FoundElements, Frame, ImageFormat, Key, Modifier, OsPoint, Permission, ProviderError,
-    ProviderInfo, Region,
+    DesktopProvider, DisplayInfo, ElementHandle, ElementLanes, ElementNode, ElementQuery,
+    FocusConstraint, FoundElements, Frame, ImageFormat, Key, Modifier, OsPoint, Permission,
+    ProviderError, ProviderInfo, Region,
 };
 use dewee_device_broker::{LaneState, Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
@@ -26,6 +26,9 @@ mod elements;
 /// The provider's name, as the broker reports it on attach.
 pub const PROVIDER_NAME: &str = "macos-native";
 
+/// How many element lanes a backend that makes them gets: element commands on two
+/// applications at once.
+const ELEMENT_LANES: usize = 2;
 /// Pause between two steps of a drag, so apps see a movement.
 const DRAG_STEP_MS: u64 = 8;
 /// Longest single sleep of `observe.wait`, so a stop ends it early.
@@ -74,8 +77,9 @@ pub struct MacProvider<B: Backend> {
     interrupt: Option<Arc<StopLane>>,
     /// Processes whose windows input never reaches: Dewee Desktop and this broker.
     own: OwnProcesses,
-    /// The elements background actions handed out.
-    handles: elements::Handles,
+    /// The elements background actions handed out, one table for the provider and its
+    /// element lanes.
+    handles: elements::Shared,
 }
 
 /// The bundle id of the system process that shows `CFUserNotification` alerts, Dewee
@@ -111,7 +115,7 @@ impl<B: Backend> MacProvider<B> {
             pointer: None,
             interrupt: None,
             own: OwnProcesses::of_this_process(),
-            handles: elements::Handles::default(),
+            handles: elements::Shared::default(),
         }
     }
 
@@ -784,6 +788,27 @@ impl<B: Backend> DesktopProvider for MacProvider<B> {
         self.background()
     }
 
+    fn app_identity(&self, app: &AppId) -> Option<Vec<String>> {
+        self.backend.app_keys(app)
+    }
+
+    fn element_lanes(&self) -> Option<ElementLanes> {
+        let backend = self.backend.element_backend()?;
+        let (own, handles) = (self.own.clone(), self.handles.clone());
+        Some(ElementLanes {
+            count: ELEMENT_LANES,
+            factory: Arc::new(move |interrupt| {
+                let backend = backend().ok_or(ProviderError::UnsupportedEnvironment)?;
+                let mut lane = MacProvider::new(backend).interrupt_on(interrupt);
+                // The same processes are refused, a handle names the same element and a
+                // password field stays one, on every lane.
+                lane.own = own.clone();
+                lane.handles = handles.clone();
+                Ok(Box::new(lane) as Box<dyn DesktopProvider>)
+            }),
+        })
+    }
+
     fn preflight_elements(&mut self, app: &AppId) -> Result<(), ProviderError> {
         self.element_guard(app).map(|_| ())
     }
@@ -1010,14 +1035,9 @@ impl<B: Backend> DesktopProvider for MacProvider<B> {
                 Resolved::Missing
             }
         } else if let Some(w) = id.strip_prefix("window:") {
-            match self
-                .backend
-                .windows()
-                .into_iter()
-                .find(|x| x.id.as_str() == w)
-            {
-                Some(x) => Resolved::Window {
-                    app_id: x.app.as_str().to_owned(),
+            match self.backend.window_app(w) {
+                Some(app) => Resolved::Window {
+                    app_id: app.as_str().to_owned(),
                 },
                 None => Resolved::Missing,
             }
