@@ -166,15 +166,15 @@ impl Drive {
             json!(["windows.focus", "keyboard.type"]),
             GENERATION,
         );
-        let focused = run_command(
-            &mut self.peer,
-            Self::command(
-                &format!("focus-{n}"),
-                &grant_id,
-                "windows.focus",
-                json!({"window_id": self.window}),
-            ),
+        let mut focus = Self::command(
+            &format!("focus-{n}"),
+            &grant_id,
+            "windows.focus",
+            json!({"window_id": self.window}),
         );
+        // A window action names its window as its target too.
+        focus["target_id"] = json!(format!("window:{}", self.window));
+        let focused = run_command(&mut self.peer, focus);
         assert_eq!(focused["status"], "succeeded", "{focused}");
         self.fixture.set_text("");
         wait_idle();
@@ -195,6 +195,7 @@ impl Drive {
         let wait = Duration::from_millis(self.between(10, 500));
         self.peer.pump(wait);
 
+        let written = self.broker.out.lines().len();
         let revoked = Instant::now();
         match path {
             Path::Gateway => self.peer.event(
@@ -221,6 +222,18 @@ impl Drive {
             let since = |at: Instant| at.saturating_duration_since(revoked).as_secs_f64() * 1e3;
             case.to_answer.push(since(answered));
             case.to_last_text.push(last.map_or(0.0, since));
+        }
+        // The revoke is in force, also when the command finished before it was read.
+        let until = Instant::now() + WAIT;
+        while !self.broker.out.lines()[written..]
+            .iter()
+            .any(|l| l["type"] == "state" && l.get("active_grant").is_none())
+        {
+            assert!(
+                Instant::now() < until,
+                "trial {n}: the revoke was not reported"
+            );
+            self.peer.pump(Duration::from_millis(1));
         }
         // Nothing runs under the revoked grant.
         let after = run_command(

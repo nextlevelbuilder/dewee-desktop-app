@@ -310,6 +310,7 @@ mod selftest {
                     "windows.focus",
                     "screen.capture",
                     "pointer.click",
+                    "pointer.move",
                     "pointer.drag",
                     "pointer.scroll",
                     "keyboard.type",
@@ -1186,12 +1187,13 @@ mod selftest {
         );
         record("windows.focus after the browser", r.focus());
         record("click and type Unicode", r.typing());
+        // Right after it: the selection it checks is the last line that was just typed.
+        record("key combination", r.key_combo());
         record("type CJK", r.cjk());
         record("right click", r.right_click());
         record("middle click", r.middle_click());
         record("double click", r.double_click());
         record("pointer move", r.pointer_move());
-        record("key combination", r.key_combo());
         record("drag", r.drag());
         record("scroll", r.scroll());
         record("clipboard", r.clipboard());
