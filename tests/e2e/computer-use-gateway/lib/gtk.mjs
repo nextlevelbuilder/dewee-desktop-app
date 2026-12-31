@@ -7,10 +7,10 @@ import { start, stop, waitFor } from "./util.mjs";
 
 const FIXTURE = fileURLToPath(new URL("../../../../crates/provider-linux/examples/parity/elements-fixture.py", import.meta.url));
 
-export async function startGtkApp({ env, log, title, x, y }) {
+export async function startGtkApp({ env, log, title, x, y, role = "app" }) {
   // The system's Python, the one `python3-gi` is installed for.
   const python = process.env.DEWEE_E2E_PYTHON ?? "/usr/bin/python3";
-  const child = start(python, ["-I", FIXTURE, "app", title, String(x), String(y)], {
+  const child = start(python, ["-I", FIXTURE, role, title, String(x), String(y)], {
     env: { ...env, GTK_IM_MODULE: "gtk-im-context-simple" },
     log,
     pipeStdout: true,

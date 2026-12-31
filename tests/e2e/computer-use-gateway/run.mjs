@@ -816,6 +816,86 @@ try {
   );
 
   await check(
+    "elements: two sessions act on two applications at once",
+    async () => {
+      const titles = { long: "Dewee e2e long list", short: "Dewee e2e second window" };
+      const apps = [];
+      const previous = sessionKey;
+      try {
+        const { env } = desktop;
+        apps.push(await startGtkApp({ env, role: "big", log: `${out}/gtk-long.log`, title: titles.long, x: 500, y: 420 }));
+        const second = await startGtkApp({ env, log: `${out}/gtk-second.log`, title: titles.short, x: 860, y: 40 });
+        apps.push(second);
+        await desktop.x("windowactivate", "--sync", desktop.window);
+        await sleep(2_500);
+        sessionKey = "";
+        const windows = computer("windows.list");
+        await ask(windows);
+        const listed = (await chat([windows, { text: "ok" }])).answers.at(-1);
+        const resourceOf = (title) => {
+          const window = listed.body?.output?.windows?.find((w) => w.title === title);
+          assert(window, `${title} is not listed: ${describe(listed)}`);
+          return `app:${window.app_id}`;
+        };
+        const longApp = resourceOf(titles.long);
+        const shortApp = resourceOf(titles.short);
+        const find = (resource, args) => computer("elements.find", args, { resource });
+        const save = { role: "button", name: "Save" };
+        // One agent session for each application, each with its own consent.
+        const session = async (call) => {
+          sessionKey = "";
+          await ask(call, { live: (g, p) => g.resource === p.resource });
+          return sessionKey;
+        };
+        const longSession = await session(find(longApp, {}));
+        const shortSession = await session(find(shortApp, save));
+        assert(longSession !== shortSession, "the two consents share one session");
+
+        const searched = (await chat([find(shortApp, save), { text: "ok" }], { session: shortSession })).answers.at(-1);
+        const found = searched.body?.output?.elements?.[0];
+        assert(found, `the Save button was not found: ${describe(searched)}`);
+
+        // The long read is asked for first, and the press only after it: an answer to the press
+        // that comes back first means both ran at once.
+        let asked;
+        const longAsked = new Promise((resolve) => (asked = resolve));
+        const finished = [];
+        const done = (what) => () => {
+          finished.push(what);
+          return { text: "ok" };
+        };
+        const reading = chat(
+          [
+            () => {
+              asked();
+              return find(longApp, {});
+            },
+            done("read"),
+          ],
+          { session: longSession },
+        );
+        const press = async () => {
+          await longAsked;
+          await sleep(100);
+          const element = { window_id: found.window_id, element_id: found.element_id };
+          return computer("elements.press", element, { resource: shortApp });
+        };
+        const [read, pressed] = await Promise.all([reading, chat([press, done("press")], { session: shortSession })]);
+        const [readAnswer, pressAnswer] = [read.answers.at(-1), pressed.answers.at(-1)];
+        assert(readAnswer.body?.status === "succeeded", `the read: ${describe(readAnswer)}`);
+        assert(pressAnswer.body?.status === "succeeded", `the press: ${describe(pressAnswer)}`);
+        assert((await second.state()).saved === 1, "the press did not land once");
+        assert(finished.join() === "press,read", `answered in the order ${finished.join(", ")}: one waited for the other`);
+        return "a press asked for after a long read of another application was answered before it";
+      } finally {
+        sessionKey = previous;
+        for (const app of apps) await app.close();
+      }
+    },
+    { needs: [looked] },
+  );
+
+  await check(
     "virtual screen: a second installation with its own screen, consent and grants",
     async () => {
       const screen = startBroker({
