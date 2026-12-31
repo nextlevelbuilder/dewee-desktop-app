@@ -47,7 +47,9 @@ pub use policy::{
     Policy, PolicyLayer, PolicyPass, PolicyRequest, Restriction, Risk, Rule, UnknownRisk, Verdict,
     MAX_APPROVAL_LIFETIME_MS,
 };
-pub use stop::{execute_guarded, Admission, LaneState, LaneTicket, ResolveTarget, StopLane};
+pub use stop::{
+    execute_guarded, Admission, AdmittedLanes, LaneState, LaneTicket, ResolveTarget, StopLane,
+};
 
 #[cfg(test)]
 pub(crate) mod fixtures;

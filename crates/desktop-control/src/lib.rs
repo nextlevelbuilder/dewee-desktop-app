@@ -33,6 +33,7 @@ mod approval_request;
 mod capability;
 mod capture;
 mod command;
+mod element_job;
 mod elements;
 mod files;
 mod grant_create;
@@ -61,6 +62,7 @@ pub use capture::{
     CaptureRegistry, CaptureTransform, MapError, OsPoint, CAPTURE_TTL_MS, MAX_CAPTURES,
 };
 pub use command::{check_command, parse_desktop_command};
+pub use element_job::{ElementJob, ElementOutcome};
 pub use elements::{
     check_elements_command, is_elements_command, parse_elements_command, BackgroundReason,
     BackgroundSupport, ElementAction, ElementHandle, ElementNode, ElementQuery, ElementRole,
