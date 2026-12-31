@@ -5,7 +5,8 @@ name: Computer Use on Windows
 # through the control session with real SendInput, captures, the clipboard and the stop
 # hotkey, runs the background element actions on a second window of its own, Character Map
 # and Edge, and kills a process holding a key and a button down to see them released. The
-# captured images and the log are kept as artifacts. It then measures stop latency, idle and
+# captured images and the log are kept as artifacts. It runs background element actions on
+# two applications at once (DEWEE_SELFTEST_LANES). It then measures stop latency, idle and
 # with every processor busy, starts the device broker itself, as the desktop app does
 # (crates/device-host/tests/windows_broker.rs), and measures how long a revoked grant's
 # typing takes to stop (crates/device-host/tests/support/windows_revoke.rs). Both
@@ -22,6 +23,8 @@ on:
       - "crates/provider-shared/**"
       - "crates/provider-files/**"
       - "crates/provider-linux/examples/parity/common.rs"
+      - "crates/provider-linux/examples/parity/lanes.rs"
+      - "crates/provider-linux/examples/parity/revoke.rs"
       - "crates/device-host/**"
       - "crates/relay-url/**"
       - "crates/tls-pin/**"
@@ -38,6 +41,8 @@ on:
       - "crates/provider-shared/**"
       - "crates/provider-files/**"
       - "crates/provider-linux/examples/parity/common.rs"
+      - "crates/provider-linux/examples/parity/lanes.rs"
+      - "crates/provider-linux/examples/parity/revoke.rs"
       - "crates/device-host/**"
       - "crates/relay-url/**"
       - "crates/tls-pin/**"
@@ -106,6 +111,23 @@ jobs:
           mkdir -p "$DEWEE_SELFTEST_OUT"
           cargo run --locked -p dewee-provider-windows --features selftest --example selftest-windows \
             2>&1 | tee "$DEWEE_SELFTEST_OUT/stop-latency.log"
+      # Declared element concurrency holds only while this passes: one application hangs its
+      # main thread and another's action completes, two overlap, one application queues,
+      # the person's foreground, focus, pointer and clipboard stay theirs, and Stop ends
+      # both lanes within 250 ms.
+      - name: Element lanes on two applications
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          DEWEE_SELFTEST: "1"
+          DEWEE_SELFTEST_LANES: "1"
+          DEWEE_SELFTEST_OUT: ${{ runner.temp }}/computer-use-windows
+          DEWEE_SELFTEST_REPORT: ${{ runner.temp }}/computer-use-windows/lanes.md
+        run: |
+          set -o pipefail
+          mkdir -p "$DEWEE_SELFTEST_OUT"
+          cargo run --locked -p dewee-provider-windows --features selftest --example selftest-windows \
+            2>&1 | tee "$DEWEE_SELFTEST_OUT/lanes.log"
       # The broker as the desktop app runs it: ready, its install key kept in Credential
       # Manager across a restart, and its stop hotkey pressed from another process.
       - name: Check the device broker on this desktop

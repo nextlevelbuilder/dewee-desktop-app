@@ -44,6 +44,14 @@ windows = { version = "0.61", default-features = false, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# The lanes run of the self-test drives the whole broker over this provider, with a fake
+# Gateway.
+[target.'cfg(windows)'.dev-dependencies]
+dewee-device-host = { path = "../device-host" }
+tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+tempfile = "3"
+zeroize = "1"
+
 [dev-dependencies]
 serde_json.workspace = true
 

@@ -26,7 +26,7 @@ pub use credential::keep_credential_on_this_computer;
 #[cfg(feature = "selftest")]
 pub use fixture::{
     act_as_person, background, close_window, control_checked, control_text, desktop_sample,
-    foreground_lock_timeout, key_is_down, post, run_background_fixture, run_until,
+    foreground_lock_timeout, key_is_down, post, post_value, run_background_fixture, run_until,
     set_foreground_lock_timeout, wait_idle, DesktopSample, FixtureWindow, KillJob, PadCounts,
 };
 pub use guard::release_held_on_eof;
