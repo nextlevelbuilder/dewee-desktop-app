@@ -97,10 +97,10 @@ mod macos {
         window: WindowId,
     }
 
-    fn control() -> Mode {
+    fn control(presence: Presence) -> Mode {
         Mode {
             access: Access::Control,
-            presence: Presence::Foreground,
+            presence,
         }
     }
 
@@ -140,6 +140,27 @@ mod macos {
         resource: &ResourceRef,
         now: u64,
     ) -> Result<(), String> {
+        grant_in(
+            Presence::Foreground,
+            store,
+            consents,
+            id,
+            actions,
+            resource,
+            now,
+        )
+    }
+
+    /// [`grant`] with the grant's presence: background for element actions.
+    pub(crate) fn grant_in(
+        presence: Presence,
+        store: &mut GrantStore,
+        consents: &ConsentWindow,
+        id: &str,
+        actions: &[&str],
+        resource: &ResourceRef,
+        now: u64,
+    ) -> Result<(), String> {
         let grant = Grant {
             grant_id: GrantId::new(id).expect("grant id"),
             tenant_id: TenantId::new("selftest").expect("tenant id"),
@@ -147,7 +168,7 @@ mod macos {
             device_id: DeviceId::new("this-mac").expect("device id"),
             agent_id: AgentId::new("selftest-agent").expect("agent id"),
             session_id: SessionId::new("selftest-session").expect("session id"),
-            mode: control(),
+            mode: control(presence),
             resource: resource.clone(),
             actions: actions
                 .iter()
@@ -183,6 +204,8 @@ mod macos {
         pub(crate) target: String,
         /// The grant commands run under.
         pub(crate) grant: &'static str,
+        /// The presence of the commands, as of their grant.
+        pub(crate) presence: Presence,
         pub(crate) sent: u32,
     }
 
@@ -204,7 +227,7 @@ mod macos {
                 grant_id: GrantId::new(self.grant).expect("grant id"),
                 agent_id: AgentId::new("selftest-agent").expect("agent id"),
                 session_id: SessionId::new("selftest-session").expect("session id"),
-                mode: control(),
+                mode: control(self.presence),
                 resource: self.resource.clone(),
                 action: ActionName::new(action).expect("action name"),
                 args,
@@ -337,6 +360,7 @@ mod macos {
             resource,
             target: format!("window:{}", ids.window),
             grant: GRANT,
+            presence: Presence::Foreground,
             sent: 0,
         };
         // The start of the input watch counts as the person's input, and the first input

@@ -15,10 +15,12 @@ const FIXTURE_PID: i32 = 101;
 const OTHER_PID: i32 = 202;
 
 #[derive(Debug, Default)]
-struct TestBackend {
+pub(super) struct TestBackend {
+    /// The accessibility tree, for background element actions.
+    pub(super) tree: Option<super::element_tests::FakeTree>,
     displays: Vec<DisplayInfo>,
     windows: RefCell<Vec<WindowInfo>>,
-    posted: Vec<InputEvent>,
+    pub(super) posted: Vec<InputEvent>,
     /// The process each posted event went to, in step with `posted`.
     delivered: Vec<Option<i32>>,
     /// Apps that are not running.
@@ -34,7 +36,7 @@ struct TestBackend {
     /// Keyboard focus cannot be read.
     focus_unreadable: bool,
     /// Calls come from the main thread.
-    main_thread: bool,
+    pub(super) main_thread: bool,
     /// After this many posted events, keyboard focus moves to this window, once.
     focus_moves: Option<(usize, WindowId)>,
     /// After this many posted events, this lane stops, once.
@@ -42,29 +44,29 @@ struct TestBackend {
     /// From this many posted events on, the person has used the mouse just now.
     person_after: Option<usize>,
     /// From this many posted events on, the watch for the person's input has ended.
-    watch_ends_after: Option<usize>,
+    pub(super) watch_ends_after: Option<usize>,
     /// Posts fail from this many posted events on.
     fail_from: Option<usize>,
     /// The post after this many posted events fails, once.
     fail_once_at: Option<usize>,
     screen_recording: bool,
-    accessibility: bool,
-    locked: bool,
+    pub(super) accessibility: bool,
+    pub(super) locked: bool,
     secure: bool,
-    prompt: bool,
+    pub(super) prompt: bool,
     /// After this many posted events, a permission prompt comes up.
     prompt_after: Option<usize>,
     captures: Vec<CaptureRequest>,
     /// The cursor. Mouse events posted to the session move it.
-    cursor: Option<OsPoint>,
+    pub(super) cursor: Option<OsPoint>,
     /// Posted events do not move the cursor.
     cursor_stuck: bool,
     /// After this many posted events, this window lies above every other.
     covers_after: Option<(usize, StackedWindow)>,
-    clipboard: Option<String>,
-    activated: Vec<AppId>,
-    opened: Vec<AppId>,
-    raised: Vec<WindowId>,
+    pub(super) clipboard: Option<String>,
+    pub(super) activated: Vec<AppId>,
+    pub(super) opened: Vec<AppId>,
+    pub(super) raised: Vec<WindowId>,
     slept: u64,
     /// The watch for the person's input does not run.
     unwatched: bool,
@@ -94,7 +96,7 @@ fn window(id: &str, app: &str, b: Bounds, display: &str, focused: bool) -> Windo
 }
 
 impl TestBackend {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             displays: vec![
                 DisplayInfo {
@@ -128,6 +130,15 @@ impl TestBackend {
 }
 
 impl Backend for TestBackend {
+    fn os_release(&self) -> Option<crate::ax::OsRelease> {
+        self.tree.as_ref().map(|_| crate::ax::OsRelease {
+            version: Some("15.0".into()),
+            build: Some("24A335".into()),
+        })
+    }
+    fn accessibility(&mut self) -> Option<&mut dyn crate::ax::AxTree> {
+        self.tree.as_mut().map(|t| t as &mut dyn crate::ax::AxTree)
+    }
     fn screen_recording_granted(&self) -> bool {
         self.screen_recording
     }

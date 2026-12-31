@@ -51,7 +51,7 @@ fn string(dict: &Dict, key: &CFString) -> Option<String> {
     Some(value::<CFString>(dict, key)?.to_string())
 }
 
-fn round_bounds(r: CGRect) -> Option<Bounds> {
+pub(super) fn round_bounds(r: CGRect) -> Option<Bounds> {
     let finite = [r.origin.x, r.origin.y, r.size.width, r.size.height]
         .iter()
         .all(|v| v.is_finite());

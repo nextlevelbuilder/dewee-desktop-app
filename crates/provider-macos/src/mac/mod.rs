@@ -4,6 +4,7 @@
 #![allow(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod ax;
 mod capture;
 mod fixture;
 mod hotkey;
@@ -15,6 +16,7 @@ mod windows;
 pub use fixture::{own_app_id, run_until, FixtureWindow};
 pub use hotkey::{HotkeyError, StopHotkey, STOP_HOTKEY};
 
+use crate::ax::{AxTree, OsRelease};
 use crate::backend::{Backend, CaptureRequest, InputEvent, KeyboardFocus, StackedWindow};
 use crate::provider::{app_id, is_unbundled, pick_window};
 use block2::RcBlock;
@@ -39,7 +41,7 @@ use objc2_foundation::{NSError, NSString};
 use std::collections::HashMap;
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 use windows::RawWindow;
 
@@ -70,6 +72,9 @@ pub struct System {
     takeover: Keeper<takeover::Watch>,
     prompt_owners: Vec<String>,
     last_refusal: Option<String>,
+    /// Which applications the input watch saw in front.
+    front: Arc<takeover::FrontLog>,
+    nodes: ax::Nodes,
 }
 
 impl fmt::Debug for System {
@@ -87,9 +92,13 @@ impl System {
             .ok_or(ProviderError::UnsupportedEnvironment)?;
         let own_tag = takeover::next_own_tag();
         CGEventSource::set_user_data(Some(&source), own_tag);
+        let front = Arc::new(takeover::FrontLog::default());
+        let watched = Arc::clone(&front);
         Ok(Self {
             source,
-            takeover: Keeper::new(move || takeover::Watch::start(own_tag)),
+            takeover: Keeper::new(move || takeover::Watch::start(own_tag, Arc::clone(&watched))),
+            front,
+            nodes: ax::Nodes::default(),
             prompt_owners: PROMPT_OWNERS.iter().map(|s| (*s).to_owned()).collect(),
             last_refusal: None,
         })
@@ -506,6 +515,14 @@ impl Backend for System {
         } else {
             Err(ProviderError::FailedAfterStart)
         }
+    }
+
+    fn os_release(&self) -> Option<OsRelease> {
+        Some(ax::os_release())
+    }
+
+    fn accessibility(&mut self) -> Option<&mut dyn AxTree> {
+        Some(self)
     }
 
     fn sleep_ms(&mut self, ms: u64) {

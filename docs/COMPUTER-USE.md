@@ -152,7 +152,7 @@ Start serialized; enable parallel control only after proof of provider/resource 
 
 ## Background element actions
 
-The first stage of collaborative mode: an agent works on the buttons and fields of one application through the platform's accessibility interface while the person keeps using the computer. The contract is ADR-039 §13 in the Gateway repository, copied here as fixtures. **Of the platform providers, the [Windows one](#windows-provider) offers it**, for classic Win32 controls only; an installation without a provider that does declares nothing, the Gateway answers agents `unsupported_environment`, and nothing falls back to the pointer, the keyboard or the foreground.
+The first stage of collaborative mode: an agent works on the buttons and fields of one application through the platform's accessibility interface while the person keeps using the computer. The contract is ADR-039 §13 in the Gateway repository, copied here as fixtures. **Of the platform providers, the [macOS one](#macos-provider) and the [Windows one](#windows-provider) (classic Win32 controls only) offer it.** An installation without a provider that does declares nothing, the Gateway answers agents `unsupported_environment`, and nothing falls back to the pointer, the keyboard or the foreground.
 
 | Action | Access | What it does |
 |---|---|---|
@@ -200,6 +200,22 @@ Rules for all of them:
 | macOS | Accessibility (`AXUIElement`): `AXUIElementPerformAction` with `kAXPressAction`, setting `kAXValueAttribute` | Which applications come forward on their own when pressed; secure text fields; apps that expose a tree only while active |
 | Linux | AT-SPI2 over the accessibility bus: the `Action`, `EditableText` and `Value` interfaces | Toolkits without a tree or with the bus off; X11 and Wayland both, since AT-SPI does not use the display server for this |
 | Windows | UI Automation to read, the controls' own messages to act ([why](#windows-provider)) | Which controls take the foreground when invoked; elevated windows; UWP and Chromium trees |
+
+### macOS provider
+
+`crates/provider-macos` (`src/provider/elements.rs` decides, `src/mac/ax.rs` calls `AXUIElement`). It needs the Accessibility permission and declares `permission_missing` without it.
+
+| Rule | How |
+|---|---|
+| A handle names one object | It stands for one `AXUIElement`, with its role, subrole, identifier and, in a table row or list item, a digest of that item's text, so a row view an application reuses for other data is `target_unavailable`. It must also still be shown by each of its ancestors |
+| Behind a dialog | Everything beside an `AXSheet` or `AXModal` child, and every window but the frontmost `AXModal` one, is reported not enabled and is not acted on. When a window of the application cannot be read, this counts as blocked |
+| Secure fields | `AXSecureTextField` or `AXContainsProtectedContent`: the value is never asked for, nothing inside is looked at, and press and set value are `secure_input`. A field seen as secure stays so when its text is later revealed |
+| Other programs' views | An element that another process shows inside the application, such as the system's open and save panel, a share extension or a sign-in view, is neither listed nor acted on; only helpers inside the application's bundle and WebKit web content count as the application. Not tried against such a view on a Mac |
+| Press not offered | Pop-up buttons, combo boxes, menu buttons and menu items (a menu takes the keyboard and pointer), full screen and zoom buttons (they move the person to another space), and every link but an `http`/`https` link in a web page of a known web browser (any other opens another application in front, a web link in a mail or chat program included) |
+| Set value | Text fields, text areas and combo boxes whose `AXValue` can be set. The value is read back; when it differs the outcome is unknown |
+| The person comes first | The application is `busy` while it is in front, for two seconds after, while their pointer is on one of its windows and they are using the mouse or keyboard, and when any of this cannot be told. It is asked again immediately before a change |
+
+Limits, each of which refuses or lists nothing: only windows `windows.list` reports, so not a minimised or hidden application, another space, or a modal panel above the normal window level (its own buttons cannot be pressed); an application that builds its tree only for an announced assistive technology (some Electron and Chromium apps) shows little, as the provider does not set `AXManualAccessibility`; an application may still come forward on its own when one of its buttons is pressed, which the provider cannot know beforehand; setting a value replaces it without the typing events the application may expect; a password field an application does not mark as secure cannot be told from any other.
 
 A provider is done when, on a real machine, the foreground window, pointer position and clipboard are unchanged after every action (sampled before and after), the person can keep typing in another application throughout, and stop takes effect within 250 ms at the 95th percentile.
 
