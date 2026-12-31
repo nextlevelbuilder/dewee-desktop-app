@@ -699,6 +699,20 @@ impl Backend for Tap {
         timed(&self.log, "capture", || self.inner.capture(request))
     }
 
+    fn pictures_windows(&self) -> bool {
+        self.inner.pictures_windows()
+    }
+
+    fn process_start(&self, pid: i32) -> Option<u64> {
+        self.inner.process_start(pid)
+    }
+
+    fn picture_window(&mut self, request: &CaptureRequest) -> Result<Vec<u8>, ProviderError> {
+        timed(&self.log, "picture_window", || {
+            self.inner.picture_window(request)
+        })
+    }
+
     fn app_pid(&self, app: &AppId) -> Option<i32> {
         timed(&self.log, "app_pid", || self.inner.app_pid(app))
     }

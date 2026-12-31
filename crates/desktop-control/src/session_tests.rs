@@ -1381,6 +1381,24 @@ fn dropping_the_session_releases_held_input() {
         fn info(&self) -> crate::ProviderInfo {
             self.1.info()
         }
+        fn bind_window(
+            &mut self,
+            app: &AppId,
+            window: &crate::WindowId,
+        ) -> Result<crate::WindowBinding, ProviderError> {
+            self.1.bind_window(app, window)
+        }
+        fn picture_window(
+            &mut self,
+            app: &AppId,
+            binding: &crate::WindowBinding,
+            max_width: Option<u32>,
+            format: crate::ImageFormat,
+            quality: u8,
+        ) -> Result<crate::Picture, ProviderError> {
+            self.1
+                .picture_window(app, binding, max_width, format, quality)
+        }
         fn preflight(&mut self, a: &DesktopAction) -> Result<(), ProviderError> {
             self.1.preflight(a)
         }

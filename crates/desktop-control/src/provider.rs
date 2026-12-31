@@ -623,14 +623,15 @@ pub trait DesktopProvider {
     /// ([`ProviderError::TargetGone`]), a protected surface, Dewee Desktop's own windows
     /// ([`ProviderError::OwnWindow`]), and a missing screen recording permission
     /// ([`ProviderError::OsPermissionMissing`]), which stops pictures only.
+    ///
+    /// Neither picture method has a default: [`Self::background_support`] is passed through
+    /// by every wrapper around a provider, and one that did not pass these through would
+    /// declare pictures and then refuse each one.
     fn bind_window(
         &mut self,
         app: &AppId,
         window: &WindowId,
-    ) -> Result<WindowBinding, ProviderError> {
-        let _ = (app, window);
-        no_background()
-    }
+    ) -> Result<WindowBinding, ProviderError>;
 
     /// A picture of the window `binding` names, at most `max_width` pixels wide, encoded as
     /// `format` (`quality` 1 to 100 for JPEG). It is made from that window's own content,
@@ -644,10 +645,7 @@ pub trait DesktopProvider {
         max_width: Option<u32>,
         format: ImageFormat,
         quality: u8,
-    ) -> Result<Picture, ProviderError> {
-        let _ = (app, binding, max_width, format, quality);
-        no_background()
-    }
+    ) -> Result<Picture, ProviderError>;
 
     /// Whether the person is using `app` now: it is in front, or has had their pointer or
     /// keys in the last moments. The session refuses a background control action on it as

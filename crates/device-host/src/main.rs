@@ -187,8 +187,8 @@ mod platform {
     use super::common::{code, events, options};
     use dewee_desktop_control::{
         ActionOutput, AppId, BackgroundSupport, DesktopAction, DesktopProvider, DisplayInfo,
-        ElementHandle, ElementNode, ElementQuery, FocusConstraint, FoundElements, Frame, OsPoint,
-        ProviderError, ProviderInfo,
+        ElementHandle, ElementNode, ElementQuery, FocusConstraint, FoundElements, Frame,
+        ImageFormat, OsPoint, Picture, ProviderError, ProviderInfo, WindowBinding, WindowId,
     };
     use dewee_device_broker::TargetState;
     use dewee_device_host::host::{run, HostOptions, ProviderSetup};
@@ -267,6 +267,25 @@ mod platform {
             value: &str,
         ) -> Result<(), ProviderError> {
             each!(self, p => p.set_element_value(app, handle, value))
+        }
+
+        fn bind_window(
+            &mut self,
+            app: &AppId,
+            window: &WindowId,
+        ) -> Result<WindowBinding, ProviderError> {
+            each!(self, p => p.bind_window(app, window))
+        }
+
+        fn picture_window(
+            &mut self,
+            app: &AppId,
+            binding: &WindowBinding,
+            max_width: Option<u32>,
+            format: ImageFormat,
+            quality: u8,
+        ) -> Result<Picture, ProviderError> {
+            each!(self, p => p.picture_window(app, binding, max_width, format, quality))
         }
 
         fn person_using(&mut self, app: &AppId) -> bool {
@@ -476,8 +495,8 @@ mod platform {
     use super::common::{code, events_from, options};
     use dewee_desktop_control::{
         ActionOutput, AppId, BackgroundSupport, DesktopAction, DesktopProvider, DisplayInfo,
-        ElementHandle, ElementNode, ElementQuery, FocusConstraint, FoundElements, Frame, OsPoint,
-        ProviderError, ProviderInfo,
+        ElementHandle, ElementNode, ElementQuery, FocusConstraint, FoundElements, Frame,
+        ImageFormat, OsPoint, Picture, ProviderError, ProviderInfo, WindowBinding, WindowId,
     };
     use dewee_device_broker::TargetState;
     use dewee_device_host::host::{run, HostOptions, ProviderSetup};
@@ -572,6 +591,26 @@ mod platform {
             value: &str,
         ) -> Result<(), ProviderError> {
             self.provider.set_element_value(app, handle, value)
+        }
+
+        fn bind_window(
+            &mut self,
+            app: &AppId,
+            window: &WindowId,
+        ) -> Result<WindowBinding, ProviderError> {
+            self.provider.bind_window(app, window)
+        }
+
+        fn picture_window(
+            &mut self,
+            app: &AppId,
+            binding: &WindowBinding,
+            max_width: Option<u32>,
+            format: ImageFormat,
+            quality: u8,
+        ) -> Result<Picture, ProviderError> {
+            self.provider
+                .picture_window(app, binding, max_width, format, quality)
         }
 
         fn person_using(&mut self, app: &AppId) -> bool {
