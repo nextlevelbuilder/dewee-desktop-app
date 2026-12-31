@@ -60,6 +60,10 @@ pub struct AxInfo {
     pub enabled: bool,
     /// `AXModal`.
     pub modal: bool,
+    /// `AXModal` was read and is false; an element that does not say is in neither.
+    pub nonmodal: bool,
+    /// `AXElementBusy`, as a web page that is still loading says.
+    pub busy: bool,
     /// `AXContainsProtectedContent`.
     pub protected: bool,
     /// From `AXPosition` and `AXSize`, in global points.

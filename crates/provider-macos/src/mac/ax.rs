@@ -128,7 +128,7 @@ fn label_of(value: &CFType) -> String {
 }
 
 /// The attributes [`AxTree::info`] asks for, in one call. `AXValue` is not one of them.
-const INFO: [&str; 13] = [
+const INFO: [&str; 14] = [
     "AXRole",
     "AXSubrole",
     "AXTitle",
@@ -142,6 +142,7 @@ const INFO: [&str; 13] = [
     "AXPosition",
     "AXSize",
     "AXTitleUIElement",
+    "AXElementBusy",
 ];
 
 fn info_of(element: &AXUIElement) -> Result<AxInfo, AxFault> {
@@ -166,7 +167,7 @@ fn info_of(element: &AXUIElement) -> Result<AxInfo, AxFault> {
     // for one that could not be read.
     let out: CFRetained<CFArray<CFType>> = unsafe { CFRetained::cast_unchecked(out) };
     let values: Vec<CFRetained<CFType>> = out.iter().collect();
-    let [role, subrole, title, description, identifier, placeholder, enabled, modal, protected, url, position, size, label] =
+    let [role, subrole, title, description, identifier, placeholder, enabled, modal, protected, url, position, size, label, busy] =
         &values[..]
     else {
         return Err(AxFault::NoAnswer);
@@ -192,6 +193,8 @@ fn info_of(element: &AXUIElement) -> Result<AxInfo, AxFault> {
         url_scheme,
         enabled: flag_of(enabled).unwrap_or(true),
         modal: flag_of(modal).unwrap_or(false),
+        nonmodal: flag_of(modal) == Some(false),
+        busy: flag_of(busy).unwrap_or(false),
         protected: flag_of(protected).unwrap_or(false),
         frame: frame_of(position, size),
     })

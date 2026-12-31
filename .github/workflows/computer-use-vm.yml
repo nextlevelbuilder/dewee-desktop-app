@@ -141,7 +141,7 @@ jobs:
     # The Intel image the release builds on: hosted arm64 macOS runners are
     # capacity-constrained and often never start a job.
     runs-on: macos-15-intel
-    timeout-minutes: 90
+    timeout-minutes: 105
     defaults:
       run:
         shell: bash
@@ -163,11 +163,15 @@ jobs:
       # with the permissions it had at the top of the report.
       - name: Parity, stop latency and background element actions
         working-directory: crates
-        timeout-minutes: 35
+        timeout-minutes: 45
         env:
           DEWEE_SELFTEST: "1"
           DEWEE_SELFTEST_PARITY: "1"
           DEWEE_SELFTEST_OPEN_APP: com.apple.calculator
+          # A page that blocks itself with its own dialogs, in the runner's Chrome and
+          # Safari: nothing behind them may be acted on.
+          DEWEE_SELFTEST_BROWSER: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+          DEWEE_SELFTEST_SAFARI: "1"
           DEWEE_SELFTEST_REPORT: ${{ runner.temp }}/computer-use-macos.md
         run: |
           sw_vers

@@ -17,36 +17,8 @@ const PAGE_TITLE: &str = "Dewee selftest: a web page";
 const ANSWER: &str = "Answer no";
 
 /// A button and a field, and three ways a page asks something of its own before anything
-/// else may be done: a dialog marked modal, the same inside a wrapper placed off screen
-/// (where many pages put theirs), and the browser's own modal dialog.
-const PAGE: &str = r#"<!doctype html>
-<meta charset="utf-8">
-<title>Dewee selftest: a web page</title>
-<body>
-<button onclick="bought.textContent = 'bought ' + ++count">Buy</button>
-<input type="text" aria-label="Note">
-<p id="bought">bought 0</p>
-<button onclick="ask(document.body)">Ask in the page</button>
-<button onclick="ask(wrapper)">Ask from a wrapper</button>
-<button onclick="native.showModal()">Ask natively</button>
-<div id="wrapper" style="position:absolute;left:-9999px;top:-9999px;width:1px;height:1px"></div>
-<dialog id="native"><p>Sure?</p><button onclick="native.close()">Answer no</button></dialog>
-<script>
-let count = 0;
-function ask(where) {
-  const dialog = document.createElement('div');
-  dialog.setAttribute('role', 'dialog');
-  dialog.setAttribute('aria-modal', 'true');
-  dialog.setAttribute('aria-label', 'Sure?');
-  dialog.style = 'position:fixed;top:40%;left:30%;width:240px;height:120px;background:#ddd';
-  const close = document.createElement('button');
-  close.textContent = 'Answer no';
-  close.onclick = () => dialog.remove();
-  dialog.append(close);
-  where.append(dialog);
-}
-</script>
-"#;
+/// else may be done. The macOS self-test shows the same page.
+const PAGE: &str = include_str!("page.html");
 
 struct Browser {
     child: Child,
