@@ -933,8 +933,12 @@ impl<P: DesktopProvider> Broker<P> {
     /// policy epoch last known, connected or not.
     fn live_grants(&self) -> impl Iterator<Item = &HeldGrant> {
         let now = self.clock.now_ms();
+        // A stop from the hotkey ends the lane before the broker drops its grants.
+        let stopped = self.is_stopped();
         self.grants.iter().filter(move |g| {
-            g.grant.expires_at_ms > now && Some(g.grant.policy_epoch) == self.policy_epoch
+            !stopped
+                && g.grant.expires_at_ms > now
+                && Some(g.grant.policy_epoch) == self.policy_epoch
         })
     }
 

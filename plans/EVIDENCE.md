@@ -257,6 +257,17 @@ Refs #567. 2026-12-31: **no physical device**, and no gate or slice status above
 - Tests over the in-memory backend and accessibility tree (74 passed); Clippy with `-D warnings` for `dewee-provider-macos` with its self-test for `aarch64-apple-darwin` and `x86_64-apple-darwin`, checked from Linux; `dewee-device-host` tests. The pull request's "Computer Use VM" run is the macOS evidence.
 - **NOT TESTED**: a physical Mac.
 
+## Computer Use: security review of the provider foreground paths (container only)
+
+Refs #18. 2026-12-31, Linux container: **no physical device**, and no gate or slice status above changes.
+
+- macOS: the lock screen, permission prompts and secure input were asked about once, before an action. They are now asked about again while it runs, and typing waits 150 ms after a Tab or Return so secure input can come on for the field the key moved to.
+- Linux: a screen that locked during an action was not noticed, so later input of that action could reach the lock screen (on Wayland, a long text into its password field). The lock is now asked about before every input event and between drag steps. macOS: a drag now asks about the lock screen too.
+- Linux (X11) and Windows: a drag under an app or window target now checks its whole path before the button goes down, as macOS did.
+- Element actions: macOS asks about the lock screen and prompts again immediately before a change; Windows now asks about them, the person and a stop again there. One Windows test fixture now places the person's pointer away from the application, as an unknown pointer counts as over it.
+- Each was reproduced by a failing test on the fake backends first. Ran: the tests of `dewee-provider-linux`, `dewee-provider-macos`, `dewee-provider-windows` and `dewee-provider-shared`; Clippy with `-D warnings` for the four, and for `aarch64-apple-darwin` and `x86_64-pc-windows-gnu`.
+- **NOT TESTED**: a physical computer, the macOS and Windows changes on their own systems (CI covers what it covers), and how long a real macOS program takes to turn secure input on.
+
 ## Computer Use: revoke under load, web page dialogs, VM steps (CI/VM and Linux container only)
 
 Refs #17, #18. 2026-12-31: **no physical device**, and no gate or slice status above changes. The 250 ms budget is unchanged.

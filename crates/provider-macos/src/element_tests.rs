@@ -60,6 +60,9 @@ pub(super) struct FakeTree {
     opens_on_copy: Option<AxNode>,
     /// The list is this long after the next batch.
     shrinks_on_copy: Option<usize>,
+    /// A permission prompt comes up while the application in front is asked for.
+    prompts_on_front: bool,
+    pub(super) prompt_came: Cell<bool>,
 }
 
 fn info(role: &str, title: &str) -> AxInfo {
@@ -164,6 +167,7 @@ impl AxTree for FakeTree {
         if let Some(lane) = &self.stops_on_front {
             lane.stop();
         }
+        self.prompt_came.set(self.prompts_on_front);
         self.front.clone()
     }
     fn front_within(&self, pid: i32, _within: Duration) -> bool {
@@ -1094,4 +1098,18 @@ fn a_list_that_shrinks_between_two_batches_keeps_what_was_copied_as_incomplete()
     assert!(found.truncated);
     // A sheet could have been among those passed over.
     assert!(!named(&found, "b0").enabled);
+}
+
+#[test]
+fn a_prompt_that_comes_up_while_the_element_is_read_keeps_it_untouched() {
+    let mut t = FakeTree::new();
+    t.button(1, 2, "Save");
+    let mut p = provider(t);
+    let save = named(&find(&mut p), "Save").handle;
+    tree(&mut p).prompts_on_front = true;
+    assert_eq!(
+        p.press_element(&app(), &save),
+        Err(ProviderError::PermissionPrompt)
+    );
+    assert!(tree(&mut p).pressed.is_empty());
 }

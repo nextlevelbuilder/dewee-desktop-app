@@ -13,7 +13,9 @@ use dewee_desktop_control::{
 };
 use dewee_device_broker::{LaneState, Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
-use dewee_provider_shared::{cursor_pixel, plan_capture, Drag, OwnProcesses};
+use dewee_provider_shared::{
+    cursor_pixel, drag_path, plan_capture, Drag, OwnProcesses, DRAG_STEPS,
+};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
@@ -509,6 +511,7 @@ impl<B: Backend> WinProvider<B> {
                 provider: self,
                 focus,
                 progress,
+                to,
             },
             from,
             to,
@@ -988,6 +991,7 @@ struct Dragging<'a, B: Backend> {
     provider: &'a mut WinProvider<B>,
     focus: &'a FocusConstraint,
     progress: Progress,
+    to: OsPoint,
 }
 
 impl<B: Backend> Drag for Dragging<'_, B> {
@@ -1001,6 +1005,14 @@ impl<B: Backend> Drag for Dragging<'_, B> {
 
     fn press(&mut self, from: OsPoint) -> Result<(), ProviderError> {
         let p = &mut *self.provider;
+        // With the button held, a stop or the person taking over releases it wherever the
+        // pointer has got to, and a drop there is input to what lies under it: under a
+        // constraint, nothing but what it allows may be on the path.
+        if *self.focus != FocusConstraint::Device {
+            for at in drag_path(from, self.to, DRAG_STEPS) {
+                p.guard_point(self.focus, at, &self.progress)?;
+            }
+        }
         p.guard_point(self.focus, from, &self.progress)?;
         p.post(InputEvent::MouseMove { at: from }, &mut self.progress)?;
         let button = MouseButton::Left;

@@ -958,11 +958,18 @@ impl<B: Backend> MacProvider<B> {
     }
 
     /// Asked again immediately before a change, as reading the element can take a while:
-    /// the person, then the stop, which may land while the application is being asked.
+    /// the person, the lock screen and prompts, then the stop, which may land while the
+    /// application is being asked.
     /// [`ProviderError::OwnWindow`] is the refusal answered `busy`: nothing was sent.
     fn may_act_on(&mut self, app: &AppId) -> Result<(), ProviderError> {
         if self.person_is_using(app) {
             return Err(ProviderError::OwnWindow);
+        }
+        if self.backend.screen_locked() {
+            return Err(ProviderError::ScreenLocked);
+        }
+        if self.backend.permission_prompt_on_screen() {
+            return Err(ProviderError::PermissionPrompt);
         }
         if self.interrupted() {
             return Err(ProviderError::TargetGone);

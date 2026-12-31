@@ -173,7 +173,7 @@ impl Backend for TestBackend {
         self.desktop
     }
     fn permission_prompt_on_screen(&self) -> bool {
-        self.prompt
+        self.prompt || self.read_brought(elements::DuringRead::Prompt)
     }
     fn broker_elevated(&self) -> bool {
         self.broker_elevated
@@ -319,6 +319,7 @@ impl Backend for TestBackend {
         self.ui.get(handle).map(|c| c.control.clone())
     }
     fn describe(&self, control: &Control) -> Option<ControlDetails> {
+        self.ui.read_happened.set(true);
         match self.ui.get(control.handle) {
             Some(c) => c.details.clone(),
             None => Some(ControlDetails {
@@ -353,11 +354,20 @@ impl Backend for TestBackend {
     }
     fn person_recent(&self, _within_ms: u64) -> Option<PersonRecent> {
         self.mark?;
-        Some(self.ui.person.clone())
+        let mut person = self.ui.person.clone();
+        if self.read_brought(elements::DuringRead::PersonArrives) {
+            person.apps.push(AppId::new(EDITOR).unwrap());
+        }
+        Some(person)
     }
 }
 
 impl TestBackend {
+    /// Whether `what` has come about, an element having been read since it was set up.
+    fn read_brought(&self, what: elements::DuringRead) -> bool {
+        self.ui.read_happened.get() && self.ui.during_read == Some(what)
+    }
+
     /// Whether the focus move of a sent Tab shows by now.
     fn tab_reported(&self) -> bool {
         self.tab_reported_after_ms
@@ -887,6 +897,29 @@ fn a_drag_moves_in_steps_and_releases_once() {
         })
     );
     assert!(all_released(&p));
+}
+
+#[test]
+fn a_constrained_drag_whose_path_crosses_another_window_is_not_started() {
+    // Both ends are on the editor's window; another app's window lies on the way.
+    let crossed = || {
+        provider_with(|b| {
+            let across = window(30, OTHER_PID, OTHER, bounds(290, 245, 20, 10));
+            b.windows.insert(0, across);
+            b.focused = Some(1);
+        })
+    };
+    let points = [IN_EDITOR, ALSO_IN_EDITOR];
+    for focus in [editor_window(), editor()] {
+        let mut p = crossed();
+        let r = p.perform(&drag_action(), &points, &focus);
+        assert_eq!(r, Err(ProviderError::TargetGone));
+        assert!(p.backend.sent.is_empty());
+    }
+    // The whole computer drags over whatever is there.
+    crossed()
+        .perform(&drag_action(), &points, &FocusConstraint::Device)
+        .unwrap();
 }
 
 #[test]
