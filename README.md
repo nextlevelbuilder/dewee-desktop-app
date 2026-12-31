@@ -100,6 +100,7 @@ There is no `CHANGELOG.md`. Each release's notes on the [Releases page](https://
 | [Extension platform](docs/EXTENSIONS.md) | SDK, lifecycle, permissions, distribution and profiles |
 | [DevBox Workbench](docs/DEVBOX.md) | Remote TUI, structured agent chat, sessions and compute isolation |
 | [Computer Use](docs/COMPUTER-USE.md) | Device broker, grants, platform providers |
+| [Computer Use capability matrix](docs/COMPUTER-USE-CAPABILITIES.md) | What works on each system and how far it has been run |
 | [Security](docs/SECURITY.md) | Threat model, controls and release gates |
 | [UX specification](docs/UX.md) | Screen flows, layouts and interaction states |
 | [Implementation plan](plans/IMPLEMENTATION.md) | Dependency graph, work packages, phase gates |

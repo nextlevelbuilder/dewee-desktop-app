@@ -279,3 +279,11 @@ Refs #17, #18. 2026-12-31: **no physical device**, and no gate or slice status a
 - Seen on the hosted Mac and left as it is: in Safari a new value for a web text field was not seen to have replaced the old one and was answered `outcome_unknown`; in Chrome on macOS it was set and read back. Chrome on Linux offers no way to set a web field's text.
 - VM steps added: region captures (compared with the whole picture and clicked through) on both, two monitors on X11, takeover on macOS, and the same web page in Chrome and Safari on macOS and in Chrome on Linux.
 - **NOT TESTED**: a physical computer, a real Gateway, takeover on X11 by a real input device (the hosted X server offers only XTest, which the watch ignores by design), Firefox, Electron applications, and real HiDPI or multiple physical monitors.
+
+## Computer Use: status on Devices, ending one grant, and more of the gateway end-to-end run (container only)
+
+Refs #12, #17. 2026-12-31, Linux container: **no physical device**, and no gate or slice status above changes.
+
+- Devices says what an online computer is doing and what waits there, and the stop bar ends one grant. Ran: Vitest for the sharing, Devices and Computer Use features and the desktop host adapter, `pnpm typecheck`, Biome, and in `apps/desktop/src-tauri` the `computer_use` library tests and `cargo clippy --all-targets -- -D warnings`. The broker and server in those tests are fakes.
+- [`tests/e2e/computer-use-gateway`](../tests/e2e/computer-use-gateway/README.md) gained a picked folder, writes that wait for approval, ending one grant, element actions on a GTK window and a virtual screen. 26 of 26 checks passed on Xvfb (X11) against a Gateway built from the change that adds the waiting counts (nextlevelbuilder/dewee#5573). Against the published image, see the workflow run.
+- **NOT TESTED**: a physical computer, the desktop app's own windows, Wayland, macOS, Windows, staging, and Qt, Chromium or Electron programs. The run ends one grant over the broker's IPC only; revoking it on the server is covered by the host's tests.

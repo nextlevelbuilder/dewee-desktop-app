@@ -4,8 +4,8 @@ import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { start, stop, waitFor } from "./util.mjs";
 
-export function startBroker({ binary, env, log, transcript }) {
-  const child = start(binary, [], { env, log, pipeStdout: true, pipeStdin: true });
+export function startBroker({ binary, args = [], env, log, transcript }) {
+  const child = start(binary, args, { env, log, pipeStdout: true, pipeStdin: true });
   const messages = [];
   let state = null;
   const record = (direction, message) => appendFileSync(transcript, `${JSON.stringify({ t: Date.now(), direction, ...message })}\n`);

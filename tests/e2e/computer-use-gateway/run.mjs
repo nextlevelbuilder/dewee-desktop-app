@@ -5,7 +5,7 @@
 //
 // Usage: ./session.sh --out <dir>   (session.sh gives it a D-Bus session and a secret service)
 import { randomBytes } from "node:crypto";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -13,6 +13,7 @@ import { startBroker } from "./lib/broker.mjs";
 import { SCREEN, startDesktop } from "./lib/desktop.mjs";
 import { colours, removeSecrets } from "./lib/evidence.mjs";
 import { startGateway } from "./lib/gateway.mjs";
+import { startGtkApp } from "./lib/gtk.mjs";
 import { startStubModel } from "./lib/stub-llm.mjs";
 import { sleep, stopAll, waitFor } from "./lib/util.mjs";
 
@@ -159,26 +160,47 @@ try {
     return minted.body;
   }
 
+  /** The device's row in the person's own device list, or nothing on a Gateway that counts nothing there. */
+  async function deviceRow() {
+    const listed = await gateway.provision("workspace-devices", { ...workspace, actor_user_id: owner, client: "dewee_desktop" });
+    assert(listed.status === 200, `the device list answered ${listed.status}: ${listed.text.slice(0, 200)}`);
+    const row = listed.body.devices.find((d) => d.id === deviceId);
+    assert(row, "the attached computer is not in its person's device list");
+    return row.control_state ? row : undefined;
+  }
+
+  /** While something waits for the person, the Gateway says so on the computer it waits on. */
+  async function counted(field) {
+    const row = await deviceRow();
+    if (!row) return "not counted by this Gateway";
+    assert(row[field] === 1, `${field} is ${row[field]} while one waits: ${JSON.stringify(row)}`);
+    return "counted on the device row";
+  }
+
   /**
    * One action that needs a new consent: the agent calls it, the person is asked, and answers.
+   * `live` says when the grant is there, `waiting` runs while the person has not answered.
    * Returns what the prompt showed.
    */
-  async function ask(call, { answer = "allow" } = {}) {
+  async function ask(call, { answer = "allow", folderPath, live, waiting } = {}) {
     const from = broker.mark();
     const turn = await chat([call, { text: "Please approve on your computer." }]);
     const reply = turn.answers.at(-1);
     assert(reply?.body?.code === "approval_required", `expected approval_required, got ${reply ? describe(reply) : "nothing"}`);
     const prompt = await broker.next("a consent prompt", (m) => m.type === "consent_request", { from });
+    await waiting?.(prompt);
     broker.send({
       type: "consent",
       request_id: prompt.request_id,
       answer,
       ...(answer === "allow" ? { lifetime_s: 900 } : {}),
+      ...(folderPath ? { folder_path: folderPath } : {}),
     });
     if (answer === "allow") {
+      const covered = (g) => prompt.actions.every((a) => g?.actions.includes(a));
       await broker.next(
         "the grant to be live",
-        (m) => m.type === "state" && prompt.actions.every((a) => m.active_grant?.actions.includes(a)),
+        (m) => m.type === "state" && (live ? (m.grants ?? []).some((g) => covered(g) && live(g, prompt)) : covered(m.active_grant)),
         { from },
       );
     } else {
@@ -605,6 +627,291 @@ try {
       return `${reply.body.status} ${reply.body.code ?? ""}; state reported ${took} ms after the key; ${arrived}/${long.length} characters arrived`;
     },
     { needs: [typed] },
+  );
+
+  const folder = join(work, "shared-notes");
+  const outsideText = `outside-${run}`;
+  const inFolder = (grant) => grant.resource.startsWith("folder:");
+  const listFiles = computer("files.list", { path: "" });
+  const picked = "folder: the person picks one, and nothing outside it is read";
+
+  await check(
+    picked,
+    async () => {
+      mkdirSync(folder);
+      writeFileSync(join(folder, "a.txt"), "ghi chú trong thư mục\n");
+      writeFileSync(join(work, "outside.txt"), `${outsideText}\n`);
+      symlinkSync(join(work, "outside.txt"), join(folder, "link.txt"));
+      sessionKey = "";
+      let count;
+      const prompt = await ask(computer("files.list", { path: "" }, { resource: "folder:pick", reason: "to read the notes" }), {
+        folderPath: folder,
+        live: inFolder,
+        waiting: async () => (count = await counted("pending_access_requests")),
+      });
+      assert(prompt.resource === "folder:pick", `resource ${prompt.resource}`);
+      assert(!prompt.actions.includes("files.write"), `reading asked to write: ${prompt.actions.join(", ")}`);
+      const turn = await chat([
+        listFiles,
+        computer("files.read", { path: "a.txt" }),
+        computer("files.read", { path: "link.txt" }),
+        computer("files.read", { path: "../outside.txt" }),
+        { text: "ok" },
+      ]);
+      const [listed, read, linked, climbed] = turn.answers.slice(-4);
+      assert(listed.body?.status === "succeeded" && listed.text.includes("a.txt"), `list: ${describe(listed)}`);
+      assert(read.body?.status === "succeeded" && read.text.includes("ghi chú trong thư mục"), `read: ${describe(read)}`);
+      for (const refused of [linked, climbed]) {
+        assert(refused.body?.status !== "succeeded" && !refused.text.includes(outsideText), `read outside: ${describe(refused)}`);
+      }
+      assert(!turn.answers.some((a) => a.text.includes(folder)), "the agent is told the folder's path on the device");
+      return `a link out refused ${linked.body?.code}, ../ refused ${climbed.body?.code}; the waiting request was ${count}`;
+    },
+    { needs: [looked] },
+  );
+
+  await check(
+    "folder: every write waits for the person's approval on the device",
+    async () => {
+      const write = (path) =>
+        computer("files.write", { path, mode: "create", content_base64: Buffer.from(`ghi ${path}\n`).toString("base64") });
+      // Reading was granted; writing asks the person again.
+      const consent = await ask(write("refused.txt"), { live: inFolder });
+      assert(consent.actions.includes("files.write"), `asked: ${consent.actions.join(", ")}`);
+      let count;
+      async function decide(path, answer) {
+        const from = broker.mark();
+        const turn = await chat([write(path), { text: "Please approve." }]);
+        const reply = turn.answers.at(-1);
+        assert(reply.body?.code === "approval_required", `write ${path}: ${describe(reply)}`);
+        const prompt = await broker.next("an approval prompt", (m) => m.type === "approval_request", { from });
+        assert(prompt.action === "files.write" && prompt.preview?.path === path, `prompt ${JSON.stringify(prompt)}`);
+        assert(!existsSync(join(folder, path)), `${path} was written before the person answered`);
+        count ??= await counted("pending_approvals");
+        broker.send({ type: "approval", approval_id: prompt.approval_id, answer });
+        await sleep(1_500);
+      }
+      await decide("refused.txt", "deny");
+      const after = broker.mark();
+      const denied = (await chat([write("refused.txt"), { text: "ok" }])).answers.at(-1);
+      assert(denied.body?.status !== "succeeded", `a denied write ran: ${describe(denied)}`);
+      assert(!existsSync(join(folder, "refused.txt")), "a denied write is on disk");
+      // The agent may have asked again; the person still says no.
+      await sleep(1_000);
+      for (const m of broker.messages.slice(after).filter((m) => m.type === "approval_request")) {
+        broker.send({ type: "approval", approval_id: m.approval_id, answer: "deny" });
+      }
+      await decide("allowed.txt", "allow");
+      const done = (await chat([write("allowed.txt"), { text: "ok" }])).answers.at(-1);
+      assert(done.body?.status === "succeeded", `approved write: ${describe(done)}`);
+      assert(readFileSync(join(folder, "allowed.txt"), "utf8") === "ghi allowed.txt\n", "the file does not hold what was approved");
+      return `denied wrote nothing, approved wrote the file; the waiting approval was ${count}`;
+    },
+    { needs: [picked] },
+  );
+
+  await check(
+    "ending one grant keeps the others, and the broker refuses it at once",
+    async () => {
+      // A second grant, of another kind, that must outlive the folder's.
+      const onDesktop = (grant) => grant.resource.startsWith("desktop:");
+      const look = computer("screen.capture", { target: "screen" });
+      if (!(broker.state.grants ?? []).some(onDesktop)) await ask(look, { live: onDesktop });
+      const grants = broker.state.grants ?? [];
+      const ended = grants.filter(inFolder);
+      const kept = grants.filter((g) => !inFolder(g));
+      assert(ended.length, `no folder grant is listed: ${JSON.stringify(grants)}`);
+      assert(kept.length, `no other grant is listed: ${JSON.stringify(grants)}`);
+      for (const grant of ended) {
+        const from = broker.mark();
+        broker.send({ type: "stop", scope: "grant", grant_id: grant.grant_id });
+        await broker.next(
+          "the grant to leave the list",
+          (m) => m.type === "state" && !(m.grants ?? []).some((g) => g.grant_id === grant.grant_id),
+          { from, timeoutMs: 5_000 },
+        );
+      }
+      const left = (broker.state.grants ?? []).map((g) => g.grant_id);
+      assert(!broker.state.stopped && kept.every((g) => left.includes(g.grant_id)), "other grants ended with it");
+      // The desktop app also revokes it on the Gateway, which this harness does not: the device
+      // alone refuses what the Gateway still sends.
+      const reply = (await chat([listFiles, { text: "ok" }])).answers.at(-1);
+      assert(reply.body?.status !== "succeeded", `a command ran under an ended grant: ${describe(reply)}`);
+      const still = (await chat([look, { text: "ok" }])).answers.at(-1);
+      assert(still.body?.status === "succeeded", `the kept grant no longer works: ${describe(still)}`);
+      return `${ended.length} folder grants ended, ${kept.length} others kept; the next command was refused ${reply.body?.code}`;
+    },
+    { needs: [picked] },
+  );
+
+  await check(
+    "elements: a window is read and changed in the background while the person keeps the keyboard",
+    async () => {
+      const title = "Dewee e2e elements";
+      const app = await startGtkApp({ env: desktop.env, log: `${out}/gtk.log`, title, x: 860, y: 40 });
+      try {
+        // The person is in the terminal, not in the application; one that was just in front is busy.
+        await desktop.x("mousemove", "5", "5");
+        await desktop.x("windowactivate", "--sync", desktop.window);
+        await sleep(2_500);
+        sessionKey = "";
+        const windows = computer("windows.list");
+        await ask(windows);
+        const listed = (await chat([windows, { text: "ok" }])).answers.at(-1);
+        const window = listed.body?.output?.windows?.find((w) => w.title === title);
+        assert(window, `the window is not listed: ${describe(listed)}`);
+        const resource = `app:${window.app_id}`;
+        const element = (action, args) => computer(action, args, { resource });
+        // A search names the element and its window as every later action must name them.
+        const first = (seen) => {
+          const found = toolAnswer(seen.last).body?.output?.elements?.[0];
+          assert(found, `nothing found: ${seen.last.slice(0, 300)}`);
+          return { window_id: found.window_id, element_id: found.element_id };
+        };
+        const prompt = await ask(element("elements.find", { role: "textfield", name: "Title" }), {
+          live: (g, p) => g.resource === p.resource,
+        });
+        assert(prompt.resource === resource && prompt.mode.presence === "background", `asked ${JSON.stringify(prompt)}`);
+
+        const person = async () => ({ focused: await desktop.focused(), pointer: await desktop.pointer(), typed: desktop.typed() });
+        const before = await person();
+        assert(before.focused, "the person's terminal does not have the keyboard");
+        const value = "tiêu đề từ agent";
+        const changed = await chat([
+          element("elements.find", { role: "textfield", name: "Title" }),
+          (seen) => element("elements.set_value", { ...first(seen), value }),
+          element("elements.find", { role: "button", name: "Save" }),
+          (seen) => element("elements.press", first(seen)),
+          { text: "Done." },
+        ]);
+        const [, set, , pressed] = changed.answers.slice(-4);
+        assert(set.body?.status === "succeeded", `set value: ${describe(set)}`);
+        assert(pressed.body?.status === "succeeded", `press: ${describe(pressed)}`);
+        const state = await app.state();
+        assert(state.title === value && state.saved === 1, `the window holds ${JSON.stringify(state)}`);
+
+        let secret;
+        const password = await chat([
+          element("elements.find", { role: "textfield", name: "Password" }),
+          (seen) => {
+            secret = first(seen);
+            return element("elements.read", secret);
+          },
+          () => element("elements.set_value", { ...secret, value: "from the agent" }),
+          { text: "ok" },
+        ]);
+        const refused = password.answers.at(-1);
+        assert(!password.answers.some((a) => a.text.includes(state.password)), "the agent read the password");
+        assert(refused.body?.status !== "succeeded", `the password was set: ${describe(refused)}`);
+        assert((await app.state()).password === state.password, "the password changed");
+
+        const after = await person();
+        assert(JSON.stringify(after) === JSON.stringify(before), `the person was disturbed: ${JSON.stringify({ before, after })}`);
+        return `${window.app_id}: value set and button pressed; the password refused ${refused.body?.code}`;
+      } finally {
+        await app.close();
+      }
+    },
+    { needs: [looked] },
+  );
+
+  await check(
+    "virtual screen: a second installation with its own screen, consent and grants",
+    async () => {
+      const screen = startBroker({
+        binary: brokerBinary,
+        args: ["--virtual-session"],
+        env: { ...desktop.env, XDG_SESSION_TYPE: "x11" },
+        log: `${out}/virtual-broker.log`,
+        transcript: `${out}/virtual-broker-ipc.jsonl`,
+      });
+      let screenId;
+      try {
+        screen.send({
+          type: "hello",
+          build: `app.dewee.desktop.e2e-${run}`,
+          platform: "linux",
+          data_dir: join(work, "broker-virtual"),
+          server_switch_on: true,
+          device_opt_in: true,
+        });
+        const ready = await screen.next("the virtual screen's broker", (m) => m.type === "ready" || m.type === "error");
+        assert(ready.type === "ready", `it answered ${JSON.stringify(ready)}`);
+        screen.send({ type: "public_key" });
+        const key = (await screen.next("its install key", (m) => m.type === "public_key" || m.type === "error")).key;
+        assert(key && key !== publicKey, "the virtual screen has no install key of its own");
+        const enrolled = await gateway.provision("computer-use/devices", {
+          ...workspace,
+          actor_user_id: owner,
+          public_key: key,
+          platform: "linux",
+          broker_version: "0.0.0",
+          name: "E2E virtual screen",
+        });
+        assert(enrolled.status === 201, `enrol answered ${enrolled.status}: ${enrolled.text.slice(0, 300)}`);
+        screenId = enrolled.body.device.id;
+        const minted = await gateway.provision("computer-use/relay-key", {
+          ...workspace,
+          actor_user_id: owner,
+          device_id: screenId,
+          sign_in_expires_at: new Date(Date.now() + 3600_000).toISOString(),
+        });
+        assert(minted.body?.api_key?.key, `relay key answered ${minted.status}`);
+        secrets.push(minted.body.api_key.key);
+        screen.send({ type: "connect", ws_url: minted.body.ws_url, relay_key: minted.body.api_key.key, device_id: screenId });
+        await screen.next("it to attach", (m) => m.type === "state" && m.relay === "attached");
+
+        sessionKey = "";
+        const capture = (extra) => computer("screen.capture", { target: "screen" }, extra);
+        const either = (await chat([capture(), { text: "ok" }])).answers.at(-1);
+        assert(
+          either.body?.code === "invalid_command" && either.text.includes(screenId),
+          `with two computers attached: ${describe(either)}`,
+        );
+        const on = { device_id: screenId };
+        const desktopFrom = broker.mark();
+        const from = screen.mark();
+        const asked = (await chat([capture(on), { text: "Please approve." }])).answers.at(-1);
+        assert(asked.body?.code === "approval_required", `first capture: ${describe(asked)}`);
+        const prompt = await screen.next("its consent prompt", (m) => m.type === "consent_request", { from });
+        assert(prompt.resource === `desktop:${screenId}`, `resource ${prompt.resource}`);
+        assert(!broker.messages.slice(desktopFrom).some((m) => m.type === "consent_request"), "the computer's own broker was asked");
+        screen.send({ type: "consent", request_id: prompt.request_id, answer: "allow", lifetime_s: 900 });
+        await screen.next("its grant", (m) => m.type === "state" && m.active_grant, { from });
+
+        const before = { pointer: await desktop.pointer(), typed: desktop.typed() };
+        const taken = await chat([
+          capture(on),
+          (seen) => computer("pointer.move", { capture_id: toolAnswer(seen.last).body.output.capture_id, x: 640, y: 400 }, on),
+          computer("keyboard.type", { text: "only on the virtual screen\n" }, on),
+          { text: "ok" },
+        ]);
+        const [shot, moved, typedThere] = taken.answers.slice(-3);
+        assert(shot.body?.status === "succeeded" && shot.path, `capture: ${describe(shot)}`);
+        const png = await gateway.readFile(shot.path);
+        writeFileSync(`${out}/virtual-capture.png`, png);
+        const size = `${png.readUInt32BE(16)}x${png.readUInt32BE(20)}`;
+        assert(size === "1280x800", `capture is ${size}`);
+        assert(moved.body?.status === "succeeded", `move: ${describe(moved)}`);
+        assert(typedThere.body?.status === "succeeded", `type: ${describe(typedThere)}`);
+        await sleep(1_000);
+        const after = { pointer: await desktop.pointer(), typed: desktop.typed() };
+        assert(JSON.stringify(after) === JSON.stringify(before), `input reached the person's screen: ${JSON.stringify({ before, after })}`);
+
+        const stopped = screen.mark();
+        screen.send({ type: "stop", scope: "all" });
+        await screen.next("it to stop", (m) => m.type === "state" && m.stopped, { from: stopped, timeoutMs: 5_000 });
+        assert(!broker.state.stopped, "stopping the virtual screen stopped the computer");
+        return `installation ${screenId}, ${size}`;
+      } finally {
+        await screen.close();
+        // One computer again, so later checks need not name it.
+        if (screenId) {
+          await gateway.provision("computer-use/devices/revoke", { ...workspace, actor_user_id: owner, device_id: screenId });
+        }
+      }
+    },
+    { needs: [looked] },
   );
 
   await check(

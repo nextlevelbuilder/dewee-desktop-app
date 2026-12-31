@@ -289,6 +289,13 @@ pub fn computer_use_stop(state: State<'_, ComputerUse>) {
     state.0.both(|| Command::Stop);
 }
 
+/// The person ends one grant from the stop bar. It can only take access away: the broker that
+/// holds it ends it, and an id no broker holds does nothing.
+#[tauri::command]
+pub fn computer_use_stop_grant(state: State<'_, ComputerUse>, grant_id: String) {
+    state.0.both(|| Command::StopGrant(grant_id.clone()));
+}
+
 /// The person's pause: the agent's running action ends and no other starts until resume.
 #[tauri::command]
 pub fn computer_use_pause(state: State<'_, ComputerUse>) {

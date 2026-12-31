@@ -145,6 +145,10 @@ struct ServerState {
     unenroll_failure: Option<GatewayFailure>,
     /// Removals asked, as (account, workspace, device).
     unenrolled: Vec<(String, String, String)>,
+    /// The next this many grant revokes find the server unreachable.
+    revoke_failures: usize,
+    /// Grant revokes asked, as (workspace, grant, key).
+    revoked: Vec<(String, String, String)>,
 }
 
 const TICKET_SERVER: &str = "https://account.example";
@@ -168,6 +172,25 @@ impl Gateway for FakeGateway {
 
     fn sign_in_mark(&self) -> u64 {
         self.0.lock().unwrap().sign_in_mark
+    }
+
+    fn revoke_grant(
+        &self,
+        workspace_id: String,
+        grant_id: String,
+        key: String,
+    ) -> Pending<Result<(), GatewayFailure>> {
+        let mut s = self.0.lock().unwrap();
+        s.revoked.push((workspace_id, grant_id, key));
+        let result = if s.revoke_failures > 0 {
+            s.revoke_failures -= 1;
+            Err(GatewayFailure::Unavailable {
+                retry_after_ms: None,
+            })
+        } else {
+            Ok(())
+        };
+        Box::pin(async move { result })
     }
 
     fn server_switch(&self, workspace_id: String) -> Pending<Result<bool, GatewayFailure>> {
@@ -539,6 +562,8 @@ fn harness(setup: Setup) -> Harness {
         pins_changed: watch::channel(()).0,
         unenroll_failure: None,
         unenrolled: Vec::new(),
+        revoke_failures: 0,
+        revoked: Vec::new(),
     }));
     let power = Arc::new(FakePower::default());
     let record = Arc::new(Enrolments::load(Some(dir.join(enrolments::FILE_NAME))));
@@ -1689,6 +1714,52 @@ async fn stop_and_resume_reach_the_broker_and_its_state_is_shown() {
         .await;
     let view = h.wait("activity", |v| v.last_activity.is_some()).await;
     assert_eq!(view.last_activity.unwrap().action, "pointer.click");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_person_ends_one_grant_here_and_on_the_server() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    let listed = |ids: &[&str]| {
+        let grants: Vec<Value> = ids
+            .iter()
+            .map(|id| {
+                json!({"grant_id": id, "agent_id": "agent-1", "agent_name": "Bot\u{202E}\n",
+                    "mode": {"access": "control", "presence": "background"},
+                    "resource": "desktop:dev-1", "actions": ["elements.press"],
+                    "expires_at_ms": GRANT_ENDS_MS})
+            })
+            .collect();
+        json!({"type": "state", "relay": "attached", "stopped": false, "paused": false,
+            "grants": grants})
+    };
+    broker.send(listed(&["g-1", "g-2"])).await;
+    let view = h.wait("both listed", |v| v.grants.len() == 2).await;
+    assert_eq!(view.grants[0].agent_name.as_deref(), Some("Bot"));
+    h.server.lock().unwrap().revoke_failures = 1;
+
+    // An id this broker does not hold is neither sent to it nor to the server: the next line
+    // the broker reads is for the grant it listed.
+    h.handle.send(Command::StopGrant("g-9".into()));
+    h.handle.send(Command::StopGrant("g-2".into()));
+    assert_eq!(
+        broker.recv().await,
+        json!({"type": "stop", "scope": "grant", "grant_id": "g-2"})
+    );
+    broker.send(listed(&["g-1"])).await;
+    h.wait("one left", |v| v.grants.len() == 1).await;
+    // The server is asked again after it could not be reached, under the same key.
+    h.wait("the server told twice", |_| {
+        h.server.lock().unwrap().revoked.len() == 2
+    })
+    .await;
+    let asked = h.server.lock().unwrap().revoked.clone();
+    assert_eq!(
+        (asked[0].0.as_str(), asked[0].1.as_str()),
+        (WORKSPACE, "g-2")
+    );
+    assert_eq!(asked[0], asked[1]);
+    assert_eq!(asked[0].2.len(), 36);
 }
 
 #[tokio::test(flavor = "multi_thread")]

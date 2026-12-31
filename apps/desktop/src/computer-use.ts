@@ -15,7 +15,8 @@ export const COMPUTER_USE_EVENT = "dewee://computer-use";
 /**
  * Computer Use as the native host runs it. The host decides when the broker runs (its own
  * capability read, the opt-in, the signed-in session) and shows the consent prompt itself;
- * this only shows its state and passes on the person's opt-ins, stop, pause, resume and keep awake.
+ * this only shows its state and passes on the person's opt-ins, stop, ending one grant, pause,
+ * resume and keep awake.
  */
 export async function createComputerUseHost(bridge: Pick<HostBridge, "invoke" | "listen">): Promise<ComputerUseHost> {
   const listeners = new Set<() => void>();
@@ -50,6 +51,7 @@ export async function createComputerUseHost(bridge: Pick<HostBridge, "invoke" | 
       await bridge.invoke("computer_use_set_virtual_screen", { on });
     },
     stop: () => send("computer_use_stop"),
+    stopGrant: (grantId) => send("computer_use_stop_grant", { grantId }),
     pause: () => send("computer_use_pause"),
     resume: () => send("computer_use_resume"),
     retry: () => send("computer_use_retry"),

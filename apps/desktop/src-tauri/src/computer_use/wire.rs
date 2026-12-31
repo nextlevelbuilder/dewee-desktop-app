@@ -205,6 +205,14 @@ pub fn resume() -> HostLine {
     HostLine(String::from("{\"type\":\"resume\"}\n"))
 }
 
+/// The person's stop of one grant: the broker revokes it at once, and the other grants stay.
+pub fn stop_grant(grant_id: &str) -> Option<HostLine> {
+    if !valid_id(grant_id) {
+        return None;
+    }
+    HostLine::new(json!({ "type": "stop", "scope": "grant", "grant_id": grant_id }))
+}
+
 pub fn shutdown() -> HostLine {
     HostLine(String::from("{\"type\":\"shutdown\"}\n"))
 }
@@ -236,6 +244,20 @@ pub struct ActiveGrant {
     pub live_grants: u32,
     #[serde(default = "one")]
     pub live_agents: u32,
+}
+
+/// One live grant, as `state` lists it. Its members are as in [`ActiveGrant`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all(serialize = "camelCase"))]
+pub struct LiveGrant {
+    pub grant_id: String,
+    pub agent_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
+    pub mode: Mode,
+    pub resource: String,
+    pub actions: Vec<String>,
+    pub expires_at_ms: u64,
 }
 
 /// The access the indicator's words tell of.
@@ -277,6 +299,9 @@ pub struct BrokerState {
     pub paused: bool,
     #[serde(default)]
     pub active_grant: Option<ActiveGrant>,
+    /// Every live grant, strongest first. An older broker does not list them.
+    #[serde(default)]
+    pub grants: Vec<LiveGrant>,
     /// `person` or `takeover`; left out when the broker does not know.
     #[serde(default)]
     pub paused_by: Option<String>,
@@ -574,6 +599,11 @@ mod tests {
             json!({"type": "consent", "request_id": "req-1", "answer": "deny"})
         );
         assert_eq!(text(Some(stop())), json!({"type": "stop", "scope": "all"}));
+        assert_eq!(
+            text(stop_grant("g-1")),
+            json!({"type": "stop", "scope": "grant", "grant_id": "g-1"})
+        );
+        assert!(stop_grant("g 1").is_none());
         assert_eq!(text(Some(resume())), json!({"type": "resume"}));
         assert_eq!(text(Some(pause())), json!({"type": "pause"}));
         let pinned = [String::from("sha256/AAAA")];
@@ -662,6 +692,19 @@ mod tests {
         assert_eq!(
             (old.agent_name, old.live_grants, old.live_agents),
             (None, 1, 1)
+        );
+        assert!(state.grants.is_empty());
+        let BrokerEvent::State(listed) = p(
+            json!({"type": "state", "relay": "attached", "stopped": false, "paused": false,
+            "grants": [{"grant_id": "g-2", "agent_id": "a-1", "mode": {"access": "observe", "presence": "background"},
+            "resource": "clipboard:dev-1", "actions": ["clipboard.read"], "expires_at_ms": 7}]}),
+        ) else {
+            panic!("state")
+        };
+        assert_eq!(
+            serde_json::to_value(&listed.grants).unwrap(),
+            json!([{"grantId": "g-2", "agentId": "a-1", "mode": {"access": "observe", "presence": "background"},
+                "resource": "clipboard:dev-1", "actions": ["clipboard.read"], "expiresAtMs": 7}])
         );
         let BrokerEvent::State(state) = p(
             json!({"type": "state", "relay": "attached", "stopped": false, "paused": false,

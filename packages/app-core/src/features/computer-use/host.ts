@@ -81,6 +81,9 @@ export interface ComputerUseGrant {
   liveAgents: number;
 }
 
+/** One live grant, listed so the person can end it and keep the others. */
+export type ComputerUseLiveGrant = Omit<ComputerUseGrant, "liveGrants" | "liveAgents"> & { grantId: string };
+
 /**
  * The virtual screen (Linux): a second desktop beside the person's, with its own opt-in, grants
  * and consent. It runs only while Computer Use on the computer itself does, and Stop, Pause,
@@ -94,6 +97,8 @@ export interface ComputerUseVirtualScreen {
   stopped: boolean;
   paused: boolean;
   activeGrant?: ComputerUseGrant;
+  /** Every live grant on this screen; left out when none, or the host does not list them. */
+  grants?: readonly ComputerUseLiveGrant[];
   grantFailed?: ComputerUseGrantFailed;
   /** What is wrong with the window that shows its access; `not-shown` holds its agent. */
   indicator?: ComputerUseIndicator;
@@ -115,6 +120,8 @@ export interface ComputerUseView {
   /** The server's certificate did not match its pins, so this computer is not connected. */
   certificateRefused?: boolean;
   activeGrant?: ComputerUseGrant;
+  /** Every live grant on the computer; left out when none, or the host does not list them. */
+  grants?: readonly ComputerUseLiveGrant[];
   lastActivity?: { action: string; atMs: number };
   grantFailed?: ComputerUseGrantFailed;
   /** Left out when the native indicator is on screen, or no agent has access. */
@@ -169,6 +176,8 @@ export interface ComputerUseHost {
   setVirtualScreen?(on: boolean): Promise<void>;
   /** Stops everything at once. A local call: it never waits on the network. */
   stop(): void;
+  /** Ends one grant at once and leaves the others. Absent in hosts that cannot. */
+  stopGrant?(grantId: string): void;
   /** Ends the agent's running action and starts no other until resume; access stays. */
   pause(): void;
   resume(): void;
@@ -261,6 +270,18 @@ function grantOf(raw: unknown): ComputerUseGrant | undefined {
   };
 }
 
+function liveGrantsOf(raw: unknown): ComputerUseLiveGrant[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const grants: ComputerUseLiveGrant[] = [];
+  for (const item of raw) {
+    const grant = grantOf(item);
+    if (!grant || !isRec(item) || !str(item.grantId) || item.grantId === "") continue;
+    const { liveGrants: _grants, liveAgents: _agents, ...one } = grant;
+    grants.push({ ...one, grantId: item.grantId });
+  }
+  return grants.length > 0 ? grants : undefined;
+}
+
 const unavailableOf = (v: unknown): ComputerUseUnavailable | undefined =>
   str(v) ? (UNAVAILABLE.has(v) ? (v as ComputerUseUnavailable) : "failed") : undefined;
 
@@ -269,6 +290,7 @@ function virtualScreenOf(raw: unknown): ComputerUseVirtualScreen | undefined {
   const status = raw.status as ComputerUseStatus;
   const unavailable = unavailableOf(raw.unavailable) ?? (status === "unavailable" ? "failed" : undefined);
   const grant = grantOf(raw.activeGrant);
+  const grants = liveGrantsOf(raw.grants);
   return {
     optIn: raw.optIn,
     status,
@@ -277,6 +299,7 @@ function virtualScreenOf(raw: unknown): ComputerUseVirtualScreen | undefined {
     ...(unavailable ? { unavailable } : {}),
     ...(str(raw.notConnected) && NOT_CONNECTED.has(raw.notConnected) ? { notConnected: raw.notConnected as ComputerUseNotConnected } : {}),
     ...(grant ? { activeGrant: grant } : {}),
+    ...(grants ? { grants } : {}),
     ...(str(raw.grantFailed) && GRANT_FAILED.has(raw.grantFailed) ? { grantFailed: raw.grantFailed as ComputerUseGrantFailed } : {}),
     ...(str(raw.indicator) && INDICATOR.has(raw.indicator) ? { indicator: raw.indicator as ComputerUseIndicator } : {}),
   };
@@ -303,6 +326,8 @@ export function parseComputerUseView(raw: unknown): ComputerUseView | null {
   if (str(raw.notConnected) && NOT_CONNECTED.has(raw.notConnected)) view.notConnected = raw.notConnected as ComputerUseNotConnected;
   const grant = grantOf(raw.activeGrant);
   if (grant) view.activeGrant = grant;
+  const grants = liveGrantsOf(raw.grants);
+  if (grants) view.grants = grants;
   if (isRec(raw.lastActivity) && str(raw.lastActivity.action) && typeof raw.lastActivity.atMs === "number") {
     view.lastActivity = { action: raw.lastActivity.action, atMs: raw.lastActivity.atMs };
   }

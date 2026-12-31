@@ -376,6 +376,7 @@ pub fn run() {
             computer_use::computer_use_set_opt_in,
             computer_use::computer_use_set_virtual_screen,
             computer_use::computer_use_stop,
+            computer_use::computer_use_stop_grant,
             computer_use::computer_use_pause,
             computer_use::computer_use_resume,
             computer_use::computer_use_retry,

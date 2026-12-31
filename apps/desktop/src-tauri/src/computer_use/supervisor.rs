@@ -92,6 +92,26 @@ const LOCK_READ_LIMIT: Duration = Duration::from_secs(20);
 /// The shortest wait before a removal that failed is tried again.
 const REMOVAL_RETRY: Duration = Duration::from_secs(60);
 
+/// How often the server is told of one ended grant while it cannot be reached.
+const REVOKE_ATTEMPTS: u32 = 5;
+
+/// A random UUID (version 4), the idempotency key of one of the person's presses.
+fn random_uuid() -> Option<String> {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).ok()?;
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let hex: String = b.iter().map(|byte| format!("{byte:02x}")).collect();
+    Some(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    ))
+}
+
 /// Restarts after the broker ended while it ran.
 #[derive(Clone, Copy, Debug)]
 pub struct Backoff {
@@ -213,6 +233,8 @@ pub enum Command {
     },
     SetOptIn(bool, oneshot::Sender<Result<(), String>>),
     Stop,
+    /// The person ends one grant; the others stay. Nothing where this broker does not hold it.
+    StopGrant(String),
     /// The person's pause: the running action ends and no other starts; grants stay.
     Pause,
     Resume,
@@ -897,6 +919,7 @@ impl Actor {
                     i.phase = Phase::Stopping(Instant::now());
                 }
             }
+            Command::StopGrant(grant_id) => self.stop_grant(grant_id),
             Command::Pause => self.lane_line(Lane::Pause),
             Command::Resume => self.lane_line(Lane::Resume),
             Command::Gate(open) => self.gate = open,
@@ -959,6 +982,47 @@ impl Actor {
         if let Some(b) = self.broker.as_ref().filter(|b| b.ready_at.is_some()) {
             b.send(lane_wire(lane));
         }
+    }
+
+    /// Ends one grant: the broker refuses it from this line on, and the server is told, so it
+    /// is over everywhere.
+    fn stop_grant(&mut self, grant_id: String) {
+        // Only a grant this broker listed: the virtual screen's broker is asked too.
+        if !self.view.grants.iter().any(|g| g.grant_id == grant_id) {
+            return;
+        }
+        let Some(line) = wire::stop_grant(&grant_id) else {
+            return;
+        };
+        if let Some(b) = self.broker.as_ref().filter(|b| b.ready_at.is_some()) {
+            b.send(line);
+        }
+        let (Some(gateway), Some(workspace)) = (self.deps.gateway.clone(), self.workspace.clone())
+        else {
+            return;
+        };
+        let Some(key) = random_uuid() else {
+            eprintln!("Computer Use: the server was not told that a grant was ended");
+            return;
+        };
+        let wait = self.cfg.removal_retry;
+        tokio::spawn(async move {
+            for attempt in 1..=REVOKE_ATTEMPTS {
+                let revoke = gateway.revoke_grant(workspace.clone(), grant_id.clone(), key.clone());
+                match revoke.await {
+                    Ok(()) => return,
+                    Err(GatewayFailure::Unavailable { retry_after_ms })
+                        if attempt < REVOKE_ATTEMPTS =>
+                    {
+                        let asked = retry_after_ms.map(Duration::from_millis);
+                        tokio::time::sleep(asked.map_or(wait, |a| a.max(wait))).await;
+                    }
+                    Err(_) => break,
+                }
+            }
+            // The broker still refuses it; the grant ends on the server when it expires.
+            eprintln!("Computer Use: the server was not told that a grant was ended");
+        });
     }
 
     /// No broker is left to press anything, so a waiting prompt may show.
@@ -1304,6 +1368,11 @@ impl Actor {
                     state.relay_refusal.as_deref() == Some("certificate_pin");
                 let had_access = self.view.active_grant.is_some();
                 self.view.active_grant = state.active_grant.map(consent::shown_grant);
+                self.view.grants = state
+                    .grants
+                    .into_iter()
+                    .map(consent::shown_live_grant)
+                    .collect();
                 // The last grant ended: what the agent left open on the virtual screen ends
                 // with it.
                 if self.cfg.screen == Screen::Virtual
