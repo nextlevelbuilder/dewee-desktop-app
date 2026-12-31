@@ -1091,6 +1091,8 @@ impl<B: Backend> Drag for Dragging<'_, B> {
         p.post(InputEvent::MouseMove { at: from }, &mut self.progress)?;
         // The move may have raised something under the pointer, such as a tooltip.
         p.guard_point(self.focus, from, &self.progress)?;
+        // Checking the path can take a while, and the button down is a click.
+        p.refuse_protected(false, &self.progress)?;
         let down = InputEvent::MouseDown {
             button: MouseButton::Left,
             at: from,
@@ -1113,7 +1115,9 @@ impl<B: Backend> Drag for Dragging<'_, B> {
     }
 
     fn may_continue(&mut self) -> Result<(), ProviderError> {
-        if self.provider.backend.permission_prompt_on_screen() {
+        if self.provider.backend.screen_locked() {
+            Err(ProviderError::ScreenLocked)
+        } else if self.provider.backend.permission_prompt_on_screen() {
             Err(ProviderError::PermissionPrompt)
         } else {
             Ok(())

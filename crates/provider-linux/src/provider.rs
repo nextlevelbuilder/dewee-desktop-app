@@ -188,6 +188,8 @@ impl<B: Backend> LinuxProvider<B> {
     fn may_continue(&self) -> Result<(), ProviderError> {
         if !self.backend.stop_hotkey_active() {
             Err(ProviderError::UnsupportedEnvironment)
+        } else if self.backend.screen_locked() {
+            Err(ProviderError::ScreenLocked)
         } else if self.backend.permission_prompt_on_screen() {
             Err(ProviderError::PermissionPrompt)
         } else {
@@ -300,7 +302,8 @@ impl<B: Backend> LinuxProvider<B> {
     }
 
     /// Checks that no stop came and, unless the event only releases something, `check`,
-    /// that no authentication prompt is on screen and that the person has not taken over;
+    /// that the screen is not locked, that no authentication prompt is on screen and that
+    /// the person has not taken over;
     /// then sends one event and tracks what it holds. A refusal or failure after any input
     /// was sent is an unknown outcome.
     fn send(

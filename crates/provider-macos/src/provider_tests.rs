@@ -727,6 +727,25 @@ fn a_prompt_during_a_drag_drops_back_where_it_started() {
 }
 
 #[test]
+fn a_screen_that_locks_during_a_drag_drops_back_where_it_started() {
+    // After the move, and after the button is down.
+    for after in [1, 3] {
+        let mut p = provider();
+        p.backend.cursor = Some(OsPoint { x: 5.0, y: 5.0 });
+        p.backend.lock_after = Some(after);
+        let to = OsPoint { x: 300.0, y: 300.0 };
+        let r = p.perform(&drag_action(), &[IN_FIXTURE, to], &on_app(FIXTURE));
+        assert_eq!(r, Err(ProviderError::FailedAfterStart));
+        let dragged_to_the_end =
+            |e: &InputEvent| matches!(e, InputEvent::MouseDrag { at } if *at == to);
+        assert!(!p.backend.posted.iter().any(dragged_to_the_end));
+        let pressed = |e: &InputEvent| matches!(e, InputEvent::MouseDown { .. });
+        assert_eq!(p.backend.posted.iter().any(pressed), after > 1);
+        assert!(held_nothing(&p));
+    }
+}
+
+#[test]
 fn a_lock_a_prompt_or_secure_input_that_begins_while_typing_ends_it() {
     let set: [fn(&mut TestBackend); 3] = [
         |b| b.lock_after = Some(1),
