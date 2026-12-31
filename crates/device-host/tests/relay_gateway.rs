@@ -47,6 +47,9 @@ const MEMBER: &str = "usr_0123456789abcdef0123456789abcdef";
 const EPOCH: u64 = 7;
 const GENERATION: u64 = 3;
 const WAIT: Duration = Duration::from_secs(10);
+/// How often the broker under test sends a heartbeat. Three without an answer end its
+/// socket, and the Gateway here answers only while a test reads from it.
+const HEARTBEAT: Duration = Duration::from_millis(500);
 
 /// Everything the broker wrote to the host.
 #[derive(Clone, Default)]
@@ -177,6 +180,7 @@ impl Broker {
     ) -> Self {
         Self::with_factory(
             "linux",
+            HEARTBEAT,
             (backoff_min, backoff_max),
             clock,
             base_verifier,
@@ -185,9 +189,10 @@ impl Broker {
     }
 
     /// A broker whose provider `make_provider` builds on the broker's thread, on the
-    /// `platform` it says it is.
+    /// `platform` it says it is, sending a heartbeat every `heartbeat`.
     fn with_factory<P: DesktopProvider + 'static>(
         platform: &'static str,
+        heartbeat: Duration,
         (backoff_min, backoff_max): (Duration, Duration),
         clock: Clock,
         base_verifier: Option<Arc<dyn ServerCertVerifier>>,
@@ -216,7 +221,7 @@ impl Broker {
                 relay: Some(RelaySetup {
                     events: relay,
                     options: RelayOptions {
-                        heartbeat: Duration::from_millis(500),
+                        heartbeat,
                         backoff_min,
                         backoff_max,
                         io_timeout: Duration::from_secs(5),

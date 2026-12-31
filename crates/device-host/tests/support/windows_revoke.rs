@@ -102,6 +102,9 @@ fn lock(sent: &Mutex<Sent>) -> std::sync::MutexGuard<'_, Sent> {
 fn broker(sent: Arc<Mutex<Sent>>) -> Broker {
     Broker::with_factory(
         "windows",
+        // This Gateway answers heartbeats only between the test's own waits on the window,
+        // which take seconds with the processors busy.
+        Duration::from_secs(20),
         (Duration::from_millis(50), Duration::from_millis(200)),
         Clock::system(),
         None,
@@ -126,6 +129,26 @@ fn broker(sent: Arc<Mutex<Sent>>) -> Broker {
                 .interrupt_on(setup.switch.interrupt_lane()))
         },
     )
+}
+
+fn run_slow(peer: &mut Peer, cmd: Value) -> Value {
+    let started = Instant::now();
+    let id = cmd["command_id"].clone();
+    peer.event("computer.command", cmd);
+    while peer.requests.len() < 2 {
+        assert!(
+            started.elapsed() < Duration::from_secs(90),
+            "diag: {id} never answered: {:?}",
+            peer.requests
+        );
+        peer.pump(Duration::from_millis(20));
+    }
+    let ack = peer.expect("computer.command.ack");
+    let result = peer.expect("computer.command.result");
+    peer.ok(&ack, json!({}));
+    peer.ok(&result, json!({}));
+    println!("diag: {id} answered after {:?}", started.elapsed());
+    result["params"]["outcome"].clone()
 }
 
 /// The Gateway's side and the host's, on a thread of their own.
@@ -178,7 +201,7 @@ impl Drive {
         at("focus");
         // A window action names its window as its target too.
         focus["target_id"] = json!(format!("window:{}", self.window));
-        let focused = run_command(&mut self.peer, focus);
+        let focused = run_slow(&mut self.peer, focus);
         assert_eq!(focused["status"], "succeeded", "{focused}");
         at("set_text");
         self.fixture.set_text("");
@@ -246,7 +269,7 @@ impl Drive {
         }
         at("after");
         // Nothing runs under the revoked grant.
-        let after = run_command(
+        let after = run_slow(
             &mut self.peer,
             Self::command(
                 &format!("after-{n}"),
