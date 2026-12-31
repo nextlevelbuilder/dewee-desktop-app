@@ -768,9 +768,11 @@ pub(crate) fn describe(
 
 /// True when activating the object may open an address: a link, or anything else that says
 /// where it leads, as a GTK 3 link button does under the role of a push button. A web
-/// engine gives other objects inside text the interface with no address.
+/// engine gives other objects inside text the interface with no address. One that does not
+/// answer where it leads may lead anywhere.
 fn leads_away(a11y: &dyn Accessibility, at: &ObjectRef, info: &NodeInfo, hyperlink: bool) -> bool {
-    info.role == role::LINK || (hyperlink && a11y.link_uri(at).is_some_and(|uri| !uri.is_empty()))
+    info.role == role::LINK
+        || (hyperlink && !matches!(a11y.link_uri(at), Some(uri) if uri.is_empty()))
 }
 
 /// True when node `i` is a web address in a page a browser shows, which the browser opens

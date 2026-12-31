@@ -954,20 +954,23 @@ fn the_person_arriving_while_the_element_is_read_keeps_it_untouched() {
 #[test]
 fn a_button_that_leads_to_an_address_is_pressed_only_as_a_web_link() {
     let f = fixture();
-    let link_button = |parent: &ObjectRef, path: &str, uri: &'static str| {
+    let link_button = |parent: &ObjectRef, path: &str, uri: Option<&'static str>| {
         let button = f.bus.button(parent, path, path);
         f.bus.change(&button, |o| {
             o.interfaces = vec!["Accessible", "Action", "Hyperlink"];
-            o.uri = Some(uri);
+            o.uri = uri;
         });
     };
     // A GTK 3 link button: a push button by role, a hyperlink by interface.
-    link_button(&f.body, "/help", "https://example.com/help");
+    link_button(&f.body, "/help", Some("https://example.com/help"));
     // A plain button a web engine embeds in text: the interface with no address.
-    link_button(&f.body, "/embedded", "");
+    link_button(&f.body, "/embedded", Some(""));
+    // Asked where it leads, it does not answer: it may lead anywhere.
+    link_button(&f.body, "/silent", None);
     let mut p = f.provider();
     let elements = find(&mut p);
     assert!(!named(&elements, "/help").press);
+    assert!(!named(&elements, "/silent").press);
     assert!(named(&elements, "/embedded").press);
 }
 
