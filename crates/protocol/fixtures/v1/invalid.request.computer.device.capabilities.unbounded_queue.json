@@ -1,0 +1,26 @@
+{
+  "device_id": "0193a5b0-7000-4000-8000-0000000000d1",
+  "os": {
+    "name": "macos",
+    "version": "15.2",
+    "build": "24C101"
+  },
+  "session": {
+    "type": "aqua"
+  },
+  "provider": {
+    "name": "macos",
+    "version": "0.1.0"
+  },
+  "background": {
+    "actions": [
+      "elements.find",
+      "elements.read",
+      "elements.press",
+      "elements.set_value"
+    ],
+    "isolation": "application",
+    "max_concurrent": 1,
+    "queue_limit": 1000
+  }
+}

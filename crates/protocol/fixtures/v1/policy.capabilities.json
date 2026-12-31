@@ -17,5 +17,9 @@
   "clipboard.write": "clipboard_write",
   "files.list": "files_read",
   "files.read": "files_read",
-  "files.write": "files_write"
+  "files.write": "files_write",
+  "elements.find": "screen",
+  "elements.read": "screen",
+  "elements.press": "input",
+  "elements.set_value": "input"
 }

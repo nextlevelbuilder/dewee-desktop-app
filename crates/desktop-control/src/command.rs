@@ -11,8 +11,8 @@ use dewee_device_protocol::{
 ///
 /// - a resource other than `desktop:<device_id>` or `app:<app id>` (including a desktop
 ///   of another device), a `target_id` other than `screen`, `display:<id>` or
-///   `window:<id>`, or any presence but foreground (the only one version 1 issues) is
-///   `invalid_command`;
+///   `window:<id>`, or any presence but foreground (only element actions run in the
+///   background, see [`crate::check_elements_command`]) is `invalid_command`;
 /// - an unknown action is `invalid_command`;
 /// - a control action under observe access is `wrong_mode`;
 /// - bad arguments (including a pointer action without `capture_id`), or arguments naming

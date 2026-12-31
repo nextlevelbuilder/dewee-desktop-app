@@ -4,10 +4,11 @@
 
 use crate::action::DesktopAction;
 use crate::command::resource_names_this_device;
+use crate::elements::ElementAction;
 use crate::files::{action_access, FilesAction};
 use dewee_device_protocol::{
-    is_file_action, is_folder_resource, strict, Access, ActionName, AgentId, DeviceId, FailureCode,
-    Mode, Presence, ResourceRef, SessionId, MAX_MESSAGE_BYTES,
+    is_element_action, is_file_action, is_folder_resource, strict, Access, ActionName, AgentId,
+    DeviceId, FailureCode, Mode, Presence, ResourceRef, SessionId, MAX_MESSAGE_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -60,10 +61,13 @@ impl GrantCreate {
     pub(crate) fn check_with(&self, pick: bool) -> Result<(), FailureCode> {
         let invalid = Err(FailureCode::InvalidCommand);
         let folder = is_folder_resource(self.resource.as_str(), pick);
-        if self.mode.presence != Presence::Foreground
-            || !(folder || resource_names_this_device(&self.resource, self.device_id.as_str()))
+        // A background grant covers one application's elements and nothing else.
+        let background = self.mode.presence == Presence::Background;
+        if !(folder || resource_names_this_device(&self.resource, self.device_id.as_str()))
+            || (background && !self.resource.as_str().starts_with("app:"))
             || self.actions.is_empty()
-            || self.actions.len() > DesktopAction::NAMES.len() + FilesAction::NAMES.len()
+            || self.actions.len()
+                > DesktopAction::NAMES.len() + FilesAction::NAMES.len() + ElementAction::NAMES.len()
         {
             return invalid;
         }
@@ -86,11 +90,9 @@ impl GrantCreate {
         if clipboard > 0 && clipboard != self.actions.len() {
             return invalid;
         }
-        if self
-            .actions
-            .iter()
-            .any(|a| is_file_action(a.as_str()) != folder)
-        {
+        if self.actions.iter().any(|a| {
+            is_file_action(a.as_str()) != folder || is_element_action(a.as_str()) != background
+        }) {
             return invalid;
         }
         let limit = match self.mode.access {

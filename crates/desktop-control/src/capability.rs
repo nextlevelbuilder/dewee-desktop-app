@@ -3,6 +3,7 @@
 //! capability.
 
 use crate::action::DesktopAction;
+use crate::elements::ElementAction;
 use crate::files::{action_access, FilesAction};
 use dewee_device_protocol::Access;
 
@@ -33,10 +34,14 @@ impl Capability {
             "clipboard.write" => Some(Self::ClipboardWrite),
             "files.write" => Some(Self::FilesWrite),
             _ if FilesAction::NAMES.contains(&action) => Some(Self::FilesRead),
-            _ if DesktopAction::NAMES.contains(&action) => match action_access(action)? {
-                Access::Control => Some(Self::Input),
-                Access::Observe => Some(Self::Screen),
-            },
+            _ if DesktopAction::NAMES.contains(&action)
+                || ElementAction::NAMES.contains(&action) =>
+            {
+                match action_access(action)? {
+                    Access::Control => Some(Self::Input),
+                    Access::Observe => Some(Self::Screen),
+                }
+            }
             _ => None,
         }
     }
@@ -60,6 +65,7 @@ mod tests {
         let ours: BTreeMap<String, Value> = DesktopAction::NAMES
             .iter()
             .chain(FilesAction::NAMES)
+            .chain(ElementAction::NAMES)
             .map(|name| {
                 let capability = match Capability::of(name) {
                     None => "",

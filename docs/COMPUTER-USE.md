@@ -146,7 +146,58 @@ In the desktop app the stop bar has **Pause** beside Stop, which becomes **Resum
 
 ## Adaptive concurrency
 
-Start serialized; enable parallel control only after proof of provider/resource isolation. Gateway admission/quota, broker final local arbiter. Bounded device/session admission; app lock where shared state; independent windows/tabs only if verified; document/file shared reads/exclusive writes; clipboard/global foreground mouse/keyboard exclusive; scoped concurrent observation; verify modal parent ancestry. Different windows need not isolate app state. Deterministic lock order/atomic acquisition, bounded fair conflict queues, deadlines, cancellation, generation fencing, human priority. Avoid holding locks during model wait; re-observe/recheck before effect, release after cleanup/held input release. Unknown isolation -> serialize or deny. Per-agent/session/resource and independent device-wide stop.
+Start serialized; enable parallel control only after proof of provider/resource isolation. [Background element actions](#background-element-actions) are the first stage. Gateway admission/quota, broker final local arbiter. Bounded device/session admission; app lock where shared state; independent windows/tabs only if verified; document/file shared reads/exclusive writes; clipboard/global foreground mouse/keyboard exclusive; scoped concurrent observation; verify modal parent ancestry. Different windows need not isolate app state. Deterministic lock order/atomic acquisition, bounded fair conflict queues, deadlines, cancellation, generation fencing, human priority. Avoid holding locks during model wait; re-observe/recheck before effect, release after cleanup/held input release. Unknown isolation -> serialize or deny. Per-agent/session/resource and independent device-wide stop.
+
+## Background element actions
+
+The first stage of collaborative mode: an agent works on the buttons and fields of one application through the platform's accessibility interface while the person keeps using the computer. The contract is ADR-039 §13 in the Gateway repository, copied here as fixtures. **No platform provider offers it yet**, so every installation declares nothing, the Gateway answers agents `unsupported_environment`, and nothing falls back to the pointer, the keyboard or the foreground. Only the fake provider of `dewee-desktop-control` runs it, in tests.
+
+| Action | Access | What it does |
+|---|---|---|
+| `elements.find` | observe | Lists up to 100 elements of the application, filtered by window, role or name |
+| `elements.read` | observe | Reads one element again |
+| `elements.press` | control | Presses it through its accessibility action |
+| `elements.set_value` | control | Replaces its whole value, never by typing |
+
+What the broker does:
+
+- After each attach it sends `computer.device.capabilities`: OS, session, compositor, provider version and the element actions the provider supports, how many run at once (one, or none when it offers nothing) and a queue of 8 per session. A Gateway that does not know the method refuses it and nothing else changes.
+- A background grant names one application (`app:<id>`) and holds only element actions. The person consents in the same native dialog, which says what the agent may do in that application. Stop, pause, revoke, expiry, the policy epoch, the lease generation and the access indicator apply as to any grant.
+- Element ids (`el-` and 32 hex digits) are the broker's. They are bound to the application they were found in, expire after 15 minutes, and the provider's own handle never leaves the device. Before every read or effect the element is read again: gone, disabled or changed is `target_unavailable`, a secure field is `secure_input`.
+- A background control action on an application the person is using is refused `busy`.
+- Workspace policy applies through the `screen` (find, read) and `input` (press, set value) capabilities, and application rules apply to the granted application. An approval prompt says what it cannot show (which button or field) and shows a new value as the agent's marked text.
+- Background commands are acknowledged and then queued (32 at most, 8 per agent session), run one at a time, after every event that was already waiting, so a stop, pause, revoke or cancel always comes first. Each takes a lock on its application under the desktop, shared to observe and exclusive to act (`crates/device-broker/src/locks.rs`). Foreground commands run as they arrive, as before.
+
+Not part of this stage: a picture of the application's window, per-window, tab or document locks, more than one background action at a time, and any choice of applications in the Desktop or web UI.
+
+### What each provider implements next
+
+All seven methods are on `DesktopProvider` (`crates/desktop-control/src/provider.rs`) with defaults that offer nothing. The beta binary's Linux and Windows wrappers in `crates/device-host/src/main.rs` already pass them through.
+
+| Method | Contract |
+|---|---|
+| `background_support()` | The actions that work on this system (`find` and `read` at least, or none with a reason), OS version and build, session and compositor. No effect and no permission prompt |
+| `preflight_elements(app)` | Checks the accessibility permission, lock screen and permission prompts. Refuses Dewee Desktop itself |
+| `find_elements(app, query)` | At most `query.limit` elements of `app`, changing nothing. A secure element is marked and its value is never read |
+| `read_element(app, handle)` | The element as it is now, or `TargetGone` |
+| `press_element(app, handle)` | Presses once; `FailedAfterStart` when it may have happened |
+| `set_element_value(app, handle, value)` | Replaces the value; `FailedAfterStart` when it may have changed |
+| `person_using(app)` | True when `app` is in front or had the person's pointer or keys in the last moments, and when the provider cannot tell |
+
+Rules for all of them:
+
+- Never activate, raise or focus an application or window, move the pointer, send a key or touch the clipboard. Where the accessibility call does that for some control or toolkit, do not offer the action for that element (`press: false`, `set_value: false`).
+- A node's `window` must be an id that `resolve("window:<id>")` answers with the same application, or the session drops the node.
+- `find_elements` must bound the tree walk in time and size: an application can publish a very large or cyclic tree.
+- Names and values are what is on the person's screen: never log them.
+
+| Platform | Interface to use | To settle on a real system |
+|---|---|---|
+| macOS | Accessibility (`AXUIElement`): `AXUIElementPerformAction` with `kAXPressAction`, setting `kAXValueAttribute` | Which applications come forward on their own when pressed; secure text fields; apps that expose a tree only while active |
+| Linux | AT-SPI2 over the accessibility bus: the `Action`, `EditableText` and `Value` interfaces | Toolkits without a tree or with the bus off; X11 and Wayland both, since AT-SPI does not use the display server for this |
+| Windows | UI Automation: `InvokePattern` and `ValuePattern` | Which controls take the foreground when invoked; elevated windows; UWP and Chromium trees |
+
+A provider is done when, on a real machine, the foreground window, pointer position and clipboard are unchanged after every action (sampled before and after), the person can keep typing in another application throughout, and stop takes effect within 250 ms at the 95th percentile.
 
 ## Fully configurable governance
 

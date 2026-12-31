@@ -1,0 +1,18 @@
+{
+  "device_id": "0193a5b0-7000-4000-8000-0000000000d1",
+  "approval_id": "0193a5b0-7000-4000-8000-000000000a02",
+  "agent_id": "0193a5b0-7000-4000-8000-0000000000b1",
+  "agent_name": "Research assistant",
+  "session_id": "agent:example-agent:app:direct:usr_0123456789abcdef0123456789abcdef-1a2b3c4d",
+  "grant_id": "0193a5b0-7000-4000-8000-0000000000a1",
+  "resource": "app:com.apple.TextEdit",
+  "action": "elements.set_value",
+  "params_digest": "4ecf495a54a938fd5d4bf85e207759a94c3f9ce77e9aa1a486489987a9f607e1",
+  "preview": {
+    "element_id": "el-9c31aa0e4f22",
+    "text_head": "Quarterly report\nDraft 2",
+    "truncated": false
+  },
+  "expires_at_ms": 1764921900000,
+  "required_by": "policy"
+}

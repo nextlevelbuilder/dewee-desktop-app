@@ -1,0 +1,9 @@
+{
+  "fixture": "refused.command.element_gone.json",
+  "code": "target_unavailable",
+  "refused_at": "execute",
+  "retryable": false,
+  "given": {
+    "elements": "no element with this id was found under the grant"
+  }
+}

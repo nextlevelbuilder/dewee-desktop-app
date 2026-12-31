@@ -99,6 +99,7 @@ enum Pending {
     ControlState,
     Displays(Vec<wire::Display>),
     GrantDeny,
+    Capabilities,
     Policy,
     /// The rules of this policy, which counts as read once they are.
     Rules(Box<wire::DevicePolicy>),
@@ -368,6 +369,7 @@ pub(super) struct Link {
     pub broker_version: String,
     pub actions: Vec<String>,
     pub displays: DisplaySnapshot,
+    pub capabilities: wire::Capabilities,
     pub options: RelayOptions,
     pub first_delay: Duration,
     pub backoff: SharedBackoff,
@@ -917,6 +919,24 @@ impl Link {
         let heartbeat = self.options.heartbeat;
         let mut next_heartbeat = Instant::now() + heartbeat;
         let mut last_inbound = Instant::now();
+        // Declared once per socket, without waiting: a Gateway without the method refuses
+        // it and simply never issues a background command.
+        *ids += 1;
+        let Some(params) = wire::raw(&wire::CapabilitiesRequest {
+            device_id: &self.device_id,
+            capabilities: &self.capabilities,
+        }) else {
+            return End::Stopped;
+        };
+        if !self.stopped() {
+            if !Self::send(
+                socket,
+                &wire::request(*ids, names::DEVICE_CAPABILITIES, &params),
+            ) {
+                return lost;
+            }
+            pending.insert(*ids, Pending::Capabilities);
+        }
         loop {
             if self.stopped() {
                 let _ = socket.close(None);
@@ -1138,6 +1158,10 @@ impl Link {
                     log(&format!("grant denial not taken: {code}"));
                     Ok(true)
                 }
+                Pending::Capabilities => {
+                    log(&format!("capability declaration not taken: {code}"));
+                    Ok(true)
+                }
                 Pending::Policy => {
                     log(&format!("device policy refused: {code}"));
                     Ok(true)
@@ -1149,7 +1173,8 @@ impl Link {
             Pending::Heartbeat
             | Pending::DeviceMessage
             | Pending::Displays(_)
-            | Pending::GrantDeny => true,
+            | Pending::GrantDeny
+            | Pending::Capabilities => true,
             Pending::Policy => match wire::DevicePolicy::read(payload, &self.device_id) {
                 Some(policy) => {
                     reads.wanted = reads.wanted.max(policy.policy_epoch);

@@ -100,7 +100,7 @@ pub struct Prompt {
 /// fixed order, so one prompt states everything it asks for. An action this app has no
 /// words for is named as it is.
 fn wants(actions: &[String], locale: Locale) -> Vec<String> {
-    const KINDS: [(&[&str], &str, &str); 9] = [
+    const KINDS: [(&[&str], &str, &str); 11] = [
         (&["screen.capture"], "see the screen", "xem màn hình"),
         (
             &["displays.list", "apps.list", "windows.list"],
@@ -146,6 +146,16 @@ fn wants(actions: &[String], locale: Locale) -> Vec<String> {
             &["files.write"],
             "write files, asking you before each one",
             "ghi tệp, và hỏi bạn trước mỗi lần ghi",
+        ),
+        (
+            &["elements.find", "elements.read"],
+            "find and read the buttons and fields of this app, and what they hold",
+            "tìm và đọc các nút, ô nhập của ứng dụng này cùng nội dung trong đó",
+        ),
+        (
+            &["elements.press", "elements.set_value"],
+            "press buttons and fill in fields in this app, without your mouse or keyboard",
+            "nhấn nút và điền ô nhập trong ứng dụng này, không dùng chuột hay bàn phím của bạn",
         ),
     ];
     let asked = |name: &&str| actions.iter().any(|a| a == name);
@@ -462,7 +472,14 @@ fn preview_parts(
     let mut lines = Vec::new();
     match action {
         "files.write" => return write_parts(p, locale),
-        "keyboard.type" | "clipboard.write" => {
+        "keyboard.type" | "clipboard.write" | "elements.set_value" => {
+            if action == "elements.set_value" {
+                lines.push(line(
+                    "This prompt cannot show which field. Its whole value is replaced.".into(),
+                    "Hộp thoại này không cho biết được ô nào. Toàn bộ nội dung ô sẽ bị thay."
+                        .into(),
+                ));
+            }
             let head = p.text_head.as_deref().unwrap_or_default();
             if head.is_empty() {
                 lines.push(line("The text is empty.".into(), "Văn bản trống.".into()));
@@ -506,6 +523,10 @@ fn preview_parts(
                 ));
             }
         }
+        "elements.press" => lines.push(line(
+            "This prompt cannot show which button.".into(),
+            "Hộp thoại này không cho biết được nút nào.".into(),
+        )),
         a if a.starts_with("pointer.") => lines.push(line(
             "This prompt cannot show where on the screen.".into(),
             "Hộp thoại này không cho biết được vị trí trên màn hình.".into(),
@@ -545,6 +566,22 @@ fn doing(action: &str, locale: Locale) -> String {
         "windows.focus" => ("switch to a window", "chuyển sang một cửa sổ"),
         "files.list" => ("list the files", "xem danh sách tệp"),
         "files.read" => ("read a file", "đọc một tệp"),
+        "elements.find" => (
+            "look for buttons and fields in an app",
+            "tìm nút và ô nhập trong một ứng dụng",
+        ),
+        "elements.read" => (
+            "read a button or field in an app",
+            "đọc một nút hoặc ô nhập trong một ứng dụng",
+        ),
+        "elements.press" => (
+            "press a button in an app",
+            "nhấn một nút trong một ứng dụng",
+        ),
+        "elements.set_value" => (
+            "replace what is in a field of an app",
+            "thay nội dung một ô nhập của một ứng dụng",
+        ),
         other => {
             let other = plain(other, 64);
             return match locale {
@@ -1406,6 +1443,73 @@ mod tests {
             "{}",
             p.message
         );
+    }
+
+    #[test]
+    fn a_background_request_says_what_it_does_in_the_app_and_that_it_stays_behind() {
+        let request = ConsentRequest {
+            mode: Mode {
+                access: "control".into(),
+                presence: "background".into(),
+            },
+            resource: "app:org.editor".into(),
+            actions: [
+                "elements.find",
+                "elements.read",
+                "elements.press",
+                "elements.set_value",
+            ]
+            .map(String::from)
+            .into(),
+            ..request(None)
+        };
+        let en = prompt(&request, Locale::En, stop_keys(Os::Linux)).message;
+        for shown in [
+            "On: the app org.editor.",
+            "• find and read the buttons and fields of this app, and what they hold",
+            "• press buttons and fill in fields in this app, without your mouse or keyboard",
+            "It works in the background. You can keep working.",
+        ] {
+            assert!(en.contains(shown), "{en}");
+        }
+        assert!(!en.contains("elements."), "{en}");
+        let vi = prompt(&request, Locale::Vi, stop_keys(Os::Linux)).message;
+        assert!(vi.contains("• nhấn nút và điền ô nhập trong ứng dụng này"));
+        assert!(!vi.contains("elements."), "{vi}");
+    }
+
+    #[test]
+    fn an_approval_of_an_element_action_says_what_it_cannot_show_and_marks_the_new_value() {
+        let approval = |action: &str, preview| ApprovalRequest {
+            resource: "app:org.editor".into(),
+            action: action.into(),
+            folder_label: None,
+            preview: Some(preview),
+            ..write_request(ApprovalPreview::default())
+        };
+        let press = approval("elements.press", ApprovalPreview::default());
+        let p = approval_prompt(&press, Locale::En, stop_keys(Os::Linux)).message;
+        assert!(p.contains("asks to press a button in an app"), "{p}");
+        assert!(p.contains("This prompt cannot show which button."), "{p}");
+        let set = approval(
+            "elements.set_value",
+            ApprovalPreview {
+                text_head: Some("Quarterly\u{202E} report".into()),
+                ..ApprovalPreview::default()
+            },
+        );
+        let p = approval_prompt(&set, Locale::En, stop_keys(Os::Linux)).message;
+        assert!(
+            p.contains("This prompt cannot show which field. Its whole value is replaced."),
+            "{p}"
+        );
+        assert!(p.contains("│ Quarterly⟨U+202E⟩ report"), "{p}");
+        let vi = approval_prompt(&set, Locale::Vi, stop_keys(Os::Linux)).message;
+        assert!(
+            vi.contains("thay nội dung một ô nhập của một ứng dụng"),
+            "{vi}"
+        );
+        assert!(vi.contains("Toàn bộ nội dung ô sẽ bị thay."), "{vi}");
     }
 
     /// The protocol's Cf table, read from its source, as `(first, last)` code points.

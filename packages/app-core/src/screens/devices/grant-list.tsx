@@ -47,6 +47,10 @@ const ACTION_KEYS: Readonly<Record<string, Key>> = {
   "files.list": "action.files.list",
   "files.read": "action.files.read",
   "files.write": "action.files.write",
+  "elements.find": "action.elements.find",
+  "elements.read": "action.elements.read",
+  "elements.press": "action.elements.press",
+  "elements.set_value": "action.elements.set_value",
 };
 
 const SHOWN_AGENTS = 3;

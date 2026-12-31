@@ -2,6 +2,10 @@
 
 use crate::action::{AppId, DesktopAction, DisplayId, ImageFormat, PixelPoint, WindowId};
 use crate::capture::{CaptureTransform, OsPoint};
+use crate::elements::{
+    no_background, BackgroundReason, BackgroundSupport, ElementHandle, ElementNode, ElementQuery,
+    ElementView, FoundElements,
+};
 use crate::CaptureId;
 use dewee_device_broker::TargetState;
 use dewee_device_protocol::{CommandEnvelope, FailureCode, TargetId};
@@ -425,6 +429,15 @@ pub enum ActionOutput {
         /// How many bytes it holds.
         bytes_written: u64,
     },
+    /// `elements.find`: the elements found, under the broker's ids.
+    Elements {
+        /// The elements.
+        elements: Vec<ElementView>,
+        /// True when more elements match than are listed.
+        truncated: bool,
+    },
+    /// `elements.read`: one element.
+    Element(ElementView),
     /// The action ran; observe again to see its effect.
     Done,
 }
@@ -457,6 +470,15 @@ impl fmt::Debug for ActionOutput {
                 content.len()
             ),
             Self::Written { bytes_written } => write!(f, "Written({bytes_written})"),
+            Self::Elements {
+                elements,
+                truncated,
+            } => write!(
+                f,
+                "Elements([{} elements], truncated: {truncated})",
+                elements.len()
+            ),
+            Self::Element(e) => f.debug_tuple("Element").field(e).finish(),
             Self::Done => f.write_str("Done"),
         }
     }
@@ -473,6 +495,79 @@ impl fmt::Debug for ActionOutput {
 pub trait DesktopProvider {
     /// What this provider is and supports.
     fn info(&self) -> ProviderInfo;
+
+    /// What it can do in the background (ADR-039 §13), with no effect and no permission
+    /// prompt. The default offers nothing, so a provider without it refuses every element
+    /// action as `unsupported_environment`; none ever falls back to the pointer, the
+    /// keyboard or the foreground.
+    ///
+    /// The methods below work only through the platform's accessibility interface. None of
+    /// them may activate, raise or focus an application or window, move the pointer, send a
+    /// key, or touch the clipboard; an element that can only be driven that way is refused.
+    /// Each refuses Dewee Desktop's own windows ([`ProviderError::OwnWindow`]), OS
+    /// permission prompts and the lock screen, and acts only on elements of `app`. The
+    /// session calls them only after its grant, policy and stop checks.
+    fn background_support(&self) -> BackgroundSupport {
+        BackgroundSupport::unsupported(BackgroundReason::NotImplemented)
+    }
+
+    /// Checks the accessibility permission, the lock screen and permission prompts before
+    /// an element action on `app`, with no effect. Refuses `app` when it is Dewee Desktop.
+    fn preflight_elements(&mut self, app: &AppId) -> Result<(), ProviderError> {
+        let _ = app;
+        no_background()
+    }
+
+    /// The elements of `app` matching `query`, at most `query.limit` of them, read without
+    /// changing anything. A secure element is reported as one, with no value.
+    fn find_elements(
+        &mut self,
+        app: &AppId,
+        query: &ElementQuery,
+    ) -> Result<FoundElements, ProviderError> {
+        let _ = (app, query);
+        no_background()
+    }
+
+    /// The element `handle` names, as it is now; [`ProviderError::TargetGone`] when it no
+    /// longer exists. The session reads it before every effect and refuses one whose
+    /// window, role or name changed.
+    fn read_element(
+        &mut self,
+        app: &AppId,
+        handle: &ElementHandle,
+    ) -> Result<ElementNode, ProviderError> {
+        let _ = (app, handle);
+        no_background()
+    }
+
+    /// Presses the element through its accessibility action, once.
+    /// [`ProviderError::FailedAfterStart`] when it may have happened.
+    fn press_element(&mut self, app: &AppId, handle: &ElementHandle) -> Result<(), ProviderError> {
+        let _ = (app, handle);
+        no_background()
+    }
+
+    /// Sets the element's whole value through its accessibility interface, never by typing.
+    /// [`ProviderError::FailedAfterStart`] when it may have changed.
+    fn set_element_value(
+        &mut self,
+        app: &AppId,
+        handle: &ElementHandle,
+        value: &str,
+    ) -> Result<(), ProviderError> {
+        let _ = (app, handle, value);
+        no_background()
+    }
+
+    /// Whether the person is using `app` now: it is in front, or has had their pointer or
+    /// keys in the last moments. The session refuses a background control action on it as
+    /// the retryable `busy`, so the person comes first. A provider that cannot tell answers
+    /// true.
+    fn person_using(&mut self, app: &AppId) -> bool {
+        let _ = app;
+        true
+    }
 
     /// Checks permissions, lock state, secure input and permission prompts before an
     /// action, with no effect.

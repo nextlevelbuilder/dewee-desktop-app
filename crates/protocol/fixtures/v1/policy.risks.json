@@ -17,5 +17,9 @@
   "clipboard.write": "medium",
   "files.list": "low",
   "files.read": "low",
-  "files.write": "high"
+  "files.write": "high",
+  "elements.find": "low",
+  "elements.read": "low",
+  "elements.press": "medium",
+  "elements.set_value": "medium"
 }

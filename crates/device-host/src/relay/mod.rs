@@ -323,6 +323,8 @@ pub struct RelayParams {
     pub actions: Vec<String>,
     /// The displays each attach reports.
     pub displays: DisplaySnapshot,
+    /// What this installation declares after each attach.
+    pub capabilities: wire::Capabilities,
     /// The pins of the server `url` names; empty when it has none.
     pub pins: Vec<pin::CertificatePin>,
     /// How long to wait before the first attempt: after a refused relay key, the next
@@ -361,6 +363,7 @@ impl Relay {
             broker_version: params.broker_version,
             actions: params.actions,
             displays: params.displays,
+            capabilities: params.capabilities,
             options: setup.options.clone(),
             first_delay: params.first_delay,
             backoff: params.backoff,

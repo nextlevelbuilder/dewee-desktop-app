@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.request.computer.device.capabilities.foreground_action.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

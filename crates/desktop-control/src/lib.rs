@@ -8,6 +8,9 @@
 //! - [`FilesAction`]: the folder actions (`files.list`, `files.read`, `files.write`) under a
 //!   folder grant, checked with [`check_files_command`]; a [`FolderProvider`] carries them
 //!   out beneath the folder the person picked, through the same session.
+//! - [`ElementAction`]: the background element actions on one application, checked with
+//!   [`check_elements_command`]; they reach the provider's accessibility interface and
+//!   never the foreground, the pointer, the keyboard or the clipboard.
 //! - [`GrantCreate`]: the grant request the device sends after native consent, checked as
 //!   the Gateway checks it, `consent_id` included.
 //! - [`GrantRequest`]: an agent's request for access, with its untrusted `reason` checked
@@ -30,6 +33,7 @@ mod approval_request;
 mod capability;
 mod capture;
 mod command;
+mod elements;
 mod files;
 mod grant_create;
 mod grant_request;
@@ -57,6 +61,11 @@ pub use capture::{
     CaptureRegistry, CaptureTransform, MapError, OsPoint, CAPTURE_TTL_MS, MAX_CAPTURES,
 };
 pub use command::{check_command, parse_desktop_command};
+pub use elements::{
+    check_elements_command, is_elements_command, parse_elements_command, BackgroundReason,
+    BackgroundSupport, ElementAction, ElementHandle, ElementNode, ElementQuery, ElementRole,
+    ElementView, FoundElements, SessionType, ELEMENT_TTL_MS, MAX_HELD_ELEMENTS,
+};
 #[cfg(any(test, feature = "fake"))]
 pub use fake::{FakeProvider, Held, Hook, LiveDisplays, LiveTakeover, FAKE_TYPE_CHUNK};
 pub use files::{
@@ -80,5 +89,7 @@ pub use provider::{
 pub use session::{Clock, ControlSession, Enablement, Received, Request, RunError};
 pub use workspace_rules::RuleRisk;
 
+#[cfg(test)]
+mod element_tests;
 #[cfg(test)]
 mod session_tests;

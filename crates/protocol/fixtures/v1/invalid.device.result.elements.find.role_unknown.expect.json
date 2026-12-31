@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.device.result.elements.find.role_unknown.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

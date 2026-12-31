@@ -151,3 +151,11 @@ Refs #19, step (a). Container and hosted-runner evidence only: **no physical Lin
 
 - In a Linux x86_64 container (Ubuntu 24.04), 2026-12-30: the two `virtual_session` tests (screen, pointer, keyboard, clipboard, key and grant isolation both ways between a broker on one Xvfb and the virtual screen; nothing left after a shutdown, a `SIGKILL` of the keeper and the next start), the device-host tests and Clippy, the desktop host's tests and Clippy (one test of the local-connection check fails in the container and touches no changed code), and the Computer Use UI and desktop tests, typecheck and Biome. The Gateway in all of them is a fake.
 - **NOT TESTED**: a real desktop (X11 or Wayland) beside the virtual screen, the native consent prompt, hold and indicator window in the running app, a real Gateway listing both devices, the packaged `.deb`, `.rpm` or AppImage, a distribution other than Ubuntu 24.04, and programs a person would use there (browsers, Snap or Flatpak apps).
+
+## Computer Use: background element actions, contract and broker core (container only)
+
+Refs #17. 2026-12-31, Linux container: **no physical device**, and no gate or slice status above changes. The Gateway side is nextlevelbuilder/dewee#5560, not merged. No platform provider offers a background action, so none of #17's acceptance criteria is met: the person's foreground window, pointer and clipboard have not been sampled around any real action, and stop latency has not been measured.
+
+- Rust: `cargo test --locked --all-features` for the protocol, action-table, broker, host, Linux provider and folder provider crates, and `cargo test --locked -p dewee-device-host`; `cargo fmt --check`; `cargo clippy --all-targets -D warnings` with and without all features on Linux, cross-compiled for `x86_64-pc-windows-gnu`, and for `aarch64-apple-darwin` on the protocol, action-table, broker and macOS provider crates only (the host's TLS dependency does not cross-compile here). Element behaviour is tested with the fake provider and the Gateway in the relay tests is a fake.
+- Client: `tsc` and Vitest for the device screens of `packages/app-core`, Biome on the changed files, the consent dialog tests and Clippy in `apps/desktop/src-tauri`.
+- **NOT TESTED**: the real Gateway end to end, the consent and approval dialogs on screen, and macOS, Windows, X11 or Wayland.

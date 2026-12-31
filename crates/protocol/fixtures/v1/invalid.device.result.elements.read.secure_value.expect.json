@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.device.result.elements.read.secure_value.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

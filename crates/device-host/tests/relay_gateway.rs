@@ -361,6 +361,7 @@ impl Gateway {
                         answer_heartbeats: true,
                         answer_policy: true,
                         closed: false,
+                        declared: None,
                         policy: None,
                         rules: None,
                         displays: reported(&FakeProvider::default().displays),
@@ -392,6 +393,9 @@ struct Peer<S: Read + Write = TcpStream> {
     /// Policy reads are answered as they come; when false they are kept as requests.
     answer_policy: bool,
     closed: bool,
+    /// The capability declaration received last. A Gateway without the policy method is
+    /// an older one, which refuses it.
+    declared: Option<Value>,
     /// The workspace policy's effects and epoch, answered as asked for. `None` is a Gateway
     /// without `computer.device.policy`.
     policy: Option<(u64, Value)>,
@@ -423,6 +427,13 @@ impl<S: Read + Write> Peer<S> {
                                 json!({"device_id": DEVICE, "policy_epoch": epoch,
                                        "preset": "adaptive", "capabilities": capabilities}),
                             ),
+                            None => self.fail(&frame, "INVALID_REQUEST"),
+                        }
+                    } else if frame["method"] == "computer.device.capabilities" {
+                        assert_eq!(frame["params"]["device_id"], DEVICE);
+                        self.declared = Some(frame["params"].clone());
+                        match self.policy {
+                            Some(_) => self.ok(&frame, json!({})),
                             None => self.fail(&frame, "INVALID_REQUEST"),
                         }
                     } else if frame["method"] == "computer.device.rules" && self.answer_policy {
@@ -470,6 +481,19 @@ impl<S: Read + Write> Peer<S> {
             }
             assert!(!self.closed, "the socket closed waiting for {method}");
             assert!(Instant::now() < until, "no {method}");
+            self.pump(Duration::from_millis(20));
+        }
+    }
+
+    /// The next request, whatever its method.
+    fn next_request(&mut self) -> Value {
+        let until = Instant::now() + WAIT;
+        loop {
+            if let Some(req) = self.requests.pop_front() {
+                return req;
+            }
+            assert!(!self.closed, "the socket closed waiting for a request");
+            assert!(Instant::now() < until, "no request");
             self.pump(Duration::from_millis(20));
         }
     }
@@ -702,6 +726,176 @@ fn run_command(peer: &mut Peer, cmd: Value) -> Value {
 fn refused(outcome: &Value, code: &str) {
     assert_eq!(outcome["status"], "failed", "{outcome}");
     assert_eq!(outcome["code"], code, "{outcome}");
+}
+
+const FIXTURE_APP: &str = "app:dev.dewee.fixture";
+
+fn background_request(request_id: &str) -> Value {
+    json!({"device_id": DEVICE, "request_id": request_id, "agent_id": "agent-1",
+           "agent_name": "Research assistant", "session_id": "sess-1",
+           "mode": {"access": "control", "presence": "background"},
+           "resource": FIXTURE_APP,
+           "actions": ["elements.find", "elements.read", "elements.press",
+                       "elements.set_value"]})
+}
+
+/// A background element command on `target`, under the grant `g-bg`.
+fn element_command(id: &str, target: &str, action: &str, args: Value) -> Value {
+    let mut cmd = command(id, "g-bg", "control", action, args, EPOCH, GENERATION);
+    cmd["mode"]["presence"] = json!("background");
+    cmd["resource"] = json!(FIXTURE_APP);
+    cmd["target_id"] = json!(target);
+    cmd
+}
+
+#[test]
+fn a_device_without_background_actions_says_so_and_asks_the_person_nothing() {
+    let (mut broker, _gateway, mut peer, _key) = attached(FakeProvider::default());
+    let until = Instant::now() + WAIT;
+    while peer.declared.is_none() {
+        assert!(Instant::now() < until, "no capability declaration");
+        peer.pump(Duration::from_millis(20));
+    }
+    let background = &peer.declared.as_ref().unwrap()["background"];
+    assert_eq!(background["actions"], json!([]));
+    assert_eq!(background["reason"], "not_implemented");
+    assert_eq!(background["isolation"], "none");
+
+    peer.event("computer.grant.request", background_request("req-bg"));
+    peer.event(
+        "computer.grant.request",
+        json!({"device_id": DEVICE, "request_id": "req-fg", "agent_id": "agent-1",
+               "agent_name": "Research assistant", "session_id": "sess-1",
+               "mode": {"access": "observe", "presence": "foreground"},
+               "resource": "desktop:dev-1", "actions": ["screen.capture"]}),
+    );
+    let prompt = broker.expect(&mut Some(&mut peer), |l| l["type"] == "consent_request");
+    assert_eq!(prompt["request_id"], "req-fg");
+}
+
+/// The background grant `g-bg`, consented to in the host and created at the Gateway's
+/// generation.
+fn background_grant(broker: &mut Broker, peer: &mut Peer) {
+    peer.event("computer.grant.request", background_request("req-bg"));
+    let prompt = broker.expect(&mut Some(&mut *peer), |l| l["type"] == "consent_request");
+    assert_eq!(prompt["mode"]["presence"], "background");
+    broker.host(
+        json!({"type": "consent", "request_id": "req-bg", "answer": "allow", "lifetime_s": 600}),
+    );
+    let create = peer.expect("computer.grant.create");
+    let p = &create["params"];
+    let issued = now();
+    let written = broker.out.lines().len();
+    peer.ok(
+        &create,
+        json!({"grant": {
+            "grant_id": "g-bg", "device_id": DEVICE, "agent_id": "agent-1",
+            "session_id": "sess-1", "mode": p["mode"], "resource": FIXTURE_APP,
+            "actions": p["actions"], "consent_id": p["consent_id"], "policy_epoch": EPOCH,
+            "lease_generation": GENERATION, "issued_at_ms": issued,
+            "expires_at_ms": issued + 600_000,
+        }}),
+    );
+    let until = Instant::now() + WAIT;
+    let state = loop {
+        if let Some(l) = broker.out.lines()[written..]
+            .iter()
+            .find(|l| l["type"] == "state")
+        {
+            break l.clone();
+        }
+        assert!(Instant::now() < until, "the grant was not reported");
+        peer.pump(Duration::from_millis(5));
+    };
+    broker.indicate(&state);
+}
+
+#[test]
+fn background_element_commands_run_through_the_relay() {
+    let (mut broker, _gateway, mut peer, _key) = attached(FakeProvider::with_background());
+    background_grant(&mut broker, &mut peer);
+    let declared = peer.declared.clone().expect("declared after the attach");
+    assert_eq!(declared["background"]["isolation"], "application");
+    assert_eq!(declared["background"]["max_concurrent"], 1);
+
+    let found = run_command(
+        &mut peer,
+        element_command(
+            "c-find",
+            FIXTURE_APP,
+            "elements.find",
+            json!({"name": "Save"}),
+        ),
+    );
+    assert_eq!(found["status"], "succeeded", "{found}");
+    let element = &found["output"]["elements"][0];
+    assert_eq!(element["actions"], json!(["press"]));
+    let pressed = run_command(
+        &mut peer,
+        element_command(
+            "c-press",
+            "window:fixture-1",
+            "elements.press",
+            json!({"window_id": "fixture-1", "element_id": element["element_id"]}),
+        ),
+    );
+    assert_eq!(pressed, json!({"status": "succeeded", "output": {}}));
+}
+
+#[test]
+fn waiting_background_commands_run_in_order_within_the_queue_bound_and_honour_a_cancel() {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let mut provider = FakeProvider::with_background();
+    provider.during_element_preflight = Some(Hook(Box::new(move || {
+        let _ = held.recv_timeout(WAIT);
+    })));
+    let (mut broker, _gateway, mut peer, _key) = attached(provider);
+    background_grant(&mut broker, &mut peer);
+    let find = |id: &str| element_command(id, FIXTURE_APP, "elements.find", json!({}));
+
+    peer.event("computer.command", find("q-1"));
+    assert_eq!(
+        peer.expect("computer.command.ack")["params"]["command_id"],
+        "q-1"
+    );
+    // Ten more arrive while the first is held in the provider, and one is cancelled.
+    for n in 2..=11 {
+        peer.event("computer.command", find(&format!("q-{n}")));
+    }
+    peer.event(
+        "computer.command.cancel",
+        json!({"command_id": "q-3", "code": "cancelled"}),
+    );
+    peer.quiet(Duration::from_millis(300));
+    release.send(()).unwrap();
+
+    let mut answered = Vec::new();
+    while answered.len() < 11 {
+        let frame = peer.next_request();
+        let id = frame["params"]["command_id"].as_str().unwrap().to_owned();
+        peer.ok(&frame, json!({}));
+        if frame["method"] == "computer.command.result" {
+            let outcome = &frame["params"]["outcome"];
+            let code = outcome["code"].as_str().unwrap_or("succeeded").to_owned();
+            answered.push((id, code));
+        }
+    }
+    let expected: Vec<(String, String)> = [
+        (1, "succeeded"),
+        (3, "cancelled"),
+        (11, "busy"),
+        (2, "succeeded"),
+        (4, "succeeded"),
+        (5, "succeeded"),
+        (6, "succeeded"),
+        (7, "succeeded"),
+        (8, "succeeded"),
+        (9, "succeeded"),
+        (10, "succeeded"),
+    ]
+    .map(|(n, code)| (format!("q-{n}"), code.to_owned()))
+    .into();
+    assert_eq!(answered, expected);
 }
 
 #[test]
@@ -2385,6 +2579,7 @@ impl TlsGateway {
                         answer_heartbeats: true,
                         answer_policy: true,
                         closed: false,
+                        declared: None,
                         policy: None,
                         rules: None,
                         displays: reported(&FakeProvider::default().displays),

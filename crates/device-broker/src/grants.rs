@@ -145,6 +145,12 @@ pub enum Resolved {
     /// A folder the person picked, open and still the directory they picked
     /// (`folder:<folder_id>`, the same text as the resource).
     Folder,
+    /// An application named as its own target (`app:<id>`, the same text as the resource),
+    /// by a background element action that names no window.
+    App {
+        /// The application's id.
+        app_id: String,
+    },
     /// The target does not exist, or the broker could not resolve it.
     Missing,
 }
@@ -162,7 +168,7 @@ pub struct TargetState {
 impl TargetState {
     /// True when `target_id` names what was resolved and lies inside `resource` on
     /// `device`: any existing screen, display or window target for `desktop:<device>`, only
-    /// a window of the app for `app:<id>`, and only the folder itself for
+    /// a window of the app or the app itself for `app:<id>`, and only the folder itself for
     /// `folder:<folder_id>`. Every other resource kind is refused.
     pub(crate) fn inside(
         &self,
@@ -179,6 +185,9 @@ impl TargetState {
             Resolved::Display => id.strip_prefix("display:").is_some_and(|d| !d.is_empty()),
             Resolved::Window { .. } => id.strip_prefix("window:").is_some_and(|w| !w.is_empty()),
             Resolved::Folder => id == resource.as_str() && is_folder_resource(id, false),
+            Resolved::App { app_id } => {
+                id == resource.as_str() && id.strip_prefix("app:") == Some(app_id.as_str())
+            }
             Resolved::Missing => false,
         };
         if !shape_ok {
@@ -192,7 +201,10 @@ impl TargetState {
             return false;
         }
         match resource.as_str().strip_prefix("app:") {
-            Some(app) => matches!(&self.resolved, Resolved::Window { app_id } if app_id == app),
+            Some(app) => matches!(
+                &self.resolved,
+                Resolved::Window { app_id } | Resolved::App { app_id } if app_id == app
+            ),
             None => true,
         }
     }

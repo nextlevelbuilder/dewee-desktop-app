@@ -1,8 +1,12 @@
 //! The control session: the only path from a command to a provider.
 
-use crate::action::{combine_risk, DesktopAction};
+use crate::action::{combine_risk, AppId, DesktopAction, WindowId};
 use crate::capture::CaptureRegistry;
 use crate::command::check_command;
+use crate::elements::{
+    check_elements_command, is_elements_command, ElementAction, ElementNode, ElementQuery,
+    ElementRegistry, ElementView, Recorded,
+};
 use crate::files::{check_files_command, is_files_command, FolderProvider};
 use crate::provider::{ActionOutput, DesktopProvider, FocusConstraint, Frame, ProviderError};
 use crate::workspace_rules::{keep_out, AppRules};
@@ -11,7 +15,8 @@ use dewee_device_broker::{
     ResolveTarget, Resolved, Risk, TargetState,
 };
 use dewee_device_protocol::{
-    params_digest, Access, CommandEnvelope, FailureCode, TargetId, MAX_CAPTURE_IMAGE_BYTES,
+    params_digest, Access, CommandEnvelope, FailureCode, ResourceRef, TargetId,
+    MAX_CAPTURE_IMAGE_BYTES,
 };
 use std::cell::{Ref, RefCell};
 use std::fmt;
@@ -160,6 +165,27 @@ impl<P: DesktopProvider> ResolveTarget for Desktop<'_, P> {
     }
 }
 
+/// The [`ResolveTarget`] of an element command on `app`: the application named as its own
+/// target, else a window as the provider resolves it now.
+struct Elements<'a, P> {
+    desktop: Desktop<'a, P>,
+    app: &'a AppId,
+}
+
+impl<P: DesktopProvider> ResolveTarget for Elements<'_, P> {
+    fn resolve(&self, target: &TargetId) -> TargetState {
+        if target.as_str().strip_prefix("app:") == Some(self.app.as_str()) {
+            return TargetState {
+                target_id: target.clone(),
+                resolved: Resolved::App {
+                    app_id: self.app.as_str().to_owned(),
+                },
+            };
+        }
+        self.desktop.resolve(target)
+    }
+}
+
 /// One control session over one provider.
 ///
 /// [`ControlSession::run`] is the only way to reach the provider. In order, it checks:
@@ -186,6 +212,7 @@ pub struct ControlSession<P: DesktopProvider> {
     folders: Option<Box<dyn FolderProvider + Send>>,
     enablement: Enablement,
     captures: CaptureRegistry,
+    elements: ElementRegistry,
     /// Clock time at which this session last began sending input, since the person last
     /// handed over control ([`Self::hand_over`]).
     last_input_ms: Option<u64>,
@@ -199,6 +226,7 @@ impl<P: DesktopProvider> ControlSession<P> {
             folders: None,
             enablement,
             captures: CaptureRegistry::new(),
+            elements: ElementRegistry::default(),
             last_input_ms: None,
         }
     }
@@ -302,8 +330,21 @@ impl<P: DesktopProvider> ControlSession<P> {
         if !self.enablement.allows() || !ctx.capability_enabled {
             return Err(FailureCode::CapabilityOff.into());
         }
+        if is_elements_command(cmd) {
+            let run = GuardedRun {
+                store,
+                policy,
+                approval,
+                gateway_risk,
+                within_session_grant,
+                admission,
+                clock,
+                now,
+            };
+            return self.run_elements(cmd, ctx, run);
+        }
         if is_files_command(cmd) {
-            let folder = FolderRun {
+            let folder = GuardedRun {
                 store,
                 policy,
                 approval,
@@ -453,6 +494,121 @@ impl<P: DesktopProvider> ControlSession<P> {
         }
     }
 
+    /// The rest of [`Self::run`] for a background element command, admitted and enabled:
+    /// the action table and mode; that the provider offers the action in the background;
+    /// the control slot for a press or a new value; that an element named was handed out
+    /// under this resource; the provider's preflight; that the person is not using the
+    /// application they would be acted on in (the retryable `busy`, so they come first);
+    /// local policy with the stricter of the Gateway's risk and the local floor, over the
+    /// digest of the command's `args`; and then, immediately before the effect, the lanes
+    /// again, the pass and any approval for these exact `args`, the full grant recheck, the
+    /// window still belonging to the application, the person again and the element read
+    /// again, unchanged. None of it takes the foreground or sends input, so takeover and
+    /// held input do not apply, and nothing falls back to them.
+    fn run_elements(
+        &mut self,
+        cmd: &CommandEnvelope,
+        mut ctx: AuthorityContext,
+        run: GuardedRun<'_>,
+    ) -> Result<ActionOutput, RunError> {
+        let (action, app) = check_elements_command(cmd)?;
+        let control = action.access() == Access::Control;
+        let provider = self.provider.get_mut();
+        if !provider.background_support().supports(action.name()) {
+            return Err(FailureCode::UnsupportedEnvironment.into());
+        }
+        let _control = if control {
+            Some(run.store.control_slot().begin(&cmd.command_id)?)
+        } else {
+            None
+        };
+        // An element this broker did not hand out under this application is refused before
+        // anything is asked of the provider or an approval is used.
+        let recorded = match action.element() {
+            Some((window, id)) => Some(
+                self.elements
+                    .get(&cmd.resource, window, id, run.now)
+                    .ok_or(RunError::Refused(FailureCode::TargetUnavailable))?,
+            ),
+            None => None,
+        };
+        let provider = self.provider.get_mut();
+        provider.preflight_elements(&app).map_err(refusal)?;
+        if control && provider.person_using(&app) {
+            return Err(FailureCode::Busy.into());
+        }
+        // Under a grant of one application, its rules apply as they stand.
+        let rules = AppRules::for_command(
+            run.policy,
+            cmd,
+            &DesktopAction::OpenApp { app: app.clone() },
+        );
+        let pass = run.store.decide(
+            rules.policy.as_ref(),
+            &PolicyRequest {
+                command_id: cmd.command_id.clone(),
+                workspace: cmd.tenant_id.clone(),
+                agent: cmd.agent_id.clone(),
+                device: cmd.device_id.clone(),
+                resource: cmd.resource.clone(),
+                action: cmd.action.clone(),
+                risk: combine_risk(run.gateway_risk, action.risk_floor()),
+                params_digest: params_digest(&cmd.args),
+                within_session_grant: run.within_session_grant,
+            },
+            &run.admission,
+            run.approval,
+            run.now,
+        )?;
+        let cell = &self.provider;
+        let resolver = Elements {
+            desktop: Desktop(cell),
+            app: &app,
+        };
+        ctx.target = resolver.resolve(&cmd.target_id);
+        ctx.now_ms = run.clock.now_ms();
+        let outcome = execute_guarded(run.store, pass, &resolver, cmd, &ctx, |_grant| {
+            let provider = &mut *cell.borrow_mut();
+            if control && provider.person_using(&app) {
+                return Err(FailureCode::Busy.into());
+            }
+            perform_element(provider, &app, &action, recorded.as_ref())
+        })?;
+        match outcome? {
+            ElementOutcome::Done => Ok(ActionOutput::Done),
+            ElementOutcome::Read(node) => {
+                let id = self.record_element(&cmd.resource, &node, run.now)?;
+                Ok(ActionOutput::Element(ElementView::of(id, &node)))
+            }
+            ElementOutcome::Found(nodes, truncated) => {
+                let elements = nodes
+                    .iter()
+                    .map(|node| {
+                        let id = self.record_element(&cmd.resource, node, run.now)?;
+                        Ok(ElementView::of(id, node))
+                    })
+                    .collect::<Result<_, RunError>>()?;
+                Ok(ActionOutput::Elements {
+                    elements,
+                    truncated,
+                })
+            }
+        }
+    }
+
+    /// The broker's id for `node`. It comes from the OS's secure random source; without one
+    /// the element cannot be named, and reading it had no effect.
+    fn record_element(
+        &mut self,
+        resource: &ResourceRef,
+        node: &ElementNode,
+        now: u64,
+    ) -> Result<String, RunError> {
+        self.elements
+            .record(resource, node, now)
+            .ok_or(RunError::Refused(FailureCode::ProviderFailed))
+    }
+
     /// The rest of [`Self::run`] for a folder command, admitted and enabled: the action
     /// table and mode; that the session has folder access; the control slot for a write;
     /// local policy with the stricter of the Gateway's risk and the local floor, over the
@@ -464,7 +620,7 @@ impl<P: DesktopProvider> ControlSession<P> {
         &mut self,
         cmd: &CommandEnvelope,
         mut ctx: AuthorityContext,
-        run: FolderRun<'_>,
+        run: GuardedRun<'_>,
     ) -> Result<ActionOutput, RunError> {
         let action = check_files_command(cmd)?;
         let folders = self
@@ -551,8 +707,8 @@ fn still_active(idle_ms: Option<u64>, last_input_ms: Option<u64>) -> bool {
     last_input_ms.is_none() && idle_ms.is_some_and(|idle| idle < STILL_MS)
 }
 
-/// What a folder command's run carries from its admission to its effect.
-struct FolderRun<'a> {
+/// What a folder or element command's run carries from its admission to its effect.
+struct GuardedRun<'a> {
     store: &'a GrantStore,
     policy: &'a Policy,
     approval: Option<&'a Approval>,
@@ -570,6 +726,79 @@ impl ResolveTarget for Folders<'_> {
     fn resolve(&self, target: &TargetId) -> TargetState {
         self.0.resolve(target)
     }
+}
+
+/// What an element command's effect returns, before the elements get the broker's ids.
+enum ElementOutcome {
+    Found(Vec<ElementNode>, bool),
+    Read(ElementNode),
+    Done,
+}
+
+/// Whether `window` belongs to `app` right now.
+fn window_of<P: DesktopProvider>(provider: &P, window: &WindowId, app: &AppId) -> bool {
+    let Ok(target) = TargetId::new(format!("window:{}", window.as_str())) else {
+        return false;
+    };
+    matches!(
+        provider.resolve(&target).resolved,
+        Resolved::Window { app_id } if app_id == app.as_str()
+    )
+}
+
+/// Carries out an element action on `app`. An element is read again first and refused when
+/// it is gone or changed, when a secure field would be pressed or written, or when it does
+/// not accept the action now.
+fn perform_element<P: DesktopProvider>(
+    provider: &mut P,
+    app: &AppId,
+    action: &ElementAction,
+    recorded: Option<&Recorded>,
+) -> Result<ElementOutcome, RunError> {
+    if let ElementAction::Find {
+        window,
+        role,
+        name,
+        limit,
+    } = action
+    {
+        let query = ElementQuery {
+            window: window.clone(),
+            role: *role,
+            name: name.clone(),
+            limit: *limit,
+        };
+        let found = provider.find_elements(app, &query).map_err(refusal)?;
+        let mut nodes = found.elements;
+        // Nothing outside the application, or the window asked for, is handed out.
+        nodes.retain(|n| {
+            window.as_ref().map_or(true, |w| n.window == *w) && window_of(provider, &n.window, app)
+        });
+        let truncated = found.truncated || nodes.len() > *limit;
+        nodes.truncate(*limit);
+        return Ok(ElementOutcome::Found(nodes, truncated));
+    }
+    let gone = RunError::Refused(FailureCode::TargetUnavailable);
+    let recorded = recorded.ok_or(gone)?;
+    let node = provider
+        .read_element(app, &recorded.handle)
+        .map_err(refusal)?;
+    if !recorded.still(&node) || !window_of(provider, &node.window, app) {
+        return Err(gone);
+    }
+    let effect = match action {
+        ElementAction::Read { .. } => return Ok(ElementOutcome::Read(node)),
+        _ if node.secure => return Err(FailureCode::SecureInput.into()),
+        ElementAction::Press { .. } if node.enabled && node.press => {
+            provider.press_element(app, &recorded.handle)
+        }
+        ElementAction::SetValue { value, .. } if node.enabled && node.set_value => {
+            provider.set_element_value(app, &recorded.handle, value)
+        }
+        _ => return Err(gone),
+    };
+    effect.map_err(provider_failure)?;
+    Ok(ElementOutcome::Done)
 }
 
 /// Performs `action` and then releases anything the provider may still hold. A capture

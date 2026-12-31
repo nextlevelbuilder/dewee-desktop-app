@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.request.computer.grant.create.background_pointer_action.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

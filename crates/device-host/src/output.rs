@@ -4,15 +4,42 @@
 //! (`device.result.*.json`). `apps.list` (`{apps: [{id, name, running, focused}]}`) and the
 //! empty output of an input action follow the action table's own fields; no fixture pins
 //! them. The `files.*` outputs follow the folder contract: `{entries, truncated}`,
-//! `{content_base64, size_bytes, truncated}` and `{bytes_written}`.
+//! `{content_base64, size_bytes, truncated}` and `{bytes_written}`. The `elements.*` outputs
+//! follow the background element contract (ADR-039 §13).
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use dewee_desktop_control::{ActionOutput, Bounds, ImageFormat};
+use dewee_desktop_control::{ActionOutput, Bounds, ElementView, ImageFormat};
 use serde_json::{json, Map, Value};
 
 fn bounds(b: &Bounds) -> Value {
     json!({ "x": b.x, "y": b.y, "width": b.width, "height": b.height })
+}
+
+/// One element of an `elements.*` result: its value and flags only where they apply.
+fn element(e: &ElementView) -> Value {
+    let verbs: Vec<&str> = [(e.press, "press"), (e.set_value, "set_value")]
+        .into_iter()
+        .filter_map(|(offered, verb)| offered.then_some(verb))
+        .collect();
+    let mut out = json!({
+        "element_id": e.element_id,
+        "window_id": e.window.as_str(),
+        "role": e.role.as_str(),
+        "name": e.name,
+        "enabled": e.enabled,
+        "actions": verbs,
+    });
+    if let Some(value) = &e.value {
+        out["value"] = json!(value);
+    }
+    if e.value_truncated {
+        out["value_truncated"] = json!(true);
+    }
+    if e.secure {
+        out["secure"] = json!(true);
+    }
+    out
 }
 
 /// The `output` of `output`, captured or listed at `at_ms`. `None` for a raw provider
@@ -89,6 +116,14 @@ pub fn encode_output(output: &ActionOutput, at_ms: u64) -> Option<Map<String, Va
             "truncated": truncated,
         }),
         ActionOutput::Written { bytes_written } => json!({ "bytes_written": bytes_written }),
+        ActionOutput::Elements {
+            elements,
+            truncated,
+        } => json!({
+            "elements": elements.iter().map(element).collect::<Vec<_>>(),
+            "truncated": truncated,
+        }),
+        ActionOutput::Element(e) => element(e),
         ActionOutput::Text(text) => json!({ "text": text }),
         ActionOutput::Done => json!({}),
     };

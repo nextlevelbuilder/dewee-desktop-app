@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.request.computer.device.capabilities.unbounded_queue.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}
