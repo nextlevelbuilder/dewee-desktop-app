@@ -1,13 +1,17 @@
 //! The Linux provider's logic, over a [`Backend`]: what each action sends, where its input
 //! may land, what it needs first, and what it must release. Nothing here calls the OS.
 
+mod background;
+
 use crate::backend::{Backend, CaptureRequest, Hit, InputEvent, Keysym, MouseButton, SessionKind};
+use crate::elements::{window_app, Secure};
 use crate::ids::{window_owner, window_xid};
 use crate::keys;
 use dewee_desktop_control::{
-    ActionOutput, AppId, Button, CaptureTarget, DesktopAction, DesktopProvider, DisplayInfo,
-    FocusConstraint, Frame, ImageFormat, Key, Modifier, OsPoint, Permission, ProviderError,
-    ProviderInfo, Region, WindowId, WindowInfo,
+    ActionOutput, AppId, BackgroundSupport, Button, CaptureTarget, DesktopAction, DesktopProvider,
+    DisplayInfo, ElementHandle, ElementNode, ElementQuery, FocusConstraint, FoundElements, Frame,
+    ImageFormat, Key, Modifier, OsPoint, Permission, ProviderError, ProviderInfo, Region, WindowId,
+    WindowInfo,
 };
 use dewee_device_broker::{LaneState, Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
@@ -57,6 +61,8 @@ pub struct LinuxProvider<B: Backend> {
     interrupt: Option<Arc<StopLane>>,
     /// Processes whose windows input never reaches: Dewee Desktop and this broker.
     own: OwnProcesses,
+    /// Password fields seen by the element actions.
+    secure: Secure,
 }
 
 /// Where an action stands: before any input was sent, a refusal means nothing happened.
@@ -98,6 +104,7 @@ impl<B: Backend> LinuxProvider<B> {
             held_buttons: BTreeSet::new(),
             interrupt: None,
             own: OwnProcesses::of_this_process(),
+            secure: Secure::default(),
         }
     }
 
@@ -132,6 +139,12 @@ impl<B: Backend> LinuxProvider<B> {
     /// The backend.
     pub fn backend(&self) -> &B {
         &self.backend
+    }
+
+    /// The backend, for a test to change what it reports.
+    #[cfg(test)]
+    pub(crate) fn backend_mut(&mut self) -> &mut B {
+        &mut self.backend
     }
 
     fn interrupted(&self) -> bool {
@@ -671,6 +684,47 @@ impl<B: Backend> DesktopProvider for LinuxProvider<B> {
         }
     }
 
+    fn background_support(&self) -> BackgroundSupport {
+        self.support()
+    }
+
+    fn preflight_elements(&mut self, app: &AppId) -> Result<(), ProviderError> {
+        self.check_elements(app)
+    }
+
+    fn find_elements(
+        &mut self,
+        app: &AppId,
+        query: &ElementQuery,
+    ) -> Result<FoundElements, ProviderError> {
+        self.find_in(app, query)
+    }
+
+    fn read_element(
+        &mut self,
+        app: &AppId,
+        handle: &ElementHandle,
+    ) -> Result<ElementNode, ProviderError> {
+        self.read_one(app, handle)
+    }
+
+    fn press_element(&mut self, app: &AppId, handle: &ElementHandle) -> Result<(), ProviderError> {
+        self.press_one(app, handle)
+    }
+
+    fn set_element_value(
+        &mut self,
+        app: &AppId,
+        handle: &ElementHandle,
+        value: &str,
+    ) -> Result<(), ProviderError> {
+        self.set_one(app, handle, value)
+    }
+
+    fn person_using(&mut self, app: &AppId) -> bool {
+        self.person_on(app)
+    }
+
     fn preflight(&mut self, action: &DesktopAction) -> Result<(), ProviderError> {
         if matches!(action, DesktopAction::Wait { .. }) {
             return Ok(());
@@ -853,6 +907,18 @@ impl<B: Backend> DesktopProvider for LinuxProvider<B> {
             } else {
                 Resolved::Missing
             }
+        } else if let Some(w) = id.strip_prefix("window:").filter(|w| w.starts_with("ax.")) {
+            // A window of an element action, known to the accessibility tree alone.
+            match self
+                .backend
+                .accessibility()
+                .and_then(|a11y| window_app(a11y.as_ref(), w))
+            {
+                Some(app) => Resolved::Window {
+                    app_id: app.as_str().to_owned(),
+                },
+                None => Resolved::Missing,
+            }
         } else if let Some(w) = id.strip_prefix("window:") {
             match self
                 .backend
@@ -988,4 +1054,4 @@ impl<B: Backend> Drag for Dragging<'_, B> {
 
 #[cfg(test)]
 #[path = "provider_tests.rs"]
-mod tests;
+pub(crate) mod tests;

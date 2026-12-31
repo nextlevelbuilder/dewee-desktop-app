@@ -1,0 +1,848 @@
+//! The rules of the background element actions over an [`Accessibility`] bus: which objects
+//! belong to the granted application, what a modal dialog blocks, what counts as a password
+//! field, and which actions an element takes without the focus, the pointer or the keyboard.
+//! Nothing here calls the OS.
+
+use crate::accessibility::{A11yError, Accessibility, NodeInfo, ObjectRef};
+use crate::ids::ProcessKey;
+use dewee_desktop_control::{
+    AppId, ElementHandle, ElementNode, ElementQuery, ElementRole, FoundElements, ProviderError,
+    WindowId,
+};
+use dewee_provider_shared::OwnProcesses;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::time::{Duration, Instant};
+
+/// The most objects one walk of an application reads.
+pub(crate) const MAX_NODES: usize = 4_000;
+/// The most children of one object a walk reads: a spreadsheet publishes millions.
+pub(crate) const MAX_CHILDREN: usize = 500;
+/// The deepest a walk goes; a tree that loops ends here.
+const MAX_DEPTH: usize = 60;
+/// The longest one walk takes.
+const WALK_TIME: Duration = Duration::from_secs(3);
+/// The most password fields remembered as such.
+const MAX_REMEMBERED_SECURE: usize = 512;
+/// The longest value read, one more than a result shows, so a cut one says so.
+const MAX_VALUE_READ: usize = dewee_device_protocol::MAX_ELEMENT_VALUE_CHARS + 1;
+/// Actions that press an element. Others (focus, show a menu, expand, edit) are not used.
+const PRESS_ACTIONS: [&str; 5] = ["click", "press", "activate", "toggle", "jump"];
+
+// `AtspiRole` numbers.
+mod role {
+    pub const CHECK_BOX: u32 = 7;
+    pub const CHECK_MENU_ITEM: u32 = 8;
+    pub const COLOR_CHOOSER: u32 = 9;
+    pub const COMBO_BOX: u32 = 11;
+    pub const DATE_EDITOR: u32 = 12;
+    pub const DIAL: u32 = 15;
+    pub const DIALOG: u32 = 16;
+    pub const FILE_CHOOSER: u32 = 19;
+    pub const FILLER: u32 = 20;
+    pub const FONT_CHOOSER: u32 = 22;
+    pub const FRAME: u32 = 23;
+    pub const LABEL: u32 = 29;
+    pub const LIST: u32 = 31;
+    pub const LIST_ITEM: u32 = 32;
+    pub const MENU: u32 = 33;
+    pub const MENU_BAR: u32 = 34;
+    pub const MENU_ITEM: u32 = 35;
+    pub const OPTION_PANE: u32 = 36;
+    pub const PAGE_TAB: u32 = 37;
+    pub const PAGE_TAB_LIST: u32 = 38;
+    pub const PANEL: u32 = 39;
+    pub const PASSWORD_TEXT: u32 = 40;
+    pub const POPUP_MENU: u32 = 41;
+    pub const PUSH_BUTTON: u32 = 43;
+    pub const RADIO_BUTTON: u32 = 44;
+    pub const RADIO_MENU_ITEM: u32 = 45;
+    pub const ROOT_PANE: u32 = 46;
+    pub const SCROLL_PANE: u32 = 49;
+    pub const SLIDER: u32 = 51;
+    pub const SPIN_BUTTON: u32 = 52;
+    pub const SPLIT_PANE: u32 = 53;
+    pub const TABLE: u32 = 55;
+    pub const TABLE_CELL: u32 = 56;
+    pub const TEAROFF_MENU_ITEM: u32 = 59;
+    pub const TEXT: u32 = 61;
+    pub const TOGGLE_BUTTON: u32 = 62;
+    pub const TOOL_BAR: u32 = 63;
+    pub const TREE: u32 = 65;
+    pub const TREE_TABLE: u32 = 66;
+    pub const VIEWPORT: u32 = 68;
+    pub const WINDOW: u32 = 69;
+    pub const PARAGRAPH: u32 = 73;
+    pub const AUTOCOMPLETE: u32 = 76;
+    pub const EDITBAR: u32 = 77;
+    pub const ENTRY: u32 = 79;
+    pub const CAPTION: u32 = 81;
+    pub const DOCUMENT_FRAME: u32 = 82;
+    pub const HEADING: u32 = 83;
+    pub const SECTION: u32 = 85;
+    pub const FORM: u32 = 87;
+    pub const LINK: u32 = 88;
+    pub const TABLE_ROW: u32 = 90;
+    pub const TREE_ITEM: u32 = 91;
+    pub const DOCUMENT_TEXT: u32 = 94;
+    pub const DOCUMENT_WEB: u32 = 95;
+    pub const LIST_BOX: u32 = 98;
+    pub const GROUPING: u32 = 99;
+    pub const STATIC: u32 = 116;
+    pub const PUSH_BUTTON_MENU: u32 = 129;
+}
+
+// `AtspiStateType` bit numbers.
+pub(crate) mod state {
+    pub const ACTIVE: u32 = 1;
+    pub const CHECKED: u32 = 4;
+    pub const DEFUNCT: u32 = 6;
+    pub const EDITABLE: u32 = 7;
+    pub const ENABLED: u32 = 8;
+    pub const MODAL: u32 = 16;
+    pub const MULTI_LINE: u32 = 17;
+    pub const SENSITIVE: u32 = 24;
+    pub const SHOWING: u32 = 25;
+    pub const SINGLE_LINE: u32 = 26;
+    pub const VISIBLE: u32 = 30;
+    pub const HAS_POPUP: u32 = 42;
+    pub const READ_ONLY: u32 = 43;
+}
+
+fn has(info: &NodeInfo, bit: u32) -> bool {
+    info.states & (1 << bit) != 0
+}
+
+/// True for a menu or one of its entries.
+fn menu_like(role: u32) -> bool {
+    matches!(
+        role,
+        role::MENU
+            | role::MENU_ITEM
+            | role::CHECK_MENU_ITEM
+            | role::RADIO_MENU_ITEM
+            | role::POPUP_MENU
+            | role::TEAROFF_MENU_ITEM
+    )
+}
+
+/// The contract's role for an object.
+fn element_role(info: &NodeInfo) -> ElementRole {
+    let lines = || {
+        if has(info, state::MULTI_LINE) {
+            ElementRole::TextArea
+        } else {
+            ElementRole::TextField
+        }
+    };
+    match info.role {
+        role::PUSH_BUTTON | role::TOGGLE_BUTTON | role::PUSH_BUTTON_MENU => ElementRole::Button,
+        role::CHECK_BOX => ElementRole::Checkbox,
+        role::RADIO_BUTTON => ElementRole::Radio,
+        role::COMBO_BOX => ElementRole::Combobox,
+        role::PASSWORD_TEXT
+        | role::ENTRY
+        | role::AUTOCOMPLETE
+        | role::EDITBAR
+        | role::DATE_EDITOR => lines(),
+        role::TEXT
+        | role::PARAGRAPH
+        | role::DOCUMENT_FRAME
+        | role::DOCUMENT_TEXT
+        | role::DOCUMENT_WEB => {
+            if has(info, state::EDITABLE) || info.role == role::TEXT {
+                lines()
+            } else {
+                ElementRole::Group
+            }
+        }
+        role::LABEL | role::STATIC | role::HEADING | role::CAPTION => ElementRole::Label,
+        role::LINK => ElementRole::Link,
+        role::LIST | role::LIST_BOX | role::TABLE | role::TREE | role::TREE_TABLE => {
+            ElementRole::List
+        }
+        role::LIST_ITEM | role::TABLE_ROW | role::TABLE_CELL | role::TREE_ITEM => {
+            ElementRole::ListItem
+        }
+        role::MENU
+        | role::MENU_ITEM
+        | role::CHECK_MENU_ITEM
+        | role::RADIO_MENU_ITEM
+        | role::TEAROFF_MENU_ITEM => ElementRole::MenuItem,
+        role::SLIDER | role::SPIN_BUTTON | role::DIAL => ElementRole::Slider,
+        role::PAGE_TAB => ElementRole::Tab,
+        role::FRAME
+        | role::DIALOG
+        | role::WINDOW
+        | role::FILE_CHOOSER
+        | role::COLOR_CHOOSER
+        | role::FONT_CHOOSER => ElementRole::Window,
+        role::PANEL
+        | role::FILLER
+        | role::GROUPING
+        | role::SECTION
+        | role::FORM
+        | role::SCROLL_PANE
+        | role::VIEWPORT
+        | role::SPLIT_PANE
+        | role::TOOL_BAR
+        | role::MENU_BAR
+        | role::PAGE_TAB_LIST
+        | role::ROOT_PANE
+        | role::OPTION_PANE => ElementRole::Group,
+        _ => ElementRole::Other,
+    }
+}
+
+/// True when an element of this role may be pressed. A text field's action submits its
+/// form, and a combo box or menu opens a popup that takes the person's keyboard and
+/// pointer, so neither is offered.
+fn pressable(info: &NodeInfo) -> bool {
+    !matches!(
+        info.role,
+        role::COMBO_BOX
+            | role::MENU
+            | role::POPUP_MENU
+            | role::PUSH_BUTTON_MENU
+            | role::TEXT
+            | role::ENTRY
+            | role::PASSWORD_TEXT
+            | role::AUTOCOMPLETE
+            | role::EDITBAR
+            | role::DATE_EDITOR
+            | role::PARAGRAPH
+            | role::DOCUMENT_FRAME
+            | role::DOCUMENT_TEXT
+            | role::DOCUMENT_WEB
+    ) && element_role(info) != ElementRole::Window
+        && !has(info, state::HAS_POPUP)
+}
+
+/// True when `text` is only the marks a password field shows in place of its characters.
+fn masked(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|c| matches!(c, '●' | '•' | '∙'))
+}
+
+/// The application the walk is about.
+pub(crate) struct Target<'a> {
+    pub a11y: &'a dyn Accessibility,
+    pub app: &'a AppId,
+    /// Dewee Desktop and this broker: their objects are never read.
+    pub own: &'a OwnProcesses,
+    /// Whether a stop came: the walk ends between two calls.
+    pub stopped: &'a dyn Fn() -> bool,
+}
+
+/// One application registered on the bus.
+pub(crate) struct AppRoot {
+    root: ObjectRef,
+    pid: i32,
+    start: u64,
+}
+
+struct Walked {
+    at: ObjectRef,
+    info: NodeInfo,
+    parent: Option<usize>,
+    /// One past the last node below this one.
+    end: usize,
+    /// The window it is in: the index of its top-level node.
+    top: usize,
+    /// Which application root it was found under.
+    app: usize,
+    /// Activating it would open a menu.
+    opens_menu: bool,
+}
+
+/// An application's objects, in the order a person would read them.
+pub(crate) struct Tree {
+    apps: Vec<AppRoot>,
+    nodes: Vec<Walked>,
+    /// Not everything was read.
+    pub truncated: bool,
+}
+
+/// Modal windows the display server knows of, which the accessibility tree may not show.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ModalWindows {
+    /// The application's own modal windows.
+    pub own: usize,
+    /// Modal windows of other programs standing over one of the application's, such as a
+    /// file chooser the desktop shows for it.
+    pub foreign: usize,
+}
+
+impl Target<'_> {
+    /// The applications on the bus that run `app`. [`ProviderError::OwnWindow`] when one of
+    /// them is Dewee Desktop or this broker.
+    pub fn roots(&self) -> Result<Vec<AppRoot>, ProviderError> {
+        let mut found = Vec::new();
+        let all = self
+            .a11y
+            .applications()
+            .map_err(|_| ProviderError::UnsupportedEnvironment)?;
+        for (root, pid) in all {
+            let Some(process) = self.a11y.process(pid) else {
+                continue;
+            };
+            if process.app != *self.app {
+                continue;
+            }
+            if self.is_own(pid, &process.app) {
+                return Err(ProviderError::OwnWindow);
+            }
+            found.push(AppRoot {
+                root,
+                pid,
+                start: process.start,
+            });
+        }
+        Ok(found)
+    }
+
+    /// True for Dewee Desktop and this broker, and for a web engine either of them runs,
+    /// which shows their own pages.
+    fn is_own(&self, pid: i32, app: &AppId) -> bool {
+        self.own.contains(pid)
+            || (app.as_str().starts_with("WebKit") && self.descends(pid, |p| self.own.contains(p)))
+    }
+
+    /// True when `pid` or one of its parents satisfies `is`.
+    fn descends(&self, pid: i32, is: impl Fn(i32) -> bool) -> bool {
+        let mut pid = pid;
+        for _ in 0..16 {
+            if pid <= 1 {
+                return false;
+            }
+            if is(pid) {
+                return true;
+            }
+            let Some(process) = self.a11y.process(pid) else {
+                return false;
+            };
+            pid = process.parent;
+        }
+        false
+    }
+
+    /// True when an object published on `bus`, found in the tree of the application with
+    /// `pid`, is that application's: published by it or by a process it started, such as a
+    /// web engine. A tree is whatever an application says it is, so one that names another
+    /// application's objects does not reach them.
+    fn belongs(&self, bus: &str, pid: i32) -> bool {
+        self.a11y
+            .connection_pid(bus)
+            .is_some_and(|other| self.descends(other, |p| p == pid) && !self.own.contains(other))
+    }
+
+    /// Reads the windows of `apps` and what is in them. An object that is not shown is left
+    /// out with everything below it.
+    pub fn walk(&self, apps: Vec<AppRoot>) -> Result<Tree, ProviderError> {
+        let started = Instant::now();
+        let mut tree = Tree {
+            apps,
+            nodes: Vec::new(),
+            truncated: false,
+        };
+        let mut seen: HashSet<ObjectRef> = HashSet::new();
+        let mut buses: HashMap<String, bool> = HashMap::new();
+        for app in 0..tree.apps.len() {
+            let (root, pid) = (tree.apps[app].root.clone(), tree.apps[app].pid);
+            // Objects still to read, last first, with their parent's index and depth; and
+            // the nodes whose subtrees are still open.
+            let mut queue: Vec<(ObjectRef, Option<usize>, usize)> = Vec::new();
+            self.push_children(&mut tree, &mut queue, &root, None, 0)?;
+            // Modal windows are read first, so that a walk cut short cannot miss the
+            // dialog that blocks what it did read. The queue is taken from its end.
+            queue.sort_by_cached_key(|(at, ..)| {
+                self.a11y
+                    .node(at)
+                    .is_ok_and(|n| has(&n, state::MODAL) && has(&n, state::SHOWING))
+            });
+            while let Some((at, parent, depth)) = queue.pop() {
+                if (self.stopped)() {
+                    return Err(ProviderError::TargetGone);
+                }
+                if tree.nodes.len() >= MAX_NODES || started.elapsed() > WALK_TIME {
+                    tree.truncated = true;
+                    break;
+                }
+                let allowed = at.bus == root.bus
+                    || *buses
+                        .entry(at.bus.clone())
+                        .or_insert_with(|| self.belongs(&at.bus, pid));
+                if !allowed || !seen.insert(at.clone()) {
+                    continue;
+                }
+                // An object that went away meanwhile, or does not answer, is left out.
+                let Ok(info) = self.a11y.node(&at) else {
+                    tree.truncated = true;
+                    continue;
+                };
+                let shown = !has(&info, state::DEFUNCT)
+                    && has(&info, state::VISIBLE)
+                    && has(&info, state::SHOWING);
+                // A button holding a menu, shown or not, opens it when pressed.
+                if let Some(p) = parent {
+                    let holder = &mut tree.nodes[p];
+                    let in_menu = menu_like(holder.info.role) || holder.info.role == role::MENU_BAR;
+                    if menu_like(info.role) && !in_menu {
+                        holder.opens_menu = true;
+                    }
+                }
+                if !shown {
+                    continue;
+                }
+                let index = tree.nodes.len();
+                let secure = info.role == role::PASSWORD_TEXT;
+                tree.nodes.push(Walked {
+                    at: at.clone(),
+                    info,
+                    parent,
+                    end: index + 1,
+                    top: parent.map_or(index, |p| tree.nodes[p].top),
+                    app,
+                    opens_menu: false,
+                });
+                // What a password field holds inside is part of it.
+                if secure {
+                    continue;
+                }
+                if depth >= MAX_DEPTH {
+                    tree.truncated = true;
+                    continue;
+                }
+                self.push_children(&mut tree, &mut queue, &at, Some(index), depth + 1)?;
+            }
+        }
+        // Subtree ends, from the last node up.
+        for i in (0..tree.nodes.len()).rev() {
+            if let Some(p) = tree.nodes[i].parent {
+                tree.nodes[p].end = tree.nodes[p].end.max(tree.nodes[i].end);
+            }
+        }
+        Ok(tree)
+    }
+
+    fn push_children(
+        &self,
+        tree: &mut Tree,
+        queue: &mut Vec<(ObjectRef, Option<usize>, usize)>,
+        at: &ObjectRef,
+        parent: Option<usize>,
+        depth: usize,
+    ) -> Result<(), ProviderError> {
+        match self.a11y.children(at, MAX_CHILDREN, self.stopped) {
+            Ok((children, more)) => {
+                tree.truncated |= more;
+                queue.extend(children.into_iter().rev().map(|c| (c, parent, depth)));
+                Ok(())
+            }
+            // A part that does not answer is missing; the application itself not answering
+            // means there is nothing to work on.
+            Err(_) if parent.is_some() => {
+                tree.truncated = true;
+                Ok(())
+            }
+            Err(A11yError::Gone) => Err(ProviderError::TargetGone),
+            Err(A11yError::Failed) => Err(ProviderError::UnsupportedEnvironment),
+        }
+    }
+}
+
+impl Tree {
+    /// True when the application publishes nothing below its windows: its toolkit has no
+    /// accessibility tree, or has it switched off.
+    pub fn bare(&self) -> bool {
+        self.nodes.iter().all(|n| n.parent.is_none())
+    }
+
+    /// Whether any window was found.
+    pub fn has_windows(&self) -> bool {
+        !self.nodes.is_empty()
+    }
+
+    /// Which nodes a modal dialog or sheet leaves reachable. A modal object's own subtree is
+    /// reachable; everything else is blocked. With several modal objects, only one inside
+    /// all the others is known to be on top; otherwise nothing is reachable. A modal window
+    /// the display server reports and the tree does not explain blocks everything.
+    fn reachable(&self, modal: Option<ModalWindows>) -> std::ops::Range<usize> {
+        let modals: Vec<usize> = (0..self.nodes.len())
+            .filter(|i| has(&self.nodes[*i].info, state::MODAL))
+            .collect();
+        let modal_windows = modals
+            .iter()
+            .filter(|i| self.nodes[**i].parent.is_none())
+            .count();
+        if modal.is_some_and(|m| m.foreign > 0 || m.own > modal_windows) {
+            return 0..0;
+        }
+        let Some(&top) = modals.last() else {
+            return 0..self.nodes.len();
+        };
+        let nested = modals.iter().all(|i| *i <= top && top < self.nodes[*i].end);
+        if nested {
+            top..self.nodes[top].end
+        } else {
+            0..0
+        }
+    }
+
+    /// What names the list item or table row holding node `i`: the names of everything in
+    /// it that is not a field. A list reuses its widgets for other items, so a button that
+    /// is "the same object" may now delete something else.
+    fn row_mark(&self, i: usize) -> u64 {
+        let row = std::iter::successors(Some(i), |n| self.nodes[*n].parent).find(|n| {
+            matches!(
+                self.nodes[*n].info.role,
+                role::LIST_ITEM | role::TABLE_ROW | role::TREE_ITEM
+            )
+        });
+        let Some(row) = row else {
+            return 0;
+        };
+        let mut h = DefaultHasher::new();
+        for n in &self.nodes[row..self.nodes[row].end] {
+            n.info.name.hash(&mut h);
+        }
+        h.finish()
+    }
+
+    fn handle(&self, i: usize) -> ElementHandle {
+        let at = &self.nodes[i].at;
+        ElementHandle(format!(
+            "{}\n{}\n{:016x}",
+            at.bus,
+            at.path,
+            self.row_mark(i)
+        ))
+    }
+
+    fn window(&self, i: usize, boot: &str) -> Option<WindowId> {
+        let node = &self.nodes[i];
+        let app = &self.apps[node.app];
+        window_id(
+            ProcessKey {
+                pid: app.pid,
+                start: app.start,
+                boot,
+            },
+            &self.nodes[node.top].at,
+        )
+    }
+
+    /// The node `handle` names, while it is in the tree and its row is the same.
+    pub fn locate(&self, handle: &ElementHandle) -> Option<usize> {
+        let mut parts = handle.0.split('\n');
+        let (bus, path) = (parts.next()?, parts.next()?);
+        let i = self
+            .nodes
+            .iter()
+            .position(|n| n.at.bus == bus && n.at.path == path)?;
+        (self.handle(i) == *handle).then_some(i)
+    }
+}
+
+/// The id of a window known only to the accessibility tree:
+/// `ax.<pid>.<start>.<boot>.<object>`. It names the process, so it is checked without the
+/// bus, and the window object, so two windows differ.
+pub(crate) fn window_id(owner: ProcessKey<'_>, top: &ObjectRef) -> Option<WindowId> {
+    let mut h = DefaultHasher::new();
+    top.hash(&mut h);
+    WindowId::new(format!(
+        "ax.{}.{}.{}.{:016x}",
+        owner.pid,
+        owner.start,
+        owner.boot,
+        h.finish()
+    ))
+    .ok()
+}
+
+/// The app a [`window_id`] belongs to, while the process it names still runs.
+pub(crate) fn window_app(a11y: &dyn Accessibility, id: &str) -> Option<AppId> {
+    let mut parts = id.strip_prefix("ax.")?.split('.');
+    let pid: i32 = parts.next()?.parse().ok()?;
+    let start: u64 = parts.next()?.parse().ok()?;
+    let boot = parts.next()?;
+    if Some(boot) != a11y.boot() || parts.next().is_none() {
+        return None;
+    }
+    let process = a11y.process(pid)?;
+    (process.start == start).then_some(process.app)
+}
+
+/// Password fields seen so far: one whose text is later revealed stays one.
+#[derive(Debug, Default)]
+pub(crate) struct Secure(HashSet<ObjectRef>);
+
+impl Secure {
+    fn remember(&mut self, at: &ObjectRef) {
+        if self.0.len() >= MAX_REMEMBERED_SECURE {
+            self.0.clear();
+        }
+        self.0.insert(at.clone());
+    }
+}
+
+/// Node `i` as the provider reports it.
+pub(crate) fn describe(
+    target: &Target<'_>,
+    tree: &Tree,
+    i: usize,
+    modal: Option<ModalWindows>,
+    secure: &mut Secure,
+) -> Result<ElementNode, ProviderError> {
+    let a11y = target.a11y;
+    let node = &tree.nodes[i];
+    let (at, info) = (&node.at, &node.info);
+    let boot = a11y.boot().ok_or(ProviderError::UnsupportedEnvironment)?;
+    let window = tree.window(i, boot).ok_or(ProviderError::TargetGone)?;
+    let gone = |_| ProviderError::TargetGone;
+    let interfaces = a11y.interfaces(at).map_err(gone)?;
+    let has_interface = |name: &str| interfaces.iter().any(|i| i == name);
+    let role = element_role(info);
+    let field = matches!(role, ElementRole::TextField | ElementRole::TextArea);
+
+    // Decided before any text is read.
+    let mut hidden = info.role == role::PASSWORD_TEXT
+        || secure.0.contains(at)
+        || (field
+            && a11y
+                .input_type(at)
+                .is_some_and(|t| t.eq_ignore_ascii_case("password")));
+    let mut value = None;
+    if !hidden && has_interface("Text") && (field || info.name.is_empty()) {
+        let text = a11y.text(at, MAX_VALUE_READ).map_err(gone)?;
+        // A field that shows only marks hides what it holds, whatever it calls itself.
+        if field && masked(&text) {
+            hidden = true;
+        } else if field || (role == ElementRole::Label && !text.is_empty()) {
+            value = Some(text);
+        }
+    }
+    if hidden {
+        secure.remember(at);
+    }
+    let slider = role == ElementRole::Slider && has_interface("Value");
+    let checkable = matches!(
+        info.role,
+        role::CHECK_BOX
+            | role::RADIO_BUTTON
+            | role::CHECK_MENU_ITEM
+            | role::RADIO_MENU_ITEM
+            | role::TOGGLE_BUTTON
+    );
+    if !hidden && slider {
+        value = Some(a11y.number(at).map_err(gone)?.current.to_string());
+    } else if !hidden && checkable {
+        let checked = has(info, state::CHECKED);
+        // An unchecked toggle button cannot be told from a plain one.
+        if checked || info.role != role::TOGGLE_BUTTON {
+            value = Some(if checked { "checked" } else { "unchecked" }.to_owned());
+        }
+    }
+    let press = !hidden
+        && !node.opens_menu
+        && pressable(info)
+        && has_interface("Action")
+        && press_index(a11y, at).map_err(gone)?.is_some();
+    let writable = !hidden && !has(info, state::READ_ONLY);
+    let set_value = writable
+        && ((field && has(info, state::EDITABLE) && has_interface("EditableText")) || slider);
+    let enabled = has(info, state::ENABLED)
+        && has(info, state::SENSITIVE)
+        && tree.reachable(modal).contains(&i);
+    Ok(ElementNode {
+        handle: tree.handle(i),
+        window,
+        role,
+        name: info.name.clone(),
+        value,
+        enabled,
+        press,
+        set_value,
+        secure: hidden,
+    })
+}
+
+fn press_index(a11y: &dyn Accessibility, at: &ObjectRef) -> Result<Option<usize>, A11yError> {
+    let actions = a11y.actions(at)?;
+    Ok(PRESS_ACTIONS
+        .iter()
+        .find_map(|wanted| actions.iter().position(|a| a.eq_ignore_ascii_case(wanted))))
+}
+
+/// The elements of `tree` matching `query`. Layout containers with no name and nothing to
+/// do with them are left out.
+pub(crate) fn find(
+    target: &Target<'_>,
+    tree: &Tree,
+    query: &ElementQuery,
+    modal: Option<ModalWindows>,
+    secure: &mut Secure,
+) -> Result<FoundElements, ProviderError> {
+    let boot = target
+        .a11y
+        .boot()
+        .ok_or(ProviderError::UnsupportedEnvironment)?;
+    let wanted = query.name.as_ref().map(|n| n.to_lowercase());
+    let mut elements = Vec::new();
+    let mut truncated = tree.truncated;
+    for i in 0..tree.nodes.len() {
+        let info = &tree.nodes[i].info;
+        if query.role.is_some_and(|r| r != element_role(info))
+            || wanted
+                .as_ref()
+                .is_some_and(|w| !info.name.to_lowercase().contains(w))
+            || query
+                .window
+                .as_ref()
+                .is_some_and(|w| tree.window(i, boot).as_ref() != Some(w))
+        {
+            continue;
+        }
+        if (target.stopped)() {
+            return Err(ProviderError::TargetGone);
+        }
+        // An element that went away while it was described is not listed.
+        let Ok(node) = describe(target, tree, i, modal, secure) else {
+            truncated = true;
+            continue;
+        };
+        let container = matches!(node.role, ElementRole::Group | ElementRole::Other);
+        if container
+            && node.name.is_empty()
+            && !node.press
+            && !node.set_value
+            && node.value.is_none()
+        {
+            continue;
+        }
+        if elements.len() >= query.limit {
+            truncated = true;
+            break;
+        }
+        elements.push(node);
+    }
+    Ok(FoundElements {
+        elements,
+        truncated,
+    })
+}
+
+/// The error of a change the application did not answer.
+fn effect_error(e: A11yError) -> ProviderError {
+    match e {
+        A11yError::Gone => ProviderError::TargetGone,
+        A11yError::Failed => ProviderError::FailedAfterStart,
+    }
+}
+
+/// Presses node `i`, read just now as `node`. `may_act` is asked immediately before.
+pub(crate) fn press(
+    a11y: &dyn Accessibility,
+    tree: &Tree,
+    i: usize,
+    node: &ElementNode,
+    may_act: impl FnOnce() -> Result<(), ProviderError>,
+) -> Result<(), ProviderError> {
+    let at = &tree.nodes[i].at;
+    if node.secure {
+        return Err(ProviderError::SecureInput);
+    }
+    if !node.enabled || !node.press {
+        return Err(ProviderError::TargetGone);
+    }
+    let index = press_index(a11y, at)
+        .map_err(|_| ProviderError::TargetGone)?
+        .ok_or(ProviderError::TargetGone)?;
+    may_act()?;
+    match a11y.do_action(at, index) {
+        Ok(true) => Ok(()),
+        // The toolkit refused it, as for a control that became insensitive.
+        Ok(false) => Err(ProviderError::TargetGone),
+        Err(e) => Err(effect_error(e)),
+    }
+}
+
+/// Replaces the value of node `i`, read just now as `node`, with `value`. `may_act` is asked
+/// immediately before.
+pub(crate) fn set_value(
+    a11y: &dyn Accessibility,
+    tree: &Tree,
+    i: usize,
+    node: &ElementNode,
+    value: &str,
+    may_act: impl FnOnce() -> Result<(), ProviderError>,
+) -> Result<(), ProviderError> {
+    let (at, info) = (&tree.nodes[i].at, &tree.nodes[i].info);
+    if node.secure {
+        return Err(ProviderError::SecureInput);
+    }
+    if !node.enabled || !node.set_value {
+        return Err(ProviderError::TargetGone);
+    }
+    if node.role == ElementRole::Slider {
+        let limits = a11y.number(at).map_err(|_| ProviderError::TargetGone)?;
+        let number = value
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|n| (limits.minimum..=limits.maximum).contains(n))
+            .ok_or(ProviderError::UnsupportedAction)?;
+        may_act()?;
+        return a11y.set_number(at, number).map_err(effect_error);
+    }
+    if has(info, state::SINGLE_LINE) && value.contains('\n') {
+        return Err(ProviderError::UnsupportedAction);
+    }
+    may_act()?;
+    match a11y.set_text(at, value) {
+        Ok(true) => {}
+        Ok(false) => return Err(ProviderError::TargetGone),
+        Err(e) => return Err(effect_error(e)),
+    }
+    // A field may cut or filter what it is given; then what it holds is not known.
+    match a11y.text(at, value.chars().count() + 1) {
+        Ok(now) if now == value => Ok(()),
+        _ => Err(ProviderError::FailedAfterStart),
+    }
+}
+
+/// Where the person is, told from the windows themselves, for a session that shows neither
+/// focus nor pointer (Wayland): true when a window of `app` is the active one, and also
+/// when no window anywhere says it is, since then the person cannot be located. The pointer
+/// over an inactive window cannot be seen.
+pub(crate) fn active_or_unknown(a11y: &dyn Accessibility, app: &AppId) -> bool {
+    let Ok(apps) = a11y.applications() else {
+        return true;
+    };
+    let started = Instant::now();
+    let mut elsewhere = false;
+    for (root, pid) in apps {
+        let ours = a11y.process(pid).is_some_and(|p| p.app == *app);
+        let Ok((windows, _)) = a11y.children(&root, MAX_CHILDREN, &|| false) else {
+            if ours {
+                return true;
+            }
+            continue;
+        };
+        for window in windows {
+            let active = a11y.node(&window).is_ok_and(|n| has(&n, state::ACTIVE));
+            if active && ours {
+                return true;
+            }
+            elsewhere |= active;
+        }
+        if started.elapsed() > WALK_TIME {
+            return true;
+        }
+    }
+    !elsewhere
+}
+
+#[cfg(test)]
+#[path = "elements_tests.rs"]
+mod tests;

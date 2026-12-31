@@ -172,3 +172,11 @@ Refs #17. 2026-12-31, Linux container: **no physical device**, and no gate or sl
 - Client: `tsc` and Vitest for the device screens of `packages/app-core`, Biome on the changed files, the consent dialog tests and Clippy in `apps/desktop/src-tauri`.
 - Independent review fix, same day: the broker's workspace policy and rules now cover the element actions (they were left out, so a `screen` or `input` ask or deny and every rule had no effect on them), and a waiting command sent again after its cancel no longer runs. Both have tests against the fake Gateway that fail without the fix.
 - **NOT TESTED**: the real Gateway end to end, the consent and approval dialogs on screen, and macOS, Windows, X11 or Wayland.
+
+## Computer Use: background element actions on Linux over AT-SPI (CI/VM and container only)
+
+Refs #17. 2026-12-31, hosted Linux VM and Linux container: **no physical device**, and no gate or slice status above changes. #17's acceptance criteria are not met: nothing was sampled on a person's computer, on Wayland, or on macOS and Windows.
+
+- `dewee-provider-linux` offers `elements.find`, `read`, `press` and `set_value`. The rules (handles, modal dialogs, password fields, person in the application, stop) are tested over an in-memory accessibility bus on every OS.
+- Self-test with `DEWEE_SELFTEST_ELEMENTS=1`, container: GTK 3.24 under Xvfb and openbox with a session bus, and again with an environment built from nothing as the virtual screen's. Focus, active window, pointer and clipboard owner were unchanged around every action, all keys typed into another window arrived, and stop during a long read returned within 250 ms at the 95th percentile, idle and under CPU load. The pull request's "Computer Use VM" run is the CI evidence.
+- **NOT TESTED**: a physical computer, Wayland (the CI runner has no portal session), the virtual screen as the keeper starts it, Qt, Chromium, Electron and Flatpak programs, and the real Gateway end to end.

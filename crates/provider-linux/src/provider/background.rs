@@ -1,0 +1,272 @@
+//! The background element actions of [`LinuxProvider`], through the accessibility bus. None
+//! of them gives a window the focus, moves the pointer, sends a key or uses the clipboard.
+
+use super::LinuxProvider;
+use crate::accessibility::Accessibility;
+use crate::backend::{Backend, FocusedApp, Hit, SessionKind};
+use crate::elements::{self, Target, Tree};
+use crate::names::names_match;
+use dewee_desktop_control::{
+    AppId, BackgroundReason, BackgroundSupport, ElementAction, ElementHandle, ElementNode,
+    ElementQuery, FoundElements, ProviderError, SessionType,
+};
+use std::sync::Arc;
+
+/// The person's input this recent over a window of an app means they are using it.
+const RECENT_SECONDS: f64 = 3.0;
+/// Desktop shells that draw permission prompts and the lock screen themselves.
+const SHELLS: [&str; 2] = ["gnome-shell", "org.gnome.Shell"];
+
+/// The tree of an application with the node a handle names.
+struct Found {
+    tree: Tree,
+    index: usize,
+    node: ElementNode,
+}
+
+impl<B: Backend> LinuxProvider<B> {
+    fn accessibility(&self) -> Result<Arc<dyn Accessibility>, ProviderError> {
+        self.backend
+            .accessibility()
+            .ok_or(ProviderError::UnsupportedEnvironment)
+    }
+
+    /// The elements of `app`, read now.
+    fn tree(&self, a11y: &dyn Accessibility, app: &AppId) -> Result<Tree, ProviderError> {
+        let stopped = || self.interrupted();
+        let target = Target {
+            a11y,
+            app,
+            own: &self.own,
+            stopped: &stopped,
+        };
+        let roots = target.roots()?;
+        if roots.is_empty() {
+            return Err(self.no_tree(app));
+        }
+        let tree = target.walk(roots)?;
+        // A toolkit with accessibility off shows windows with nothing in them.
+        if (tree.has_windows() && tree.bare()) || (!tree.has_windows() && self.has_window(app)) {
+            return Err(ProviderError::UnsupportedEnvironment);
+        }
+        Ok(tree)
+    }
+
+    fn has_window(&self, app: &AppId) -> bool {
+        self.backend.windows().iter().any(|w| w.app == *app)
+    }
+
+    /// Why `app` has nothing on the accessibility bus: it publishes no tree, or, where
+    /// windows can be seen and it has none, it is not running.
+    fn no_tree(&self, app: &AppId) -> ProviderError {
+        if self.backend.session() == SessionKind::X11 && !self.has_window(app) {
+            ProviderError::TargetGone
+        } else {
+            ProviderError::UnsupportedEnvironment
+        }
+    }
+
+    /// Reads the element `handle` names, with everything that decides what may be done
+    /// with it: its windows, the modal dialogs over them and whether it is a password field.
+    fn locate(&mut self, app: &AppId, handle: &ElementHandle) -> Result<Found, ProviderError> {
+        let a11y = self.accessibility()?;
+        let tree = self.tree(a11y.as_ref(), app)?;
+        let index = tree.locate(handle).ok_or(ProviderError::TargetGone)?;
+        let modal = self.modal_over(a11y.as_ref(), app);
+        let mut secure = std::mem::take(&mut self.secure);
+        let stopped = || self.interrupted();
+        let target = Target {
+            a11y: a11y.as_ref(),
+            app,
+            own: &self.own,
+            stopped: &stopped,
+        };
+        let node = elements::describe(&target, &tree, index, modal, &mut secure);
+        self.secure = secure;
+        Ok(Found {
+            node: node?,
+            tree,
+            index,
+        })
+    }
+
+    /// The modal windows the display server reports over `app`'s.
+    fn modal_over(&self, a11y: &dyn Accessibility, app: &AppId) -> Option<elements::ModalWindows> {
+        let mut all: Option<elements::ModalWindows> = None;
+        let apps = a11y.applications().unwrap_or_default();
+        for (_, pid) in apps {
+            if !a11y.process(pid).is_some_and(|p| p.app == *app) {
+                continue;
+            }
+            if let Some(found) = self.backend.modal_windows(pid) {
+                let all = all.get_or_insert_with(Default::default);
+                all.own += found.own;
+                all.foreign += found.foreign;
+            }
+        }
+        all
+    }
+
+    /// Immediately before a change: the stop shortcut works, no stop came, and the screen
+    /// is neither locked nor showing an authentication prompt.
+    fn may_change(&self) -> Result<(), ProviderError> {
+        if !self.backend.stop_hotkey_active() {
+            Err(ProviderError::UnsupportedEnvironment)
+        } else if self.interrupted() {
+            Err(ProviderError::TargetGone)
+        } else if self.backend.screen_locked() {
+            Err(ProviderError::ScreenLocked)
+        } else if self.backend.permission_prompt_on_screen() {
+            Err(ProviderError::PermissionPrompt)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(super) fn support(&self) -> BackgroundSupport {
+        let mut support = if self.backend.accessibility().is_some() {
+            let mut actions: Vec<&'static str> = ElementAction::NAMES.to_vec();
+            // Without the stop shortcut nothing is changed, as no input is sent.
+            if !self.backend.stop_hotkey_active() {
+                actions.retain(|a| matches!(*a, "elements.find" | "elements.read"));
+            }
+            BackgroundSupport {
+                actions,
+                reason: None,
+                ..BackgroundSupport::unsupported(BackgroundReason::NotImplemented)
+            }
+        } else {
+            BackgroundSupport::unsupported(BackgroundReason::UnsupportedOs)
+        };
+        let facts = self.backend.desktop_facts();
+        support.os_version = facts.os_version;
+        support.os_build = facts.os_build;
+        support.compositor = facts.compositor;
+        support.session = match self.backend.session() {
+            SessionKind::X11 => SessionType::X11,
+            SessionKind::Wayland => SessionType::Wayland,
+        };
+        support
+    }
+
+    pub(super) fn check_elements(&mut self, app: &AppId) -> Result<(), ProviderError> {
+        let a11y = self.accessibility()?;
+        if self.backend.screen_locked() {
+            return Err(ProviderError::ScreenLocked);
+        }
+        if self.backend.permission_prompt_on_screen()
+            || names_match(&self.backend.secure_owners(), app.as_str())
+            || SHELLS.iter().any(|s| app.as_str().eq_ignore_ascii_case(s))
+        {
+            return Err(ProviderError::PermissionPrompt);
+        }
+        let own_window = self
+            .backend
+            .windows()
+            .iter()
+            .any(|w| w.app == *app && self.is_own(&w.id));
+        if own_window {
+            return Err(ProviderError::OwnWindow);
+        }
+        let stopped = || self.interrupted();
+        Target {
+            a11y: a11y.as_ref(),
+            app,
+            own: &self.own,
+            stopped: &stopped,
+        }
+        .roots()
+        .map(drop)
+    }
+
+    pub(super) fn find_in(
+        &mut self,
+        app: &AppId,
+        query: &ElementQuery,
+    ) -> Result<FoundElements, ProviderError> {
+        let a11y = self.accessibility()?;
+        let tree = self.tree(a11y.as_ref(), app)?;
+        let modal = self.modal_over(a11y.as_ref(), app);
+        let mut secure = std::mem::take(&mut self.secure);
+        let stopped = || self.interrupted();
+        let target = Target {
+            a11y: a11y.as_ref(),
+            app,
+            own: &self.own,
+            stopped: &stopped,
+        };
+        let found = elements::find(&target, &tree, query, modal, &mut secure);
+        self.secure = secure;
+        found
+    }
+
+    pub(super) fn read_one(
+        &mut self,
+        app: &AppId,
+        handle: &ElementHandle,
+    ) -> Result<ElementNode, ProviderError> {
+        self.locate(app, handle).map(|found| found.node)
+    }
+
+    pub(super) fn press_one(
+        &mut self,
+        app: &AppId,
+        handle: &ElementHandle,
+    ) -> Result<(), ProviderError> {
+        self.may_change()?;
+        let found = self.locate(app, handle)?;
+        let a11y = self.accessibility()?;
+        elements::press(a11y.as_ref(), &found.tree, found.index, &found.node, || {
+            self.may_change()
+        })
+    }
+
+    pub(super) fn set_one(
+        &mut self,
+        app: &AppId,
+        handle: &ElementHandle,
+        value: &str,
+    ) -> Result<(), ProviderError> {
+        self.may_change()?;
+        let found = self.locate(app, handle)?;
+        let a11y = self.accessibility()?;
+        elements::set_value(
+            a11y.as_ref(),
+            &found.tree,
+            found.index,
+            &found.node,
+            value,
+            || self.may_change(),
+        )
+    }
+
+    /// Whether the person is using `app`: it has the keyboard focus or holds an open menu,
+    /// or their pointer was just over it; and true whenever that cannot be told.
+    pub(super) fn person_on(&mut self, app: &AppId) -> bool {
+        if self.backend.session() == SessionKind::Wayland {
+            return match self.backend.accessibility() {
+                Some(a11y) => elements::active_or_unknown(a11y.as_ref(), app),
+                None => true,
+            };
+        }
+        match self.backend.focused_app() {
+            FocusedApp::Unknown => return true,
+            FocusedApp::App(focused) if focused == *app => return true,
+            FocusedApp::App(_) | FocusedApp::Nothing => {}
+        }
+        if self.backend.keyboard_grabbed()
+            && self.backend.grab_owner().is_some_and(|g| g.app == *app)
+        {
+            return true;
+        }
+        match self.backend.seconds_since_human_input() {
+            None => true,
+            Some(idle) if idle >= RECENT_SECONDS => false,
+            Some(_) => match self.backend.cursor().map(|at| self.backend.window_at(at)) {
+                Some(Hit::Window(w)) => w.app.as_ref() == Some(app),
+                Some(Hit::Nothing) => false,
+                Some(Hit::Unreadable) | None => true,
+            },
+        }
+    }
+}

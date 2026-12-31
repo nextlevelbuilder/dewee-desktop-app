@@ -219,6 +219,52 @@ pub fn aliases(app: &AppId, entries: &[DesktopEntry], running: &[RunningApp]) ->
         .collect()
 }
 
+/// Lock screens and authentication or passphrase prompts, by window class or instance or
+/// by app id (an entry ending in `*` is a prefix). Input never goes to their windows, nor
+/// to a popup of theirs holding a grab, and input is refused while one of their managed
+/// windows is on screen. The list cannot name every locker or agent: add one with
+/// `X11System::with_secure_owner`.
+pub const SECURE_OWNERS: &[&str] = &[
+    // Authentication agents and keyring prompts.
+    "polkit-gnome-authentication-agent-1",
+    "polkit-kde-authentication-agent-1",
+    "polkit-mate-authentication-agent-1",
+    "lxpolkit",
+    "lxqt-policykit-agent",
+    "xfce-polkit",
+    "gcr-prompter",
+    "pinentry*",
+    "ssh-askpass*",
+    "x11-ssh-askpass",
+    "ksshaskpass",
+    // Lock screens.
+    "i3lock*",
+    "slock",
+    "xsecurelock",
+    "xscreensaver*",
+    "light-locker",
+    "xlock*",
+    "physlock",
+    "gnome-screensaver*",
+    "cinnamon-screensaver*",
+    "mate-screensaver*",
+    "xfce4-screensaver*",
+    "kscreenlocker_greet",
+];
+
+/// True when `name` is one of `names`, ignoring case; an entry ending in `*` matches every
+/// name it starts.
+pub fn names_match(names: &[String], name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    names.iter().any(|n| {
+        let n = n.to_ascii_lowercase();
+        match n.strip_suffix('*') {
+            Some(prefix) => name.starts_with(prefix),
+            None => name == n,
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -345,5 +391,17 @@ mod tests {
                 PathBuf::from("/y/applications"),
             ]
         );
+    }
+
+    #[test]
+    fn secure_names_match_ignoring_case_and_by_prefix() {
+        let names: Vec<String> = ["pinentry*", "slock"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        assert!(names_match(&names, "Pinentry-gtk-2"));
+        assert!(names_match(&names, "SLOCK"));
+        assert!(!names_match(&names, "slocker"));
+        assert!(!names_match(&names, "gedit"));
     }
 }

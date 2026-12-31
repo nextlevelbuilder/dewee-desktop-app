@@ -9,8 +9,8 @@ use dewee_desktop_control::{AppInfo, Bounds, DisplayId, DisplayInfo, KeyCombo, P
 use dewee_provider_shared::DRAG_STEPS;
 use std::cell::RefCell;
 
-const FIXTURE: &str = "dev.dewee.fixture";
-const OTHER: &str = "org.example.Other";
+pub(crate) const FIXTURE: &str = "dev.dewee.fixture";
+pub(crate) const OTHER: &str = "org.example.Other";
 /// The boot every test window lives in.
 const BOOT: &str = "3f0c9a5e71b2";
 
@@ -25,11 +25,11 @@ fn other_window() -> WindowId {
 }
 
 #[derive(Debug)]
-struct TestBackend {
+pub(crate) struct TestBackend {
     session: SessionKind,
     displays: Vec<DisplayInfo>,
     windows: RefCell<Vec<WindowInfo>>,
-    posted: Vec<InputEvent>,
+    pub(crate) posted: Vec<InputEvent>,
     /// Windows above every app window under the point: menus, panels, docks.
     overlays: Vec<StackedWindow>,
     /// The window tree cannot be read, or another client holds the pointer.
@@ -44,26 +44,26 @@ struct TestBackend {
     /// After this many posted events, this lane stops, once.
     stop_after: Option<(usize, Arc<StopLane>)>,
     /// From this many posted events on, the person has used the mouse just now.
-    person_after: Option<usize>,
+    pub(crate) person_after: Option<usize>,
     /// From this many posted events on, the watch for the person's input has ended.
-    watch_ends_after: Option<usize>,
+    pub(crate) watch_ends_after: Option<usize>,
     /// Posts fail from this many posted events on.
     fail_from: Option<usize>,
     /// The post after this many posted events fails, once.
     fail_once_at: Option<usize>,
     /// Keys, with the modifiers held, that another client grabbed on the whole screen.
     global_shortcuts: Vec<(Keysym, Vec<Keysym>)>,
-    hotkey: bool,
+    pub(crate) hotkey: bool,
     capture_granted: bool,
     input_granted: bool,
-    locked: bool,
+    pub(crate) locked: bool,
     /// Another client holds the keyboard.
     keyboard_grab: bool,
     /// Another client holds the pointer.
     pointer_grab: bool,
     /// The identified owner of the topmost popup.
     popup: Option<GrabOwner>,
-    prompt: bool,
+    pub(crate) prompt: bool,
     /// After this many posted events, an authentication prompt comes up, once.
     prompt_after: Option<usize>,
     captures: Vec<CaptureRequest>,
@@ -77,12 +77,16 @@ struct TestBackend {
     press_not_ready: usize,
     /// The person uses the mouse while a button is asked for.
     person_while_asked: bool,
-    cursor: Option<OsPoint>,
-    clipboard: Option<String>,
-    activated: Vec<AppId>,
-    opened: Vec<AppId>,
-    raised: Vec<WindowId>,
+    pub(crate) cursor: Option<OsPoint>,
+    pub(crate) clipboard: Option<String>,
+    pub(crate) activated: Vec<AppId>,
+    pub(crate) opened: Vec<AppId>,
+    pub(crate) raised: Vec<WindowId>,
     slept: u64,
+    /// The accessibility bus, the focused app and the modal windows the element actions see.
+    pub(crate) a11y: Option<std::sync::Arc<dyn crate::accessibility::Accessibility>>,
+    pub(crate) focused: Option<crate::backend::FocusedApp>,
+    pub(crate) modal: Option<crate::ModalWindows>,
 }
 
 fn bounds(x: i64, y: i64, width: u32, height: u32) -> Bounds {
@@ -115,7 +119,7 @@ fn stacked(id: WindowId, app: Option<&str>, b: Bounds) -> StackedWindow {
 }
 
 impl TestBackend {
-    fn new(session: SessionKind) -> Self {
+    pub(crate) fn new(session: SessionKind) -> Self {
         Self {
             session,
             displays: vec![
@@ -181,6 +185,9 @@ impl TestBackend {
             opened: Vec::new(),
             raised: Vec::new(),
             slept: 0,
+            a11y: None,
+            focused: None,
+            modal: None,
         }
     }
 
@@ -383,6 +390,20 @@ impl Backend for TestBackend {
     }
     fn sleep_ms(&mut self, ms: u64) {
         self.slept += ms;
+    }
+
+    fn accessibility(&self) -> Option<std::sync::Arc<dyn crate::accessibility::Accessibility>> {
+        self.a11y.clone()
+    }
+
+    fn focused_app(&self) -> crate::backend::FocusedApp {
+        self.focused
+            .clone()
+            .unwrap_or(crate::backend::FocusedApp::Unknown)
+    }
+
+    fn modal_windows(&self, _pid: i32) -> Option<crate::ModalWindows> {
+        self.modal
     }
 }
 

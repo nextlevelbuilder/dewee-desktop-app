@@ -1,10 +1,10 @@
 name: Computer Use VM
 
 # Computer Use self-tests on hosted virtual machines: every provider action and the stop
-# hotkey's latency on Linux (X11 under Xvfb) and on macOS, and a start check of the
-# published beta AppImage on Ubuntu 22.04 and 24.04, with the Linux broker answering there
-# (the one a pull request builds; the bundled one when run by hand). This is VM evidence; it
-# never stands for a physical machine.
+# hotkey's latency on Linux (X11 under Xvfb) and on macOS, the background element actions on
+# Linux over AT-SPI, and a start check of the published beta AppImage on Ubuntu 22.04 and
+# 24.04, with the Linux broker answering there (the one a pull request builds; the bundled
+# one when run by hand). This is VM evidence; it never stands for a physical machine.
 on:
   pull_request:
     branches: [dev, main]
@@ -51,11 +51,11 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - name: Build dependencies, X server, window and compositing managers, GTK
+      - name: Build dependencies, X server, window and compositing managers, GTK, AT-SPI
         timeout-minutes: 20
         run: >-
           .github/scripts/apt-install.sh libpipewire-0.3-dev libdbus-1-dev clang pkg-config xvfb
-          openbox picom python3-gi gir1.2-gtk-3.0
+          openbox picom python3-gi gir1.2-gtk-3.0 at-spi2-core dbus
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
@@ -64,6 +64,7 @@ jobs:
           workspaces: crates
           key: computer-use-vm-linux
       - name: Build the self-test
+        id: selftest
         working-directory: crates
         run: cargo build --locked -p dewee-provider-linux --features selftest --example selftest-linux
       - name: Parity and stop latency under openbox and picom
@@ -79,19 +80,40 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x800x24" sh -c
           'openbox >/dev/null 2>&1 & picom --backend xrender >/dev/null 2>&1 & sleep 2;
           exec target/debug/examples/selftest-linux'
+      # elements.find, read, press and set_value on GTK windows of another process, over the
+      # session's own accessibility bus, while a second window is typed into: nothing may
+      # move the focus, the pointer or the clipboard.
+      - name: Background element actions over AT-SPI under openbox
+        if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
+        working-directory: crates
+        timeout-minutes: 15
+        env:
+          DEWEE_SELFTEST: "1"
+          DEWEE_SELFTEST_ELEMENTS: "1"
+          DEWEE_SELFTEST_PYTHON: /usr/bin/python3
+          DEWEE_SELFTEST_REPORT: ${{ runner.temp }}/computer-use-linux-elements.md
+          XDG_SESSION_TYPE: x11
+        run: >-
+          xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- sh -c
+          'openbox >/dev/null 2>&1 & sleep 2;
+          exec target/debug/examples/selftest-linux'
       - name: Summary
         if: ${{ !cancelled() }}
         run: |
-          if [ -f "$RUNNER_TEMP/computer-use-linux.md" ]; then
-            cat "$RUNNER_TEMP/computer-use-linux.md" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "No Linux report was written." >> "$GITHUB_STEP_SUMMARY"
-          fi
+          for report in computer-use-linux.md computer-use-linux-elements.md; do
+            if [ -f "$RUNNER_TEMP/$report" ]; then
+              cat "$RUNNER_TEMP/$report" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "No report was written: $report." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
           name: computer-use-linux-report
-          path: ${{ runner.temp }}/computer-use-linux.md
+          path: |
+            ${{ runner.temp }}/computer-use-linux.md
+            ${{ runner.temp }}/computer-use-linux-elements.md
           if-no-files-found: ignore
 
   macos:

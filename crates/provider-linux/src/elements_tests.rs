@@ -1,0 +1,826 @@
+//! The background element actions of the provider, over an in-memory backend and an
+//! in-memory accessibility bus.
+
+use super::{role, state};
+use crate::accessibility::{A11yError, Accessibility, NodeInfo, Numeric, ObjectRef, Process};
+use crate::backend::{FocusedApp, SessionKind};
+use crate::provider::tests::{TestBackend, FIXTURE, OTHER};
+use crate::{LinuxProvider, ModalWindows};
+use dewee_desktop_control::{
+    AppId, BackgroundReason, DesktopProvider, ElementNode, ElementQuery, ElementRole, OsPoint,
+    ProviderError,
+};
+use dewee_device_broker::{Resolved, StopLane};
+use dewee_device_protocol::TargetId;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+const BOOT: &str = "3f0c9a5e71b2";
+const APP_PID: i32 = 101;
+const OTHER_PID: i32 = 202;
+/// A web engine the fixture started.
+const ENGINE_PID: i32 = 303;
+
+#[derive(Debug, Clone, Default)]
+struct Object {
+    info: NodeInfo,
+    children: Vec<ObjectRef>,
+    interfaces: Vec<&'static str>,
+    actions: Vec<&'static str>,
+    text: String,
+    number: Option<Numeric>,
+    input_type: Option<&'static str>,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    objects: HashMap<ObjectRef, Object>,
+    apps: Vec<(ObjectRef, i32)>,
+    processes: HashMap<i32, Process>,
+    buses: HashMap<String, i32>,
+    /// Every change asked for, as (object path, what).
+    changes: Vec<(String, String)>,
+    /// The paths whose text was read.
+    text_reads: Vec<String>,
+    /// The answer of the next changes, when they fail.
+    action_answer: Option<Result<bool, A11yError>>,
+    /// A field that keeps only this many characters.
+    max_length: Option<usize>,
+}
+
+/// An accessibility bus held in memory.
+#[derive(Debug, Default)]
+pub(crate) struct FakeBus(Mutex<State>);
+
+fn at(bus: &str, path: &str) -> ObjectRef {
+    ObjectRef {
+        bus: bus.into(),
+        path: path.into(),
+    }
+}
+
+fn shown() -> u64 {
+    [
+        state::VISIBLE,
+        state::SHOWING,
+        state::ENABLED,
+        state::SENSITIVE,
+    ]
+    .iter()
+    .fold(0, |all, bit| all | 1 << bit)
+}
+
+impl FakeBus {
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.0.lock().unwrap()
+    }
+
+    fn process_of(&self, pid: i32, app: &str, parent: i32) {
+        self.state().processes.insert(
+            pid,
+            Process {
+                start: 1_765_000_000,
+                app: AppId::new(app).unwrap(),
+                parent,
+            },
+        );
+    }
+
+    /// Registers an application on `bus` run by process `pid`; returns its root.
+    fn application(&self, bus: &str, pid: i32) -> ObjectRef {
+        let root = at(bus, "/root");
+        let mut s = self.state();
+        s.buses.insert(bus.into(), pid);
+        s.apps.push((root.clone(), pid));
+        s.objects.insert(root.clone(), Object::default());
+        root
+    }
+
+    /// Adds a shown object under `parent`.
+    fn add(&self, parent: &ObjectRef, path: &str, role: u32, name: &str) -> ObjectRef {
+        let child = at(&parent.bus, path);
+        self.attach(parent, &child, role, name);
+        child
+    }
+
+    fn attach(&self, parent: &ObjectRef, child: &ObjectRef, role: u32, name: &str) {
+        let mut s = self.state();
+        s.objects
+            .get_mut(parent)
+            .unwrap()
+            .children
+            .push(child.clone());
+        let object = Object {
+            info: NodeInfo {
+                role,
+                states: shown(),
+                name: name.into(),
+            },
+            ..Object::default()
+        };
+        s.objects.insert(child.clone(), object);
+    }
+
+    fn change(&self, object: &ObjectRef, edit: impl FnOnce(&mut Object)) {
+        edit(self.state().objects.get_mut(object).unwrap());
+    }
+
+    fn state_on(&self, object: &ObjectRef, bit: u32) {
+        self.change(object, |o| o.info.states |= 1 << bit);
+    }
+
+    fn state_off(&self, object: &ObjectRef, bit: u32) {
+        self.change(object, |o| o.info.states &= !(1 << bit));
+    }
+
+    fn button(&self, parent: &ObjectRef, path: &str, name: &str) -> ObjectRef {
+        let b = self.add(parent, path, role::PUSH_BUTTON, name);
+        self.change(&b, |o| {
+            o.interfaces = vec!["Accessible", "Action"];
+            o.actions = vec!["click"];
+        });
+        b
+    }
+
+    fn field(&self, parent: &ObjectRef, path: &str, name: &str, text: &str) -> ObjectRef {
+        let f = self.add(parent, path, role::TEXT, name);
+        self.state_on(&f, state::EDITABLE);
+        self.state_on(&f, state::SINGLE_LINE);
+        self.change(&f, |o| {
+            o.interfaces = vec!["Accessible", "Action", "Text", "EditableText"];
+            o.actions = vec!["activate"];
+            o.text = text.into();
+        });
+        f
+    }
+}
+
+impl Accessibility for FakeBus {
+    fn applications(&self) -> Result<Vec<(ObjectRef, i32)>, A11yError> {
+        Ok(self.state().apps.clone())
+    }
+
+    fn connection_pid(&self, bus: &str) -> Option<i32> {
+        self.state().buses.get(bus).copied()
+    }
+
+    fn process(&self, pid: i32) -> Option<Process> {
+        self.state().processes.get(&pid).cloned()
+    }
+
+    fn boot(&self) -> Option<&str> {
+        Some(BOOT)
+    }
+
+    fn node(&self, at: &ObjectRef) -> Result<NodeInfo, A11yError> {
+        self.object(at).map(|o| o.info)
+    }
+
+    fn children(
+        &self,
+        at: &ObjectRef,
+        max: usize,
+        _stopped: &dyn Fn() -> bool,
+    ) -> Result<(Vec<ObjectRef>, bool), A11yError> {
+        let mut children = self.object(at)?.children;
+        let more = children.len() > max;
+        children.truncate(max);
+        Ok((children, more))
+    }
+
+    fn interfaces(&self, at: &ObjectRef) -> Result<Vec<String>, A11yError> {
+        let o = self.object(at)?;
+        Ok(o.interfaces.iter().map(|i| (*i).to_owned()).collect())
+    }
+
+    fn input_type(&self, at: &ObjectRef) -> Option<String> {
+        self.object(at).ok()?.input_type.map(str::to_owned)
+    }
+
+    fn actions(&self, at: &ObjectRef) -> Result<Vec<String>, A11yError> {
+        let o = self.object(at)?;
+        Ok(o.actions.iter().map(|a| (*a).to_owned()).collect())
+    }
+
+    fn text(&self, at: &ObjectRef, max: usize) -> Result<String, A11yError> {
+        let text = self.object(at)?.text;
+        self.state().text_reads.push(at.path.clone());
+        Ok(text.chars().take(max).collect())
+    }
+
+    fn number(&self, at: &ObjectRef) -> Result<Numeric, A11yError> {
+        self.object(at)?.number.ok_or(A11yError::Failed)
+    }
+
+    fn do_action(&self, at: &ObjectRef, index: usize) -> Result<bool, A11yError> {
+        let action = self.object(at)?.actions[index];
+        let mut s = self.state();
+        s.changes.push((at.path.clone(), action.to_owned()));
+        s.action_answer.unwrap_or(Ok(true))
+    }
+
+    fn set_text(&self, at: &ObjectRef, text: &str) -> Result<bool, A11yError> {
+        self.object(at)?;
+        let mut s = self.state();
+        s.changes.push((at.path.clone(), format!("text {text}")));
+        let answer = s.action_answer.unwrap_or(Ok(true));
+        if answer == Ok(true) {
+            let max = s.max_length.unwrap_or(usize::MAX);
+            s.objects.get_mut(at).unwrap().text = text.chars().take(max).collect();
+        }
+        answer
+    }
+
+    fn set_number(&self, at: &ObjectRef, value: f64) -> Result<(), A11yError> {
+        self.object(at)?;
+        self.state()
+            .changes
+            .push((at.path.clone(), format!("number {value}")));
+        Ok(())
+    }
+}
+
+impl FakeBus {
+    fn object(&self, at: &ObjectRef) -> Result<Object, A11yError> {
+        self.state().objects.get(at).cloned().ok_or(A11yError::Gone)
+    }
+}
+
+/// The fixture application: one window with a label, a text field, a password field, a
+/// check box, a slider, a combo box, a menu button, a button and two list rows.
+struct Fixture {
+    bus: Arc<FakeBus>,
+    root: ObjectRef,
+    window: ObjectRef,
+    body: ObjectRef,
+    password: ObjectRef,
+    save: ObjectRef,
+    rows: Vec<(ObjectRef, ObjectRef)>,
+}
+
+fn fixture() -> Fixture {
+    let bus = Arc::new(FakeBus::default());
+    bus.process_of(APP_PID, FIXTURE, 1);
+    bus.process_of(OTHER_PID, OTHER, 1);
+    let root = bus.application(":1.1", APP_PID);
+    let window = bus.add(&root, "/w", role::FRAME, "Fixture");
+    let body = bus.add(&window, "/body", role::FILLER, "");
+    bus.add(&body, "/label", role::LABEL, "Title:");
+    bus.field(&body, "/title", "Title", "old");
+    let password = bus.field(&body, "/password", "Password", "hunter2");
+    bus.change(&password, |o| o.info.role = role::PASSWORD_TEXT);
+    let check = bus.button(&body, "/check", "Enable");
+    bus.change(&check, |o| o.info.role = role::CHECK_BOX);
+    let slider = bus.add(&body, "/volume", role::SLIDER, "Volume");
+    bus.change(&slider, |o| {
+        o.interfaces = vec!["Accessible", "Value"];
+        o.number = Some(Numeric {
+            current: 10.0,
+            minimum: 0.0,
+            maximum: 100.0,
+        });
+    });
+    let combo = bus.button(&body, "/combo", "one");
+    bus.change(&combo, |o| {
+        o.info.role = role::COMBO_BOX;
+        o.actions = vec!["press"];
+    });
+    // A closed menu inside a button: pressing the button would open it.
+    let more = bus.button(&body, "/more", "More");
+    bus.change(&more, |o| o.info.role = role::TOGGLE_BUTTON);
+    let item = bus.button(&more, "/more/item", "Item");
+    bus.change(&item, |o| o.info.role = role::MENU_ITEM);
+    bus.state_off(&item, state::SHOWING);
+    let save = bus.button(&body, "/save", "Save");
+    let hidden = bus.button(&body, "/hidden", "Hidden");
+    bus.state_off(&hidden, state::SHOWING);
+    let list = bus.add(&body, "/list", role::LIST_BOX, "");
+    let rows = ["a", "b"]
+        .iter()
+        .map(|n| {
+            let row = bus.add(&list, &format!("/row/{n}"), role::LIST_ITEM, "");
+            let label = bus.add(
+                &row,
+                &format!("/row/{n}/l"),
+                role::LABEL,
+                &format!("file {n}"),
+            );
+            let delete = bus.button(&row, &format!("/row/{n}/d"), "Delete");
+            (label, delete)
+        })
+        .collect();
+    Fixture {
+        bus,
+        root,
+        window,
+        body,
+        password,
+        save,
+        rows,
+    }
+}
+
+impl Fixture {
+    fn provider(&self) -> LinuxProvider<TestBackend> {
+        self.provider_on(SessionKind::X11)
+    }
+
+    fn provider_on(&self, session: SessionKind) -> LinuxProvider<TestBackend> {
+        let mut backend = TestBackend::new(session);
+        backend.a11y = Some(Arc::clone(&self.bus) as Arc<dyn Accessibility>);
+        backend.focused = Some(FocusedApp::App(app(OTHER)));
+        LinuxProvider::new(backend)
+    }
+
+    fn changes(&self) -> Vec<(String, String)> {
+        self.bus.state().changes.clone()
+    }
+}
+
+fn app(id: &str) -> AppId {
+    AppId::new(id).unwrap()
+}
+
+fn query() -> ElementQuery {
+    ElementQuery {
+        window: None,
+        role: None,
+        name: None,
+        limit: 100,
+    }
+}
+
+fn find(p: &mut LinuxProvider<TestBackend>) -> Vec<ElementNode> {
+    p.find_elements(&app(FIXTURE), &query()).unwrap().elements
+}
+
+fn named<'a>(elements: &'a [ElementNode], name: &str) -> &'a ElementNode {
+    elements
+        .iter()
+        .find(|e| e.name == name)
+        .unwrap_or_else(|| panic!("no element {name}"))
+}
+
+/// Nothing of the person's was touched: no input, clipboard, focus or app change.
+fn untouched(p: &LinuxProvider<TestBackend>) {
+    let b = p.backend();
+    assert!(b.posted.is_empty());
+    assert_eq!(b.clipboard, None);
+    assert!(b.activated.is_empty() && b.opened.is_empty() && b.raised.is_empty());
+}
+
+#[test]
+fn elements_are_listed_in_reading_order_with_what_can_be_done_with_them() {
+    let f = fixture();
+    let mut p = f.provider();
+    let found = p.find_elements(&app(FIXTURE), &query()).unwrap();
+    assert!(!found.truncated);
+    let listed: Vec<(&str, ElementRole, bool, bool)> = found
+        .elements
+        .iter()
+        .map(|e| (e.name.as_str(), e.role, e.press, e.set_value))
+        .collect();
+    use ElementRole as R;
+    assert_eq!(
+        listed,
+        [
+            ("Fixture", R::Window, false, false),
+            ("Title:", R::Label, false, false),
+            ("Title", R::TextField, false, true),
+            ("Password", R::TextField, false, false),
+            ("Enable", R::Checkbox, true, false),
+            ("Volume", R::Slider, false, true),
+            // A popup would take the person's keyboard and pointer.
+            ("one", R::Combobox, false, false),
+            ("More", R::Button, false, false),
+            ("Save", R::Button, true, false),
+            ("", R::List, false, false),
+            ("", R::ListItem, false, false),
+            ("file a", R::Label, false, false),
+            ("Delete", R::Button, true, false),
+            ("", R::ListItem, false, false),
+            ("file b", R::Label, false, false),
+            ("Delete", R::Button, true, false),
+        ]
+    );
+    assert_eq!(
+        named(&found.elements, "Title").value.as_deref(),
+        Some("old")
+    );
+    assert_eq!(
+        named(&found.elements, "Volume").value.as_deref(),
+        Some("10")
+    );
+    assert_eq!(
+        named(&found.elements, "Enable").value.as_deref(),
+        Some("unchecked")
+    );
+    // Every window id resolves to the application, for as long as its process lives.
+    let window = &named(&found.elements, "Save").window;
+    let target = TargetId::new(format!("window:{}", window.as_str())).unwrap();
+    assert_eq!(
+        p.resolve(&target).resolved,
+        Resolved::Window {
+            app_id: FIXTURE.into()
+        }
+    );
+    f.bus.state().processes.get_mut(&APP_PID).unwrap().start += 1;
+    assert_eq!(p.resolve(&target).resolved, Resolved::Missing);
+    untouched(&p);
+}
+
+#[test]
+fn a_query_filters_by_window_role_and_name_and_is_limited() {
+    let f = fixture();
+    let mut p = f.provider();
+    let window = named(&find(&mut p), "Save").window.clone();
+    let mut q = query();
+    q.name = Some("SAV".into());
+    q.window = Some(window);
+    let found = p.find_elements(&app(FIXTURE), &q).unwrap();
+    assert_eq!(found.elements.len(), 1);
+    let mut q = query();
+    q.role = Some(ElementRole::Button);
+    q.limit = 2;
+    let found = p.find_elements(&app(FIXTURE), &q).unwrap();
+    assert_eq!(found.elements.len(), 2);
+    assert!(found.truncated);
+    let mut q = query();
+    q.window = Some(dewee_desktop_control::WindowId::new("ax.1.2.x.3").unwrap());
+    assert!(p
+        .find_elements(&app(FIXTURE), &q)
+        .unwrap()
+        .elements
+        .is_empty());
+}
+
+#[test]
+fn a_press_and_a_new_value_go_through_the_bus_and_touch_nothing_of_the_person_s() {
+    let f = fixture();
+    let mut p = f.provider();
+    let elements = find(&mut p);
+    let fixture_app = app(FIXTURE);
+    p.press_element(&fixture_app, &named(&elements, "Save").handle)
+        .unwrap();
+    p.set_element_value(&fixture_app, &named(&elements, "Title").handle, "Việt 😀")
+        .unwrap();
+    p.set_element_value(&fixture_app, &named(&elements, "Volume").handle, " 55 ")
+        .unwrap();
+    assert_eq!(
+        f.changes(),
+        [
+            ("/save".to_owned(), "click".to_owned()),
+            ("/title".to_owned(), "text Việt 😀".to_owned()),
+            ("/volume".to_owned(), "number 55".to_owned()),
+        ]
+    );
+    for bad in ["101", "loud", "NaN"] {
+        assert_eq!(
+            p.set_element_value(&fixture_app, &named(&elements, "Volume").handle, bad),
+            Err(ProviderError::UnsupportedAction),
+            "{bad}"
+        );
+    }
+    // A single line takes no line break.
+    assert_eq!(
+        p.set_element_value(&fixture_app, &named(&elements, "Title").handle, "a\nb"),
+        Err(ProviderError::UnsupportedAction)
+    );
+    assert_eq!(f.changes().len(), 3);
+    untouched(&p);
+}
+
+#[test]
+fn a_password_field_is_never_read_or_set() {
+    let f = fixture();
+    let mut p = f.provider();
+    let elements = find(&mut p);
+    let password = named(&elements, "Password").clone();
+    assert!(password.secure && password.value.is_none());
+    assert!(!password.press && !password.set_value);
+    assert_eq!(
+        p.set_element_value(&app(FIXTURE), &password.handle, "x"),
+        Err(ProviderError::SecureInput)
+    );
+    assert_eq!(
+        p.press_element(&app(FIXTURE), &password.handle),
+        Err(ProviderError::SecureInput)
+    );
+    // Its text is revealed: it stays a password field, and is still not read.
+    f.bus.change(&f.password, |o| o.info.role = role::TEXT);
+    let again = p.read_element(&app(FIXTURE), &password.handle).unwrap();
+    assert!(again.secure && again.value.is_none());
+    assert!(!f.bus.state().text_reads.contains(&"/password".to_owned()));
+    assert!(f.changes().is_empty());
+
+    // One that does not say it is a password field: a web engine's input type, or text
+    // shown as marks only.
+    let web = f.bus.field(&f.body, "/web", "Web", "secret");
+    f.bus.change(&web, |o| o.input_type = Some("password"));
+    f.bus.field(&f.body, "/dots", "Dots", "●●●●");
+    let elements = find(&mut p);
+    for name in ["Web", "Dots"] {
+        let e = named(&elements, name);
+        assert!(e.secure && e.value.is_none() && !e.set_value, "{name}");
+    }
+    assert!(!f.bus.state().text_reads.contains(&"/web".to_owned()));
+}
+
+#[test]
+fn a_modal_dialog_blocks_what_is_behind_it() {
+    let f = fixture();
+    let mut p = f.provider();
+    let save = named(&find(&mut p), "Save").handle.clone();
+    let dialog = f.bus.add(&f.root, "/dialog", role::DIALOG, "Sure?");
+    f.bus.state_on(&dialog, state::MODAL);
+    f.bus.button(&dialog, "/dialog/ok", "OK");
+    let elements = find(&mut p);
+    // The dialog is read first.
+    assert_eq!(elements[0].name, "Sure?");
+    assert!(named(&elements, "OK").enabled);
+    assert!(!named(&elements, "Save").enabled);
+    assert!(!p.read_element(&app(FIXTURE), &save).unwrap().enabled);
+    assert_eq!(
+        p.press_element(&app(FIXTURE), &save),
+        Err(ProviderError::TargetGone)
+    );
+    assert!(f.changes().is_empty());
+    p.press_element(&app(FIXTURE), &named(&elements, "OK").handle)
+        .unwrap();
+
+    // Two modal windows side by side: which is on top cannot be told.
+    let second = f.bus.add(&f.root, "/second", role::DIALOG, "Also");
+    f.bus.state_on(&second, state::MODAL);
+    f.bus.button(&second, "/second/ok", "Yes");
+    let elements = find(&mut p);
+    assert!(elements.iter().all(|e| !e.enabled));
+}
+
+#[test]
+fn a_modal_sheet_inside_a_window_blocks_the_rest_of_it() {
+    let f = fixture();
+    let mut p = f.provider();
+    let sheet = f.bus.add(&f.body, "/sheet", role::DIALOG, "Sheet");
+    f.bus.state_on(&sheet, state::MODAL);
+    f.bus.button(&sheet, "/sheet/ok", "OK");
+    let elements = find(&mut p);
+    assert!(named(&elements, "OK").enabled);
+    assert!(!named(&elements, "Save").enabled);
+}
+
+#[test]
+fn a_modal_window_the_tree_does_not_show_blocks_everything() {
+    let f = fixture();
+    for modal in [
+        ModalWindows { own: 1, foreign: 0 },
+        ModalWindows { own: 0, foreign: 1 },
+    ] {
+        let mut p = f.provider();
+        p.backend_mut().modal = Some(modal);
+        let elements = find(&mut p);
+        assert!(elements.iter().all(|e| !e.enabled), "{modal:?}");
+    }
+}
+
+#[test]
+fn a_handle_names_one_object_and_never_what_took_its_place() {
+    let f = fixture();
+    let mut p = f.provider();
+    let elements = find(&mut p);
+    let fixture_app = app(FIXTURE);
+    let save = named(&elements, "Save").handle.clone();
+    let delete = elements.iter().find(|e| e.name == "Delete").unwrap();
+    // The button is replaced by a new one of the same name in the same place.
+    {
+        let mut s = f.bus.state();
+        s.objects.remove(&f.save);
+        let body = s.objects.get_mut(&f.body).unwrap();
+        let index = body.children.iter().position(|c| *c == f.save).unwrap();
+        body.children.remove(index);
+    }
+    f.bus.button(&f.body, "/save2", "Save");
+    assert_eq!(
+        p.read_element(&fixture_app, &save),
+        Err(ProviderError::TargetGone)
+    );
+    assert_eq!(
+        p.press_element(&fixture_app, &save),
+        Err(ProviderError::TargetGone)
+    );
+    // A list reuses a row's widgets for another item: the same button, another file.
+    f.bus
+        .change(&f.rows[0].0, |o| o.info.name = "important".into());
+    assert_eq!(
+        p.press_element(&fixture_app, &delete.handle),
+        Err(ProviderError::TargetGone)
+    );
+    assert!(f.changes().is_empty());
+}
+
+#[test]
+fn an_unanswered_change_is_unknown_and_a_refused_one_did_not_happen() {
+    let f = fixture();
+    let mut p = f.provider();
+    let elements = find(&mut p);
+    let fixture_app = app(FIXTURE);
+    let save = &named(&elements, "Save").handle;
+    let title = &named(&elements, "Title").handle;
+    for (answer, error) in [
+        (Ok(false), ProviderError::TargetGone),
+        (Err(A11yError::Gone), ProviderError::TargetGone),
+        (Err(A11yError::Failed), ProviderError::FailedAfterStart),
+    ] {
+        f.bus.state().action_answer = Some(answer);
+        assert_eq!(p.press_element(&fixture_app, save), Err(error.clone()));
+        assert_eq!(p.set_element_value(&fixture_app, title, "x"), Err(error));
+    }
+    // A field that cuts what it is given does not hold what was asked.
+    f.bus.state().action_answer = None;
+    f.bus.state().max_length = Some(2);
+    assert_eq!(
+        p.set_element_value(&fixture_app, title, "abcdef"),
+        Err(ProviderError::FailedAfterStart)
+    );
+}
+
+#[test]
+fn nothing_is_changed_without_the_stop_shortcut_after_a_stop_or_on_a_locked_screen() {
+    let f = fixture();
+    let mut p = f.provider();
+    let save = named(&find(&mut p), "Save").handle.clone();
+    let fixture_app = app(FIXTURE);
+    p.backend_mut().hotkey = false;
+    assert_eq!(
+        p.background_support().actions,
+        ["elements.find", "elements.read"]
+    );
+    assert_eq!(
+        p.press_element(&fixture_app, &save),
+        Err(ProviderError::UnsupportedEnvironment)
+    );
+    p.backend_mut().hotkey = true;
+    assert_eq!(p.background_support().actions.len(), 4);
+    p.backend_mut().locked = true;
+    assert_eq!(
+        p.preflight_elements(&fixture_app),
+        Err(ProviderError::ScreenLocked)
+    );
+    assert_eq!(
+        p.press_element(&fixture_app, &save),
+        Err(ProviderError::ScreenLocked)
+    );
+    p.backend_mut().locked = false;
+    p.backend_mut().prompt = true;
+    assert_eq!(
+        p.preflight_elements(&fixture_app),
+        Err(ProviderError::PermissionPrompt)
+    );
+    p.backend_mut().prompt = false;
+    let lane = Arc::new(StopLane::new());
+    let mut p = p.interrupt_on(Arc::clone(&lane));
+    lane.stop();
+    assert_eq!(
+        p.press_element(&fixture_app, &save),
+        Err(ProviderError::TargetGone)
+    );
+    assert_eq!(
+        p.find_elements(&fixture_app, &query()),
+        Err(ProviderError::TargetGone)
+    );
+    assert!(f.changes().is_empty());
+}
+
+#[test]
+fn prompts_shells_and_dewee_itself_are_refused() {
+    let f = fixture();
+    let mut p = f.provider();
+    for id in ["polkit-gnome-authentication-agent-1", "gnome-shell"] {
+        assert_eq!(
+            p.preflight_elements(&app(id)),
+            Err(ProviderError::PermissionPrompt),
+            "{id}"
+        );
+    }
+    p.preflight_elements(&app(FIXTURE)).unwrap();
+    // The web engine that shows Dewee's own pages.
+    f.bus.process_of(ENGINE_PID, "WebKitWebProcess", OTHER_PID);
+    f.bus.application(":1.4", ENGINE_PID);
+    let mut p = p.own_processes(dewee_provider_shared::OwnProcesses::new(&[OTHER_PID]));
+    assert_eq!(
+        p.preflight_elements(&app("WebKitWebProcess")),
+        Err(ProviderError::OwnWindow)
+    );
+    let mut p = p.own_processes(dewee_provider_shared::OwnProcesses::new(&[APP_PID]));
+    assert_eq!(
+        p.preflight_elements(&app(FIXTURE)),
+        Err(ProviderError::OwnWindow)
+    );
+    assert_eq!(
+        p.find_elements(&app(FIXTURE), &query()),
+        Err(ProviderError::OwnWindow)
+    );
+}
+
+#[test]
+fn a_tree_reaches_only_its_own_application_s_objects() {
+    let f = fixture();
+    let mut p = f.provider();
+    let other = f.bus.application(":1.2", OTHER_PID);
+    let other_window = f.bus.add(&other, "/w", role::FRAME, "Vault");
+    let secret = f.bus.button(&other_window, "/reveal", "Reveal");
+    // The fixture claims the other application's button as its own child.
+    f.bus
+        .state()
+        .objects
+        .get_mut(&f.body)
+        .unwrap()
+        .children
+        .push(secret);
+    // What a process it started publishes is part of it, as a web engine's page.
+    f.bus.process_of(ENGINE_PID, "WebKitWebProcess", APP_PID);
+    f.bus.state().buses.insert(":1.3".into(), ENGINE_PID);
+    f.bus
+        .attach(&f.window, &at(":1.3", "/page"), role::LINK, "Home");
+    let names: Vec<String> = find(&mut p).into_iter().map(|e| e.name).collect();
+    assert!(!names.contains(&"Reveal".to_owned()), "{names:?}");
+    assert!(names.contains(&"Home".to_owned()), "{names:?}");
+}
+
+#[test]
+fn an_application_without_a_tree_is_unsupported_and_one_not_running_is_gone() {
+    let f = fixture();
+    let mut p = f.provider();
+    // On the fixture's window list, but nothing on the bus.
+    f.bus.state().apps.clear();
+    assert_eq!(
+        p.find_elements(&app(FIXTURE), &query()),
+        Err(ProviderError::UnsupportedEnvironment)
+    );
+    assert_eq!(
+        p.find_elements(&app("org.example.NotRunning"), &query()),
+        Err(ProviderError::TargetGone)
+    );
+    // A window with nothing in it: the toolkit has accessibility off.
+    let root = f.bus.application(":1.9", APP_PID);
+    f.bus.add(&root, "/empty", role::FRAME, "Empty");
+    assert_eq!(
+        p.find_elements(&app(FIXTURE), &query()),
+        Err(ProviderError::UnsupportedEnvironment)
+    );
+    // No accessibility bus at all.
+    p.backend_mut().a11y = None;
+    let support = p.background_support();
+    assert!(support.actions.is_empty());
+    assert_eq!(support.reason, Some(BackgroundReason::UnsupportedOs));
+    assert_eq!(
+        p.preflight_elements(&app(FIXTURE)),
+        Err(ProviderError::UnsupportedEnvironment)
+    );
+}
+
+#[test]
+fn the_person_comes_first_and_is_assumed_there_when_it_cannot_be_told() {
+    let f = fixture();
+    let fixture_app = app(FIXTURE);
+    let mut p = f.provider();
+    // Their pointer is on no window.
+    let away = Some(OsPoint {
+        x: 3_000.0,
+        y: 900.0,
+    });
+    p.backend_mut().cursor = away;
+    assert!(!p.person_using(&fixture_app));
+    p.backend_mut().focused = Some(FocusedApp::App(fixture_app.clone()));
+    assert!(p.person_using(&fixture_app));
+    p.backend_mut().focused = Some(FocusedApp::Unknown);
+    assert!(p.person_using(&fixture_app));
+    p.backend_mut().focused = Some(FocusedApp::Nothing);
+    assert!(!p.person_using(&fixture_app));
+    // Their pointer is over the application's window and they just moved it.
+    p.backend_mut().person_after = Some(0);
+    p.backend_mut().cursor = Some(OsPoint { x: 200.0, y: 200.0 });
+    assert!(p.person_using(&fixture_app));
+    p.backend_mut().cursor = away;
+    assert!(!p.person_using(&fixture_app));
+    // Their input cannot be watched.
+    p.backend_mut().watch_ends_after = Some(0);
+    assert!(p.person_using(&fixture_app));
+}
+
+#[test]
+fn on_wayland_the_active_window_tells_where_the_person_is() {
+    let f = fixture();
+    let fixture_app = app(FIXTURE);
+    let mut p = f.provider_on(SessionKind::Wayland);
+    assert_eq!(find(&mut p).len(), 16);
+    // No window anywhere says it is active: the person cannot be located.
+    assert!(p.person_using(&fixture_app));
+    let other = f.bus.application(":1.2", OTHER_PID);
+    let editor = f.bus.add(&other, "/w", role::FRAME, "Editor");
+    f.bus.state_on(&editor, state::ACTIVE);
+    assert!(!p.person_using(&fixture_app));
+    f.bus.state_off(&editor, state::ACTIVE);
+    f.bus.state_on(&f.window, state::ACTIVE);
+    assert!(p.person_using(&fixture_app));
+    untouched(&p);
+}
