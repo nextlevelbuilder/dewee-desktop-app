@@ -8,6 +8,7 @@
 //! the native prompt. So with no consented grant, or with the device stopped, every
 //! command is refused; nothing here reaches the provider another way.
 
+use crate::expiry::ExpiryWatch;
 use crate::ipc::{
     ActiveGrant, Answer, ApprovalAnswer, ApprovalPrompt, ConsentAnswer, ConsentRequest, LiveGrant,
     PausedBy, ShownAccess, MAX_LISTED_GRANTS,
@@ -188,6 +189,8 @@ struct Running {
     grant_id: GrantId,
     lease_generation: u64,
     policy_epoch: u64,
+    /// Its grant's time ran out while it ran.
+    expired: bool,
 }
 
 /// The newest lease generation and policy epoch relay `link` announced. Anything issued under
@@ -197,11 +200,15 @@ struct GatewayEnds {
     link: u64,
     lease_generation: u64,
     policy_epoch: u64,
+    /// The Gateway no longer serves this installation: Computer Use was switched off.
+    switched_off: bool,
 }
 
 impl GatewayEnds {
     fn code(&self, running: &Running) -> Option<FailureCode> {
-        if running.lease_generation < self.lease_generation {
+        if self.switched_off {
+            Some(FailureCode::CapabilityOff)
+        } else if running.lease_generation < self.lease_generation {
             Some(FailureCode::StaleGeneration)
         } else if running.policy_epoch < self.policy_epoch {
             Some(FailureCode::StalePolicyEpoch)
@@ -356,6 +363,27 @@ impl StopSwitch {
         });
     }
 
+    /// Relay `link` could not attach again because the Gateway no longer serves this
+    /// installation, as after Computer Use is switched off: the running command ends
+    /// between two input events, and none starts until it attaches.
+    pub(crate) fn server_off(&self, link: u64) {
+        self.end_under(link, |ended| ended.switched_off = true);
+    }
+
+    /// Relay `link` attached: the Gateway serves this installation.
+    pub(crate) fn server_on(&self, link: u64) {
+        self.end_under(link, |ended| ended.switched_off = false);
+    }
+
+    /// The running command's grant has expired: it ends between two input events.
+    fn grant_expired(&self) {
+        let mut control = self.control();
+        if let Some(running) = &mut control.running {
+            running.expired = true;
+            self.0.interrupt.pause();
+        }
+    }
+
     fn end_under(&self, link: u64, advance: impl FnOnce(&mut GatewayEnds)) {
         let mut control = self.control();
         if control.ended.link != link {
@@ -392,6 +420,7 @@ impl StopSwitch {
             grant_id: cmd.grant_id.clone(),
             lease_generation: cmd.lease_generation,
             policy_epoch: cmd.policy_epoch,
+            expired: false,
         };
         let ended = control.ended.code(&running);
         control.running = Some(running);
@@ -425,7 +454,13 @@ impl StopSwitch {
         match self.device_lane().state() {
             LaneState::Stopped => Some(FailureCode::Stopped),
             LaneState::Paused if control.paused_by_person => Some(FailureCode::Paused),
-            _ => control.running.as_ref().and_then(|r| control.ended.code(r)),
+            _ => control.running.as_ref().and_then(|r| {
+                if r.expired {
+                    Some(FailureCode::GrantExpired)
+                } else {
+                    control.ended.code(r)
+                }
+            }),
         }
     }
 
@@ -1813,6 +1848,20 @@ impl<P: DesktopProvider> Broker<P> {
         // The same while the person cannot see who has access: nothing is looked up or spent.
         let indicator_missing = self.indicator_missing();
         let policy_unread = self.policy_unread();
+        // The grant's time may run out while the command is in the provider. A watch that
+        // cannot be started leaves nothing to end the action then, so it does not run.
+        let watch = self
+            .store
+            .expires_at_ms(&parsed.command().grant_id)
+            .map(|at_ms| {
+                let switch = self.switch.clone();
+                ExpiryWatch::start(self.clock.clone(), at_ms, move || switch.grant_expired())
+            })
+            .transpose();
+        let ended = match &watch {
+            Ok(_) => ended,
+            Err(_) => Some(FailureCode::Busy),
+        };
         let result = match (ended, self.connection.clone(), self.device_id.clone()) {
             (Some(code), ..) => Err(RunError::Refused(code)),
             _ if consent_pending || indicator_missing || policy_unread => {
@@ -1857,15 +1906,24 @@ impl<P: DesktopProvider> Broker<P> {
             }
             _ => Err(RunError::Refused(FailureCode::CapabilityOff)),
         };
+        // Ended before the result is read, so the watch cannot change it halfway.
+        drop(watch);
         // A stop or pause that arrived while it ran wins: what it observed is not sent, and
         // an action cut short before any input says why. What input did stays as it is.
         let observation = action_access(parsed.action.as_str()) == Some(Access::Observe);
         let result = match (self.switch.overruled(&parsed.command().grant_id), result) {
             (Some(code), Ok(_)) if observation => Err(RunError::Refused(code)),
-            // A provider that is interrupted before its first event knows no better code.
-            (Some(code), Err(RunError::Refused(FailureCode::TargetUnavailable))) => {
-                Err(RunError::Refused(code))
-            }
+            // A provider that is interrupted before its first event knows no better code
+            // than that it could not act: the target gone, a tree or shortcut it could no
+            // longer use, or the person at the application.
+            (
+                Some(code),
+                Err(RunError::Refused(
+                    FailureCode::TargetUnavailable
+                    | FailureCode::UnsupportedEnvironment
+                    | FailureCode::Busy,
+                )),
+            ) => Err(RunError::Refused(code)),
             (_, result) => result,
         };
         self.switch.end();

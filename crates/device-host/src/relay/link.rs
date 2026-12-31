@@ -16,12 +16,14 @@ use crate::install_key::InstallKey;
 use crate::ipc::RelayKey;
 use dewee_desktop_control::Clock;
 use dewee_device_protocol::{
-    parse_device_message, DeviceId, DeviceMessage, PrincipalId, TenantId, MAX_FILE_MESSAGE_BYTES,
+    parse_device_message, DeviceId, DeviceMessage, PrincipalId, TenantId, MAX_DEADLINE_WINDOW_MS,
+    MAX_FILE_MESSAGE_BYTES,
 };
 use dewee_relay_url::RelayUrl;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
 use serde_json::value::RawValue;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -386,6 +388,15 @@ pub(super) struct Link {
     pub pins: Vec<CertificatePin>,
     /// Set when the last handshake was refused for the pins.
     pub pin_refused: Arc<AtomicBool>,
+    /// The commands handed to the broker's loop on this socket that have no answer yet.
+    pub unanswered: Cell<Unanswered>,
+}
+
+/// How many commands wait for their answer, and when the last of them came.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Unanswered {
+    commands: usize,
+    last: Option<Instant>,
 }
 
 fn log(what: &str) {
@@ -566,6 +577,25 @@ impl Link {
         })
     }
 
+    /// [`Link::call`] for the challenge and the attach, which the Gateway refuses, the
+    /// first as an unknown method, once Computer Use is off for this installation: the
+    /// socket it closed for that cannot say why, so this is where the broker hears it.
+    fn call_served(
+        &self,
+        socket: &mut Socket,
+        id: u64,
+        frame: &str,
+        early: &mut EarlyEvents,
+    ) -> Result<Vec<u8>, End> {
+        self.ask(socket, id, frame, early)?.map_err(|code| {
+            log(&format!("attach step refused: {code}"));
+            if code == codes::INVALID_REQUEST || code == codes::FAILED_PRECONDITION {
+                self.switch.server_off(self.link);
+            }
+            End::Retry { attached: false }
+        })
+    }
+
     /// Sends a request and waits for its answer, within the I/O timeout: the payload, or
     /// the code it was refused with. Events that arrive first are kept in `early`, to
     /// handle once the attach succeeds; anything else is ignored, since nothing is
@@ -638,6 +668,7 @@ impl Link {
         };
         let mut ids = 0u64;
         let mut early = EarlyEvents::default();
+        self.unanswered.set(Unanswered::default());
         let displays = self.displays.get();
         let attached = match self.attach(&mut socket, &mut ids, &mut early, &displays) {
             Ok(a) => a,
@@ -655,6 +686,7 @@ impl Link {
         };
         let mut reads = PolicyReads::after_attach(attached.policy_epoch, &attached.policy);
         // A revoke or fence sent while the socket was down is only in this answer.
+        self.switch.server_on(self.link);
         self.switch.only_live(self.link, &attached.grants);
         self.switch
             .lease_fenced(self.link, attached.lease.generation);
@@ -728,7 +760,7 @@ impl Link {
             device_id: &self.device_id,
         })
         .ok_or(End::Stopped)?;
-        let answer = self.call(
+        let answer = self.call_served(
             socket,
             *ids,
             &wire::request(*ids, names::CHALLENGE, &params),
@@ -756,7 +788,7 @@ impl Link {
             displays,
         })
         .ok_or(End::Stopped)?;
-        let answer = self.call(
+        let answer = self.call_served(
             socket,
             *ids,
             &wire::request(*ids, names::ATTACH, &params),
@@ -865,6 +897,11 @@ impl Link {
                     DeviceMessage::Result(_) => names::RESULT,
                     DeviceMessage::OutcomeUnknown(_) => names::OUTCOME_UNKNOWN,
                 };
+                if method != names::ACK {
+                    let mut unanswered = self.unanswered.get();
+                    unanswered.commands = unanswered.commands.saturating_sub(1);
+                    self.unanswered.set(unanswered);
+                }
                 let text = String::from_utf8(message.into_bytes()).ok()?;
                 let params = RawValue::from_string(text).ok()?;
                 Some((wire::request(id, method, &params), Pending::DeviceMessage))
@@ -951,6 +988,7 @@ impl Link {
             }
             pending.insert(*ids, awaited);
         }
+        let mut read_wait = self.options.poll;
         loop {
             if self.stopped() {
                 let _ = socket.close(None);
@@ -1032,6 +1070,11 @@ impl Link {
                 }
                 pending.insert(*ids, Pending::Rules(policy));
             }
+            let wait = self.read_wait();
+            if wait != read_wait {
+                read_wait = wait;
+                let _ = socket.get_ref().tcp().set_read_timeout(Some(wait));
+            }
             match socket.read() {
                 Ok(Message::Text(text)) => {
                     last_inbound = Instant::now();
@@ -1067,6 +1110,22 @@ impl Link {
                 log("the Gateway stopped answering");
                 return lost;
             }
+        }
+    }
+
+    /// How long a read may wait before queued messages are looked for again. While a
+    /// command waits for its answer it is short, so the answer, such as the one a revoke
+    /// cut short, leaves at once. A command older than any deadline no longer counts: one
+    /// the broker refused to read gets no answer.
+    fn read_wait(&self) -> Duration {
+        let unanswered = self.unanswered.get();
+        let recent = unanswered
+            .last
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(MAX_DEADLINE_WINDOW_MS));
+        if unanswered.commands > 0 && recent {
+            self.options.poll_running.min(self.options.poll)
+        } else {
+            self.options.poll
         }
     }
 
@@ -1264,7 +1323,14 @@ impl Link {
         let payload = frame.payload_bytes();
         let ours = |device: &DeviceId| device == &self.device_id;
         match frame.event.as_deref() {
-            Some(names::COMMAND) => self.post(session, RelayEvent::Command(payload.to_vec())),
+            Some(names::COMMAND) => {
+                let commands = self.unanswered.get().commands.saturating_add(1);
+                self.unanswered.set(Unanswered {
+                    commands,
+                    last: Some(Instant::now()),
+                });
+                self.post(session, RelayEvent::Command(payload.to_vec()))
+            }
             Some(names::GRANT_REQUEST) => {
                 self.post(session, RelayEvent::GrantRequest(payload.to_vec()))
             }

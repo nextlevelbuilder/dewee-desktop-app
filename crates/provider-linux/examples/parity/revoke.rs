@@ -13,7 +13,8 @@
 //! - the Gateway fences the lease: `computer.lease.fenced`.
 //!
 //! Each is timed from the moment it is sent to the broker. "Returned" is the broker's own
-//! report to the host that the command ended, written after held input was released.
+//! report to the host that the command ended, written after held input was released, and
+//! "answer" is the command's result arriving at the Gateway. Both are held to the limit.
 
 use crate::common::{
     ms, percentile, trials, Load, Outcome, Report, Rng, STOP_P95_LIMIT_MS, VIETNAMESE_NFD,
@@ -278,6 +279,9 @@ impl Rig {
             }
         };
         stream.set_nonblocking(false).map_err(|e| e.to_string())?;
+        // As the Gateway sends (Go turns Nagle's algorithm off): a revoke sent right after
+        // its cancel is not held until the first is acknowledged.
+        stream.set_nodelay(true).map_err(|e| e.to_string())?;
         let socket = tungstenite::accept(stream).map_err(|e| e.to_string())?;
         socket
             .get_ref()
@@ -594,6 +598,7 @@ struct Samples {
     to_interrupt: Vec<f64>,
     to_returned: Vec<f64>,
     to_last_input: Vec<f64>,
+    to_answer: Vec<f64>,
 }
 
 fn trial(
@@ -635,6 +640,7 @@ fn trial(
         }
         rig.answered(&id)
     })?;
+    let answered = Instant::now();
     let status = outcome["status"].as_str().unwrap_or_default().to_owned();
     // The line telling the host what ran is written as soon as the command returns, after
     // held input was released; a command that sent input always has one.
@@ -653,6 +659,7 @@ fn trial(
         }
     } else {
         samples.to_returned.push(ms(ended, returned));
+        samples.to_answer.push(ms(ended, answered));
         samples.to_interrupt.push(interrupted.map_or_else(
             || ms(ended, returned),
             |at| ms(ended, at).min(ms(ended, returned)),
@@ -703,14 +710,18 @@ pub fn steps(report: &mut Report, rig: &mut Rig, desk: &mut impl Desk) {
             let measured = samples.to_returned.len();
             let detail = format!(
                 "{measured} of {} trials ended mid-action ({} finished first); ms p50/p95/max: \
-                 to interrupt {}, to returned and released {}, to last input {}",
+                 to interrupt {}, to returned and released {}, to last input {}, to answer at \
+                 the Gateway {}",
                 samples.trials,
                 samples.finished_first,
                 cell(&samples.to_interrupt),
                 cell(&samples.to_returned),
                 cell(&samples.to_last_input),
+                cell(&samples.to_answer),
             );
-            let p95 = percentile(&samples.to_returned, 95.0);
+            let within = |samples: &[f64]| {
+                percentile(samples, 95.0).is_some_and(|p95| p95 <= STOP_P95_LIMIT_MS)
+            };
             let outcome = if !wrong.is_empty() {
                 Outcome::Fail(format!("{detail}; {}", wrong.join("; ")))
             } else if !samples.missed.is_empty() {
@@ -721,7 +732,7 @@ pub fn steps(report: &mut Report, rig: &mut Rig, desk: &mut impl Desk) {
                 ))
             } else if measured * 2 < trials() {
                 Outcome::Fail(format!("{detail}; too few ended mid-action to judge"))
-            } else if p95.is_some_and(|p| p <= STOP_P95_LIMIT_MS) {
+            } else if within(&samples.to_returned) && within(&samples.to_answer) {
                 Outcome::Pass(detail)
             } else {
                 Outcome::Fail(format!("{detail}; over {STOP_P95_LIMIT_MS} ms"))

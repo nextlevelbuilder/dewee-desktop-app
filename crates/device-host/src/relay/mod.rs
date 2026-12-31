@@ -84,6 +84,8 @@ pub struct RelayOptions {
     pub io_timeout: Duration,
     /// How often an attached link looks for queued messages and a stop.
     pub poll: Duration,
+    /// The same while a command waits for its answer.
+    pub poll_running: Duration,
     /// How often the broker compares the provider's display generation while attached.
     pub display_poll: Duration,
     /// How often the broker asks the provider again what it can do in the background while
@@ -111,6 +113,7 @@ impl Default for RelayOptions {
             backoff_max: Duration::from_secs(30),
             io_timeout: Duration::from_secs(10),
             poll: Duration::from_millis(100),
+            poll_running: Duration::from_millis(5),
             display_poll: Duration::from_secs(1),
             capabilities_poll: Duration::from_secs(5),
             displays_debounce: Duration::from_millis(500),
@@ -414,6 +417,7 @@ impl Relay {
             switch: params.switch,
             pins: params.pins,
             pin_refused: Arc::new(AtomicBool::new(false)),
+            unanswered: Default::default(),
         };
         std::thread::Builder::new()
             .name("gateway-relay".into())
