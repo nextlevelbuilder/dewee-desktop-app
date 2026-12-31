@@ -178,6 +178,10 @@ def command(source, _condition):
         # The main thread, which answers the accessibility bus, stops for a while.
         answer({})
         GLib.idle_add(lambda: time.sleep(request["seconds"]))
+    elif name == "dialog":
+        # The modal dialog, opened as its button opens it.
+        open_dialog(None)
+        answer({})
     elif name == "paste_read":
         answer({"text": clipboard.wait_for_text()})
     else:
