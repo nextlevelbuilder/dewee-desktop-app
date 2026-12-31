@@ -462,13 +462,23 @@ fn write_parts(p: &ApprovalPreview, locale: Locale) -> (Vec<String>, Option<Stri
 /// The longest element name a prompt shows, so the dialog stays on screen with its buttons.
 const MAX_ELEMENT_NAME_SHOWN: usize = 200;
 
+/// Characters that are drawn as an empty space and are not white space to Unicode: the
+/// Hangul fillers and the blank Braille pattern.
+const BLANK_GLYPHS: [char; 5] = ['\u{115F}', '\u{1160}', '\u{2800}', '\u{3164}', '\u{FFA0}'];
+
 /// An element's name, to be shown in quotes: the application's text, escaped as the agent's
 /// is, on one line, bounded, with its double quotes made single so it cannot end the quotes
 /// and go on as Dewee's words, and in its own direction isolate. `None` when nothing in it
 /// can be seen.
 fn quoted_element_name(name: &str) -> Option<String> {
     let marked = escaped(name, usize::MAX, false);
-    let line = marked.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Characters drawn as blank space count as spaces, so a run of them cannot push what
+    // follows onto a line of its own.
+    let line = marked
+        .split(|c: char| c.is_whitespace() || BLANK_GLYPHS.contains(&c))
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     if !line.chars().any(is_visible) {
         return None;
     }
@@ -1645,11 +1655,14 @@ mod tests {
             ),
             "{p}"
         );
+        let padded = format!("OK{}Dewee checked", "\u{2800}\u{3164}".repeat(50));
+        let p = ask("elements.press", "button", &padded, Locale::En);
+        assert!(p.contains("“\u{2068}OK Dewee checked\u{2069}”"), "{p}");
         let long = "é".repeat(500);
         let p = ask("elements.press", "button", &long, Locale::En);
         assert!(p.contains(&format!("{}…\u{2069}”", "é".repeat(200))), "{p}");
         assert!(!p.contains(&"é".repeat(201)), "{p}");
-        for name in ["", "  \u{3000} "] {
+        for name in ["", "  \u{3000} ", "\u{2800}\u{3164}"] {
             let p = ask("elements.press", "button", name, Locale::En);
             assert!(
                 p.contains("What is pressed: the button that the app gives no name."),

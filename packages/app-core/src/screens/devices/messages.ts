@@ -43,9 +43,9 @@ export const devicesMessages = defineMessages({
     kindBrowser: "Browser with the Dewee extension",
     kindDesktop: "Dewee Desktop",
     background_readOnly:
-      "In the background, agents can only look at apps on this computer, not press or fill in anything. Acting there takes over your mouse and keyboard.",
+      "In the background, agents can only look at apps on this computer, not press or fill in anything. Acting there uses that screen’s mouse pointer and keyboard.",
     background_notImplemented:
-      "No background actions: Dewee Desktop can’t do them on this kind of system yet. Agents work here only by taking over your mouse and keyboard.",
+      "No background actions: Dewee Desktop can’t do them on this kind of system yet. Agents can work here only with the mouse pointer and keyboard of that screen.",
     background_unsupportedOs: "No background actions: this version of the operating system lacks what they need. Updating it may help.",
     background_unsupportedCompositor:
       "No background actions: this desktop session has no supported way to do them. Another session type, chosen when signing in to the computer, may.",
@@ -160,9 +160,9 @@ export const devicesMessages = defineMessages({
     kindBrowser: "Trình duyệt có tiện ích Dewee",
     kindDesktop: "Dewee Desktop",
     background_readOnly:
-      "Khi chạy nền, agent chỉ xem được ứng dụng trên máy này, không nhấn hay điền được gì. Muốn thao tác, agent phải dùng chuột và bàn phím của bạn.",
+      "Khi chạy nền, agent chỉ xem được ứng dụng trên máy này, không nhấn hay điền được gì. Muốn thao tác, agent phải dùng con trỏ chuột và bàn phím của màn hình đó.",
     background_notImplemented:
-      "Chưa chạy nền được: Dewee Desktop chưa làm được việc này trên loại hệ thống này. Agent chỉ làm việc ở đây bằng cách dùng chuột và bàn phím của bạn.",
+      "Chưa chạy nền được: Dewee Desktop chưa làm được việc này trên loại hệ thống này. Agent chỉ làm việc ở đây được bằng con trỏ chuột và bàn phím của màn hình đó.",
     background_unsupportedOs:
       "Chưa chạy nền được: phiên bản hệ điều hành này thiếu thành phần cần thiết. Cập nhật hệ điều hành có thể khắc phục.",
     background_unsupportedCompositor:
