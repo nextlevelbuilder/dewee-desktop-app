@@ -154,10 +154,14 @@ fn the_broker_is_ready_keeps_its_key_and_stops_on_the_hotkey() {
     assert_eq!(state["stopped"], true, "{state}");
     broker.shutdown();
 
-    // A later start of this build reads the same key back.
+    // A later start of this build is still stopped, says so at once, and reads the same key
+    // back.
     let mut again = Broker::start();
     let ready = again.hello(data.path());
     assert_eq!(ready["type"], "ready", "{ready}");
+    let state = again.next();
+    assert_eq!(state["type"], "state", "{state}");
+    assert_eq!(state["stopped"], true, "{state}");
     assert_eq!(again.public_key(), key);
     again.shutdown();
     forget_install_key();
