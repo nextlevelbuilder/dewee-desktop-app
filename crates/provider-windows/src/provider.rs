@@ -7,9 +7,9 @@ use crate::backend::{
 use crate::keys;
 use crate::state::parse_window_id;
 use dewee_desktop_control::{
-    ActionOutput, AppId, Button, CaptureTarget, DesktopAction, DesktopProvider, DisplayInfo,
-    FocusConstraint, Frame, ImageFormat, Key, Modifier, OsPoint, ProviderError, ProviderInfo,
-    Region, WindowId, WindowInfo,
+    ActionOutput, AppId, BackgroundSupport, Button, CaptureTarget, DesktopAction, DesktopProvider,
+    DisplayInfo, ElementHandle, ElementNode, ElementQuery, FocusConstraint, FoundElements, Frame,
+    ImageFormat, Key, Modifier, OsPoint, ProviderError, ProviderInfo, Region, WindowId, WindowInfo,
 };
 use dewee_device_broker::{LaneState, Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
@@ -18,6 +18,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+mod elements;
 
 /// The provider's name, as the broker reports it on attach.
 pub const PROVIDER_NAME: &str = "windows-native";
@@ -77,6 +79,8 @@ pub struct WinProvider<B: Backend> {
     interrupt: Option<Arc<StopLane>>,
     /// Processes whose windows input never reaches: Dewee Desktop and this broker.
     own: OwnProcesses,
+    /// Controls that brought their application to the front when acted on.
+    activating: Vec<elements::Activates>,
 }
 
 /// Where an action stands: before any input was sent, a refusal means nothing happened.
@@ -95,6 +99,7 @@ impl<B: Backend> WinProvider<B> {
             held: HeldInput::default(),
             interrupt: None,
             own,
+            activating: Vec::new(),
         }
     }
 
@@ -718,6 +723,47 @@ impl<B: Backend> DesktopProvider for WinProvider<B> {
             takeover: self.backend.takeover_support(),
             reads_window_owners: true,
         }
+    }
+
+    fn background_support(&self) -> BackgroundSupport {
+        self.background()
+    }
+
+    fn preflight_elements(&mut self, app: &AppId) -> Result<(), ProviderError> {
+        self.check_elements(app)
+    }
+
+    fn find_elements(
+        &mut self,
+        app: &AppId,
+        query: &ElementQuery,
+    ) -> Result<FoundElements, ProviderError> {
+        self.find(app, query)
+    }
+
+    fn read_element(
+        &mut self,
+        app: &AppId,
+        handle: &ElementHandle,
+    ) -> Result<ElementNode, ProviderError> {
+        self.read(app, handle)
+    }
+
+    fn press_element(&mut self, app: &AppId, handle: &ElementHandle) -> Result<(), ProviderError> {
+        self.press(app, handle)
+    }
+
+    fn set_element_value(
+        &mut self,
+        app: &AppId,
+        handle: &ElementHandle,
+        value: &str,
+    ) -> Result<(), ProviderError> {
+        self.set_value(app, handle, value)
+    }
+
+    fn person_using(&mut self, app: &AppId) -> bool {
+        self.in_use(app)
     }
 
     fn preflight(&mut self, action: &DesktopAction) -> Result<(), ProviderError> {

@@ -46,7 +46,7 @@ const SHELL_CLASSES: &[&str] = &[
 const NO_KEY: u16 = 0xE8;
 
 /// A window handle as a number. Windows keeps handles within 32 bits.
-fn number(window: HWND) -> u32 {
+pub(super) fn number(window: HWND) -> u32 {
     window.0 as usize as u32
 }
 
@@ -64,14 +64,14 @@ unsafe extern "system" fn collect(window: HWND, data: LPARAM) -> windows::core::
 }
 
 /// Every top-level window, frontmost first.
-fn top_level() -> Vec<HWND> {
+pub(super) fn top_level() -> Vec<HWND> {
     let mut list: Vec<HWND> = Vec::new();
     // SAFETY: the callback matches WNDENUMPROC and only pushes to the Vec `data` points to.
     let _ = unsafe { EnumWindows(Some(collect), LPARAM(std::ptr::addr_of_mut!(list) as isize)) };
     list
 }
 
-fn children(window: HWND) -> Vec<HWND> {
+pub(super) fn children(window: HWND) -> Vec<HWND> {
     let mut list: Vec<HWND> = Vec::new();
     // SAFETY: as in `top_level`.
     let _ = unsafe {
@@ -91,7 +91,7 @@ fn process_of(window: HWND) -> Option<i32> {
     i32::try_from(pid).ok().filter(|p| *p > 0)
 }
 
-fn class_of(window: HWND) -> String {
+pub(super) fn class_of(window: HWND) -> String {
     let mut name = [0u16; 256];
     // SAFETY: the call writes at most the slice's length.
     let n = unsafe { GetClassNameW(window, &mut name) };
@@ -227,6 +227,16 @@ impl Shell {
             focused: focused == Some(window),
             minimized,
         })
+    }
+
+    /// The app of process `pid`.
+    pub(super) fn app_of(&self, pid: i32) -> Option<AppId> {
+        self.identity(pid).map(|(app, _)| app)
+    }
+
+    /// The id `windows.list` gives a top-level window, when it lists it.
+    pub(super) fn listed_id(&self, window: HWND) -> Option<WindowId> {
+        self.info(window, None).map(|w| w.id)
     }
 
     pub(super) fn windows(&self) -> Vec<WindowInfo> {
