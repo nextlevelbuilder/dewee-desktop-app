@@ -358,13 +358,14 @@ impl<P: DesktopProvider> ControlSession<P> {
         }
         let action = check_command(cmd)?;
         let focus = FocusConstraint::for_command(cmd)?;
-        let AppRules { policy, excluded } = AppRules::for_command(policy, cmd, &action);
+        let provider = self.provider.get_mut();
+        let AppRules { policy, excluded } =
+            AppRules::for_command(policy, cmd, &action, |apps| provider.app_aliases(apps));
         let except = (!excluded.is_empty()).then_some(FocusConstraint::Except(excluded));
         let focus = match (&except, focus) {
             (Some(except), FocusConstraint::Device) => except.clone(),
             (_, focus) => focus,
         };
-        let provider = self.provider.get_mut();
         if !provider.info().actions.contains(&action.name()) {
             return Err(FailureCode::UnsupportedEnvironment.into());
         }
@@ -542,6 +543,7 @@ impl<P: DesktopProvider> ControlSession<P> {
             run.policy,
             cmd,
             &DesktopAction::OpenApp { app: app.clone() },
+            |apps| provider.app_aliases(apps),
         );
         let pass = run.store.decide(
             rules.policy.as_ref(),

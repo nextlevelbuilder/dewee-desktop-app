@@ -3,10 +3,14 @@
 
 use super::Conn;
 use crate::backend::{GrabOwner, Hit, KeyboardFocus, StackedWindow};
-use crate::ids::{linux_app_id, process_start_ticks, same_host, window_id, window_xid};
+use crate::ids::{
+    linux_app_id, process_names, process_start_ticks, same_host, window_id, window_xid,
+};
+use crate::names::RunningApp;
 use dewee_desktop_control::{
     AppId, Bounds, DisplayId, DisplayInfo, OsPoint, ProviderError, WindowId, WindowInfo,
 };
+use std::collections::BTreeSet;
 use x11rb::connection::Connection;
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::res::{self, ConnectionExt as _};
@@ -515,6 +519,38 @@ impl Conn {
                 .map(|o| o.app)
                 .collect(),
         )
+    }
+
+    /// Every app with a window, popups and panels included, with each other name it goes by.
+    pub fn running_apps(&self) -> Vec<RunningApp> {
+        let top = self.top_windows().unwrap_or_default();
+        let windows: BTreeSet<Window> = self
+            .clients()
+            .into_iter()
+            .chain(top.into_iter().map(|t| self.client_of(t.id)))
+            .collect();
+        windows
+            .into_iter()
+            .filter_map(|window| {
+                let owner = self.owner(window)?;
+                let pid = owner.pid;
+                let read = |file: &str| std::fs::read(format!("/proc/{pid}/{file}"));
+                let exe = std::fs::read_link(format!("/proc/{pid}/exe"))
+                    .ok()
+                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+                let mut names = process_names(
+                    &read("environ").unwrap_or_default(),
+                    exe.as_deref(),
+                    &read("cmdline").unwrap_or_default(),
+                    pid,
+                );
+                names.extend(self.classes(window));
+                Some(RunningApp {
+                    id: owner.app,
+                    names,
+                })
+            })
+            .collect()
     }
 
     /// True when a managed window on screen has a class or instance in `names`.

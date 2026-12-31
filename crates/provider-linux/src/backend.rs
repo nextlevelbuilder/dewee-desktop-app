@@ -4,6 +4,7 @@
 
 pub use dewee_provider_shared::{CaptureSource, KeyboardFocus, OsRect, StackedWindow};
 
+use crate::names::{DesktopEntry, RunningApp};
 use dewee_desktop_control::{
     AppId, AppInfo, DisplayInfo, ImageFormat, OsPoint, ProviderError, TakeoverSupport, WindowId,
     WindowInfo,
@@ -193,6 +194,11 @@ pub trait Backend {
     /// The apps drawing anything on screen, panels, popups and tool windows included (see
     /// `DesktopProvider::drawn_apps`). `None` when it cannot be told.
     fn drawn_apps(&self) -> Option<Vec<AppId>>;
+    /// The installed desktop entries and the apps with a window, with every name each goes
+    /// by (see `DesktopProvider::app_aliases`). Nothing where windows have no owners.
+    fn app_names(&self) -> (Vec<DesktopEntry>, Vec<RunningApp>) {
+        Default::default()
+    }
     /// What a pointer event at `at` would land on, read from the OS now.
     fn window_at(&self, at: OsPoint) -> Hit;
     /// Where key events go now, read from the OS. `None` when it cannot be read or the

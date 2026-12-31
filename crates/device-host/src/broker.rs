@@ -595,12 +595,17 @@ fn open_folder<P: DesktopProvider>(
     Some(id)
 }
 
-/// The store, its consent window and its device lane, opened on `journal`.
+/// How a store is opened on a journal.
+type OpenStore = fn(Arc<dyn StoreJournal>, u64) -> Result<(GrantStore, LoadOutcome), JournalError>;
+
+/// The store, its consent window and its device lane, opened on `journal`: by `open`,
+/// [`GrantStore::open`] at start or [`GrantStore::open_resumed`] on a resume.
 fn open_store(
     journal: &Arc<dyn StoreJournal>,
     now_ms: u64,
+    open: OpenStore,
 ) -> Result<(GrantStore, ConsentWindow, LoadOutcome), JournalError> {
-    let (mut store, outcome) = GrantStore::open(Arc::clone(journal), now_ms)?;
+    let (mut store, outcome) = open(Arc::clone(journal), now_ms)?;
     let window = store
         .consent_window()
         .ok_or_else(|| JournalError("consent window already taken".into()))?;
@@ -624,7 +629,7 @@ impl<P: DesktopProvider> Broker<P> {
                 .map_err(|_| JournalError("no placeholder target".into()))?,
             resolved: Resolved::Missing,
         };
-        let (store, window, outcome) = open_store(&journal, clock.now_ms())?;
+        let (store, window, outcome) = open_store(&journal, clock.now_ms(), GrantStore::open)?;
         switch.set_device_lane(store.device_lane());
         let broker = Self {
             session: ControlSession::new(provider, enablement),
@@ -775,7 +780,8 @@ impl<P: DesktopProvider> Broker<P> {
                     let now = self.clock.now_ms();
                     // A failed clean shutdown only makes the next load stricter.
                     let _ = self.store.shutdown(now);
-                    let (store, window, _) = open_store(&self.journal, now)?;
+                    let (store, window, _) =
+                        open_store(&self.journal, now, GrantStore::open_resumed)?;
                     self.store = store;
                     self.window = window;
                     self.switch.set_device_lane(self.store.device_lane());

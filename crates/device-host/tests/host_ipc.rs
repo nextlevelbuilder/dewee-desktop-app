@@ -213,6 +213,21 @@ fn a_session_of_host_messages_round_trips() {
 }
 
 #[test]
+fn a_stop_kept_from_the_last_run_is_said_right_after_ready() {
+    let dir = tempfile::tempdir().unwrap();
+    let hello = hello_line(dir.path());
+    let stop = json!({ "type": "stop", "scope": "all" });
+    run_lines(format!("{hello}\n{stop}\n{{\"type\":\"shutdown\"}}\n"));
+
+    // Nothing connects and nothing changes: the start alone says it.
+    let (_, out) = run_lines(format!("{hello}\n"));
+    let lines = out.lines();
+    assert_eq!(lines[0]["type"], "ready");
+    assert_eq!(lines[1]["type"], "state");
+    assert_eq!(lines[1]["stopped"], true);
+}
+
+#[test]
 fn refused_lines_end_the_broker_with_an_error() {
     let other = tempfile::tempdir().unwrap();
     let cases = [

@@ -1369,6 +1369,35 @@ fn a_pause_is_kept_across_a_restart_without_its_cause() {
 }
 
 #[test]
+fn a_stop_is_kept_across_restarts_until_the_person_resumes() {
+    let mut env = Env::new(ON);
+    let grant = env.consented_grant("req-1");
+    env.broker.stop();
+    for _ in 0..2 {
+        // A new process has a new switch.
+        env.switch = StopSwitch::new(|| {});
+        env.reopen(FakeProvider::default());
+        assert!(env.broker.is_stopped());
+        let refused = env.run(&grant, "displays.list");
+        assert_eq!(failure(&refused).as_deref(), Some("stopped"));
+        assert_eq!(
+            env.broker
+                .consent_request(&Env::request_bytes("req-2", "dev-1")),
+            Err(FailureCode::Stopped)
+        );
+    }
+    env.broker.resume().unwrap();
+    assert!(!env.broker.is_stopped());
+    let fresh = env.consented_grant("req-3");
+    assert!(failure(&env.run(&fresh, "displays.list")).is_none());
+
+    // And the resume is kept too.
+    env.switch = StopSwitch::new(|| {});
+    env.reopen(FakeProvider::default());
+    assert!(!env.broker.is_stopped());
+}
+
+#[test]
 fn a_takeover_stays_a_takeover_when_the_person_then_pauses() {
     let (mut env, person) = Person::at_a_broker(TakeoverSupport::Reliable);
     let grant = env.consented_grant("req-1");

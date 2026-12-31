@@ -1,5 +1,6 @@
 //! Finding and ending the processes of a virtual session, through `/proc`: those that carry
-//! its marker and, for the keeper, its own descendants. Only this user's processes are
+//! its marker (in their environment or, for the broker, whose environment is closed, among
+//! their arguments) and, for the keeper, its own descendants. Only this user's processes are
 //! looked at.
 
 use std::collections::HashMap;
@@ -72,12 +73,16 @@ fn members(marker: &str, root: Option<i32>) -> Vec<i32> {
     let me = i32::try_from(std::process::id()).unwrap_or(0);
     let mine = ancestors(&parents, me);
     let tag = format!("{MARKER_VAR}={marker}").into_bytes();
+    let carries = |pid: i32, file: &str| {
+        fs::read(format!("/proc/{pid}/{file}"))
+            .is_ok_and(|values| values.split(|b| *b == 0).any(|v| v == tag))
+    };
     all.iter()
         .filter(|p| !p.zombie && p.pid != me && !mine.contains(&p.pid))
         .filter(|p| {
             root.is_some_and(|r| ancestors(&parents, p.pid).contains(&r))
-                || fs::read(format!("/proc/{}/environ", p.pid))
-                    .is_ok_and(|env| env.split(|b| *b == 0).any(|v| v == tag))
+                || carries(p.pid, "environ")
+                || carries(p.pid, "cmdline")
         })
         .map(|p| p.pid)
         .collect()

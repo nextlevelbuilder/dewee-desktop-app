@@ -249,6 +249,19 @@ describe("changing the policy", () => {
     expect((await screen.findByRole("alert")).textContent).toBe("Only the workspace owner or an admin can change these rules.");
   });
 
+  it("keeps the change to save again while an agent can act on the computer", async () => {
+    const { request } = mount({
+      set: () => {
+        throw new RpcError({ code: "UNAUTHORIZED", message: "", details: { relayCode: "computer_grant_active" } });
+      },
+    });
+    fireEvent.click(await screen.findByRole("radio", { name: "Before most actions" }));
+    save();
+    expect((await screen.findByRole("alert")).textContent).toContain("Stop Computer Use on that computer");
+    expect((screen.getByRole("button", { name: "Save changes" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(sent(request).length).toBe(1);
+  });
+
   it("speaks Vietnamese", async () => {
     mount({ locale: "vi" });
     expect(await screen.findByRole("radio", { name: "Trước thao tác rủi ro" })).toBeTruthy();

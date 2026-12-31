@@ -271,6 +271,17 @@ describe("the virtual screen in the stop bar", () => {
     expect(screen.queryByRole("button", { name: "Resume virtual screen" })).toBeNull();
   });
 
+  it("says when the window for the virtual screen's access is not shown, once", () => {
+    const running = { ...VIRTUAL_OFF, optIn: true, status: "running" as const, activeGrant: GRANT, indicator: "not-shown" as const };
+    const host = new TestHost({ ...RUNNING, platform: "linux", virtualScreen: running });
+    mount(<ComputerUseBar host={host} />, { host });
+    const bar = screen.getByRole("region", { name: "Computer Use" });
+    expect(bar.textContent).toContain("Virtual screen: Dewee can’t show the small window");
+
+    act(() => host.set({ indicator: "not-shown" }));
+    expect(bar.textContent?.match(/can’t show the small window/g)).toHaveLength(1);
+  });
+
   it("offers Resume when only the virtual screen is still stopped", () => {
     const host = new TestHost({
       ...RUNNING,

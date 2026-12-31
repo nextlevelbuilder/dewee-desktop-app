@@ -30,6 +30,7 @@ use super::api::{
     Api, ApiError, Download, Probe, Progress, StreamEnd, StreamFrame, CLIENT_ID, CONSOLE_REQUIRED,
     SOURCE_NOT_CONNECTED, TEAM_REVIEW_CLOSED,
 };
+use super::computer_policy::server_knows_computer_policy_scope;
 use super::devbox_control::server_knows_devbox_control_scope;
 use super::files;
 use super::issuer::{valid_agent_key, valid_segment, Issuer};
@@ -1205,6 +1206,15 @@ impl SessionManager {
             (false, _) => SIGN_IN_SCOPE,
         }
         .to_string();
+        // `computer_policy` (changing the Computer Use policy) goes with `workspace_controls`
+        // and has its own word in the check.
+        if scope == SIGN_IN_SCOPE_WITH_WORKSPACE_CONTROLS
+            && meta
+                .as_ref()
+                .is_some_and(server_knows_computer_policy_scope)
+        {
+            scope.push_str(" computer_policy");
+        }
         // `devbox` has its own word in the check. An earlier sign-in without it reads "sign in
         // again".
         if meta.as_ref().is_some_and(server_knows_devbox_scope) {

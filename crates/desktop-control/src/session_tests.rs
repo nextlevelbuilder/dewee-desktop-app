@@ -2787,6 +2787,41 @@ fn a_denied_application_is_not_listed_focused_clicked_or_typed_into() {
 }
 
 #[test]
+fn a_rule_reaches_an_application_under_every_id_it_goes_by() {
+    let env = Env::new();
+    let mut s = session();
+    let app = |id: &str| AppId::new(id).unwrap();
+    s.provider_mut_for_tests().aliases = vec![
+        (app("org.example.Tool"), app(OTHER)),
+        (app("org.example.Opener"), app(FIXTURE)),
+    ];
+    // Kept out of whole-desktop access under the id its window has.
+    let policy = app_policy(
+        "org.example.Tool",
+        None,
+        "screen.capture",
+        Restriction::Deny,
+    );
+    assert_eq!(
+        env.run_with(&mut s, &window_capture("other-1"), NOW, &policy, None),
+        denied()
+    );
+    assert!(matches!(
+        env.run_with(&mut s, &window_capture("fixture-1"), NOW, &policy, None),
+        Ok(ActionOutput::Capture { .. })
+    ));
+    // And opening it under another of its ids follows the same rule.
+    let open = command(
+        "g-control",
+        control(),
+        "apps.focus",
+        json!({"app_id": FIXTURE}),
+    );
+    let policy = app_policy("org.example.Opener", None, "apps.focus", Restriction::Deny);
+    assert_eq!(env.run_with(&mut s, &open, NOW, &policy, None), denied());
+}
+
+#[test]
 fn a_rule_for_another_agent_does_not_keep_an_application_out() {
     let env = Env::new();
     let mut s = session();

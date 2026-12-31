@@ -535,8 +535,8 @@ struct Actor {
     draining: Option<u64>,
     /// The virtual screen's access ended, so its broker is started afresh.
     recycle: bool,
-    /// The person's stop or pause of the virtual screen, until they resume: its brokers
-    /// come and go, and each new one starts running.
+    /// The person's stop or pause, until they resume: brokers come and go, and one that was
+    /// not ready, or whose journal does not hold it, would start running.
     lane: Option<Lane>,
     /// Another broker's prompt is on screen.
     hold: bool,
@@ -870,10 +870,7 @@ impl Actor {
                 if saved.is_ok() {
                     self.opt_in = on;
                     self.removed_here = false;
-                    // Turned on afresh, as the desktop is.
-                    if on {
-                        self.lane = None;
-                    }
+                    // A stop or pause stays: only the person's resume lifts it.
                     self.reset();
                     if !on {
                         self.removal_after.clear();
@@ -948,17 +945,15 @@ impl Actor {
         }
     }
 
-    /// Sends the person's stop, pause or resume. For the virtual screen a stop or pause is
-    /// also kept, for every broker started until they resume.
+    /// Sends the person's stop, pause or resume. A stop or pause is also kept, for every
+    /// broker started until they resume.
     fn lane_line(&mut self, lane: Lane) {
-        if self.cfg.screen == Screen::Virtual {
-            self.lane = match lane {
-                Lane::Resume => None,
-                // A pause does not lift a stop.
-                Lane::Pause if self.lane == Some(Lane::Stop) => self.lane,
-                other => Some(other),
-            };
-        }
+        self.lane = match lane {
+            Lane::Resume => None,
+            // A pause does not lift a stop.
+            Lane::Pause if self.lane == Some(Lane::Stop) => self.lane,
+            other => Some(other),
+        };
         if let Some(b) = self.broker.as_ref().filter(|b| b.ready_at.is_some()) {
             b.send(lane_wire(lane));
         }

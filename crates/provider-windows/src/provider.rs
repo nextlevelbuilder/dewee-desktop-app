@@ -17,6 +17,7 @@ use dewee_provider_shared::{cursor_pixel, plan_capture, Drag, OwnProcesses};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// The provider's name, as the broker reports it on attach.
 pub const PROVIDER_NAME: &str = "windows-native";
@@ -37,6 +38,26 @@ const FOCUS_SETTLE_MS: u64 = 100;
 const FOCUS_MOVE_LIMIT_MS: u64 = 1_000;
 /// Pause between two asks where the focus is.
 const FOCUS_POLL_MS: u64 = 25;
+/// The longest the focused program is given to say whether its field takes a password,
+/// before typing is refused. A browser that was just opened, or a page just loaded, takes
+/// a moment to describe its fields.
+const PASSWORD_ANSWER_LIMIT_MS: u64 = 1_500;
+
+/// The wait for an answer about a password field: bounded by the pauses made and by the
+/// clock, as each ask of a program that hangs takes a while itself.
+struct AnswerWait(Instant);
+
+impl AnswerWait {
+    fn new() -> Self {
+        Self(Instant::now())
+    }
+
+    /// No more asking, after `paused_ms` of pauses.
+    fn over(&self, paused_ms: u64) -> bool {
+        paused_ms >= PASSWORD_ANSWER_LIMIT_MS
+            || self.0.elapsed() >= Duration::from_millis(PASSWORD_ANSWER_LIMIT_MS)
+    }
+}
 
 /// The Windows provider: GDI and `PrintWindow` captures, `SendInput`, window focus and the
 /// clipboard. Reach it only through `ControlSession`.
@@ -197,11 +218,36 @@ impl<B: Backend> WinProvider<B> {
         focus: &FocusConstraint,
         progress: &Progress,
     ) -> Result<(), ProviderError> {
-        self.guard_keys(focus, progress)?;
-        if self.backend.password_focused() != Some(false) {
-            return Err(self.refusal(ProviderError::SecureInput, progress));
+        let wait = AnswerWait::new();
+        let mut waited = 0;
+        loop {
+            // Asked again after every pause: the wait must not outlast a stop, the person
+            // or a change of window.
+            self.guard_keys(focus, progress)?;
+            match self.backend.password_focused() {
+                Some(false) => return Ok(()),
+                None if !wait.over(waited) => {}
+                _ => return Err(self.refusal(ProviderError::SecureInput, progress)),
+            }
+            self.backend.sleep_ms(FOCUS_POLL_MS);
+            waited += FOCUS_POLL_MS;
         }
-        Ok(())
+    }
+
+    /// Before a keyboard action starts: no password field has focus, waiting for the
+    /// focused program to say so. Every key and piece of text is checked again as it goes.
+    fn preflight_password(&mut self) -> Result<(), ProviderError> {
+        let wait = AnswerWait::new();
+        let mut waited = 0;
+        loop {
+            match self.backend.password_focused() {
+                Some(false) => return Ok(()),
+                None if !wait.over(waited) && !self.interrupted() => {}
+                _ => return Err(ProviderError::SecureInput),
+            }
+            self.backend.sleep_ms(FOCUS_POLL_MS);
+            waited += FOCUS_POLL_MS;
+        }
     }
 
     /// Before a pointer event at `at`: no stop or takeover, and the window there allowed.
@@ -697,8 +743,8 @@ impl<B: Backend> DesktopProvider for WinProvider<B> {
                 action,
                 DesktopAction::TypeText { .. } | DesktopAction::KeyPress { .. }
             );
-            if keyboard && self.backend.password_focused() != Some(false) {
-                return Err(ProviderError::SecureInput);
+            if keyboard {
+                self.preflight_password()?;
             }
         }
         Ok(())

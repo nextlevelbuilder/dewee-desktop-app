@@ -647,6 +647,14 @@ pub trait DesktopProvider {
     /// `windows.list` leaves out, so a capture can be kept from an application a workspace
     /// rule restricts. No effect. `None` when it cannot be told.
     fn drawn_apps(&self) -> Option<Vec<AppId>>;
+
+    /// For each of `apps`, in order, every other id that application may appear under:
+    /// where an app's id depends on how it was started, a workspace rule naming one of
+    /// them reaches the others too. Only ever used to restrict. No effect. Empty where an
+    /// application has one id.
+    fn app_aliases(&self, _apps: &[AppId]) -> Vec<Vec<AppId>> {
+        Vec::new()
+    }
 }
 
 #[cfg(test)]

@@ -481,6 +481,32 @@ describe("sign-in", () => {
   });
 
   it.each([
+    [
+      "signed in with workspace_controls",
+      "?controls=1",
+      { workspace_search: true, computer_policy: true },
+      " devices search workspace_controls computer_policy",
+    ],
+    ["without workspace_controls", "", { workspace_search: true, computer_policy: true }, " devices search"],
+    ["without workspace search", "?controls=1", { computer_policy: true }, ""],
+    ["from a server without the scope", "?controls=1", { workspace_search: true }, " devices search workspace_controls"],
+    [
+      "from a check that is not exactly true",
+      "?controls=1",
+      { workspace_search: true, computer_policy: "true" },
+      " devices search workspace_controls",
+    ],
+  ])("asks for computer_policy only with workspace_controls: %s", async (_label, query, supports, added) => {
+    const h = createHarness();
+    h.upstream.routes.set("GET /api/client/v1/meta", () => Response.json({ supports }));
+    const res = await handle(req(`/bff/auth/login${query}`), h.deps);
+    expect(res.status).toBe(302);
+    expect(new URL(res.headers.get("location")!).searchParams.get("scope")).toBe(
+      `workspaces chat work usage knowledge activity connectors${added}`,
+    );
+  });
+
+  it.each([
     ["native chat supported", { collab: true, setup_actions: true }, " actions agents collab"],
     ["unknown native chat capability", { collab: "true" }, ""],
     ["the check says so", { workspace_search: true, setup_actions: true }, " devices search actions agents"],

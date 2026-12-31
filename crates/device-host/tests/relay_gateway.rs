@@ -2214,24 +2214,27 @@ fn update(list: &[DisplayInfo]) -> Value {
 fn display_changes_are_reported_once_they_settle_with_the_latest_list() {
     let (broker, _gateway, mut peer, _key, live) = attached_live(vec![screen("1", 1440)]);
 
-    // Three changes in quick succession: one update, with the last list, once the
-    // displays have stayed the same for the debounce.
-    live.set(vec![screen("1", 1440), screen("2", 800)]);
-    std::thread::sleep(DEBOUNCE / 4);
-    live.set(vec![screen("1", 1440), screen("2", 1024)]);
-    std::thread::sleep(DEBOUNCE / 4);
+    // Several changes before the broker reads the displays again: one update, with the last
+    // list. Reads are held while they are made, so however slow the machine is, the broker
+    // cannot see one of them on its own and report it. How long a list waits to settle,
+    // and that changes seen apart are sent once, is checked on `DisplayUpdates` with given
+    // instants.
     let last = vec![screen("1", 1920)];
+    live.hold();
+    live.set(vec![screen("1", 1440), screen("2", 800)]);
+    live.set(vec![screen("1", 1440), screen("2", 1024)]);
     live.set(last.clone());
-    // How long the list settled first is checked on `DisplayUpdates`, with given instants:
-    // on a slow machine the wall clock here says as much about the machine as the rule.
+    live.release();
     let sent = peer.expect("computer.device.displays");
     assert_eq!(sent["params"], update(&last));
     peer.ok(&sent, json!({}));
     peer.quiet(DEBOUNCE * 3);
 
     // A change back to the list the Gateway holds sends nothing.
+    live.hold();
     live.set(vec![screen("1", 800)]);
     live.set(last);
+    live.release();
     peer.quiet(DEBOUNCE * 3);
 
     // No list at all is reported as an empty one.

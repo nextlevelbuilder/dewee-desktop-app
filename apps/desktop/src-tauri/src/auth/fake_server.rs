@@ -425,6 +425,7 @@ impl FakeServer {
                 scope == "workspaces chat computer work usage knowledge activity connectors"
                     || scope == "workspaces chat computer work usage knowledge activity connectors devices search"
                     || scope == "workspaces chat computer work usage knowledge activity connectors devices search workspace_controls"
+                    || scope == "workspaces chat computer work usage knowledge activity connectors devices search workspace_controls computer_policy"
             });
         if let Some(scope) = q.get("scope") {
             self.with(|s| s.authorize_scopes.push(scope.clone()));

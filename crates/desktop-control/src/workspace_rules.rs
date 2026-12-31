@@ -50,10 +50,13 @@ pub(crate) struct AppRules<'a> {
 }
 
 impl<'a> AppRules<'a> {
+    /// `aliases` is `DesktopProvider::app_aliases`: the other ids of the applications the
+    /// rules name, which the rules reach as well.
     pub(crate) fn for_command(
         policy: &'a Policy,
         cmd: &CommandEnvelope,
         action: &DesktopAction,
+        aliases: impl FnOnce(&[AppId]) -> Vec<Vec<AppId>>,
     ) -> Self {
         let mut rules = Self {
             policy: Cow::Borrowed(policy),
@@ -64,7 +67,7 @@ impl<'a> AppRules<'a> {
         if granted_app.is_none() && !resource.starts_with("desktop:") {
             return rules;
         }
-        let restricted: Vec<(AppId, Restriction)> = policy
+        let mut restricted: Vec<(AppId, Restriction)> = policy
             .layers
             .iter()
             .flat_map(|layer| layer.rules.iter())
@@ -83,6 +86,13 @@ impl<'a> AppRules<'a> {
         if restricted.is_empty() {
             return rules;
         }
+        let named: Vec<AppId> = restricted.iter().map(|(app, _)| app.clone()).collect();
+        let others: Vec<(AppId, Restriction)> = restricted
+            .iter()
+            .zip(aliases(&named))
+            .flat_map(|((_, then), ids)| ids.into_iter().map(|id| (id, *then)))
+            .collect();
+        restricted.extend(others);
         let strictest = |app: &str| {
             restricted
                 .iter()

@@ -95,6 +95,8 @@ export interface ComputerUseVirtualScreen {
   paused: boolean;
   activeGrant?: ComputerUseGrant;
   grantFailed?: ComputerUseGrantFailed;
+  /** What is wrong with the window that shows its access; `not-shown` holds its agent. */
+  indicator?: ComputerUseIndicator;
 }
 
 export interface ComputerUseView {
@@ -276,6 +278,7 @@ function virtualScreenOf(raw: unknown): ComputerUseVirtualScreen | undefined {
     ...(str(raw.notConnected) && NOT_CONNECTED.has(raw.notConnected) ? { notConnected: raw.notConnected as ComputerUseNotConnected } : {}),
     ...(grant ? { activeGrant: grant } : {}),
     ...(str(raw.grantFailed) && GRANT_FAILED.has(raw.grantFailed) ? { grantFailed: raw.grantFailed as ComputerUseGrantFailed } : {}),
+    ...(str(raw.indicator) && INDICATOR.has(raw.indicator) ? { indicator: raw.indicator as ComputerUseIndicator } : {}),
   };
 }
 

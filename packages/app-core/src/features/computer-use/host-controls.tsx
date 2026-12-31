@@ -246,6 +246,9 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
     setOpen(false);
   }
   const screen = view.virtualScreen?.status === "running" ? view.virtualScreen : undefined;
+  // One window tells of both, so a notice the computer's own line already says is not repeated.
+  const screenIndicator =
+    screen && !screen.stopped && !(screen.indicator === view.indicator && !view.stopped) ? screen.indicator : undefined;
   const grantFailed = view.grantFailed ?? screen?.grantFailed;
   // Only a stopped device collapses: nothing can run, and Resume stays in the line.
   const collapsible = view.stopped && !(screen && !screen.stopped) && !grantFailed;
@@ -282,6 +285,11 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
           </span>
           {view.indicator && !view.stopped && <span className="s13">{t(`indicator.${view.indicator}`)}</span>}
           {screen && !compact && <VirtualScreenLine screen={screen} />}
+          {screenIndicator && (
+            <span className="s13">
+              {t("barVirtual")} {t(`indicator.${screenIndicator}`)}
+            </span>
+          )}
           <KeepAwakeBarLine host={host} view={view} />
         </span>
         <span id={detailsId} className="small" hidden={compact}>

@@ -408,6 +408,27 @@ fn a_workspace_rule_on_the_application_applies() {
 }
 
 #[test]
+fn a_workspace_rule_under_another_id_of_the_application_applies() {
+    let mut fake = FakeProvider::with_background();
+    let app = |id: &str| AppId::new(id).unwrap();
+    fake.aliases = vec![(app("org.example.Opener"), app("dev.dewee.fixture"))];
+    let mut env = Env::over(fake);
+    env.policy.layers.push(PolicyLayer {
+        rules: vec![Rule {
+            when: Matcher {
+                resource: Some(ResourceRef::new("app:org.example.Opener").unwrap()),
+                ..Matcher::default()
+            },
+            then: Restriction::Deny,
+        }],
+        ..PolicyLayer::default()
+    });
+    let cmd = command(APP, APP, "elements.find", json!({}));
+    assert_eq!(env.run(&cmd), refused(FailureCode::PolicyDenied));
+    assert!(env.session.provider().performed.is_empty());
+}
+
+#[test]
 fn the_element_ids_of_one_find_are_distinct() {
     let mut env = Env::new();
     let ids: BTreeSet<String> = env
