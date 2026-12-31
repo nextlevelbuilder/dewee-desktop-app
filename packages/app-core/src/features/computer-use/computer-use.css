@@ -14,6 +14,29 @@
   padding-block: 4px;
 }
 
+/* The live access to choose from, below the bar's buttons; it scrolls before it fills the screen. */
+.cu-access {
+  flex: 1 1 100%;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 30vh;
+  overflow-y: auto;
+}
+.cu-access[hidden] {
+  display: none;
+}
+.cu-access > li {
+  gap: 8px;
+}
+.cu-access > li > .grow {
+  min-width: min(220px, 100%);
+  overflow-wrap: anywhere;
+}
+
 /* Workspace policy editor in Settings. */
 .cu-policy-flat {
   margin: 0;

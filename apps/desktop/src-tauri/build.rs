@@ -1,5 +1,5 @@
 /// Every app command. Each is denied to a webview unless a file in `capabilities/` grants it.
-const COMMANDS: [&str; 98] = [
+const COMMANDS: [&str; 99] = [
     "open_external",
     "app_view_origin",
     "app_view_open",
@@ -84,6 +84,7 @@ const COMMANDS: [&str; 98] = [
     "computer_use_set_opt_in",
     "computer_use_set_virtual_screen",
     "computer_use_stop",
+    "computer_use_stop_grant",
     "computer_use_pause",
     "computer_use_resume",
     "computer_use_retry",

@@ -86,6 +86,7 @@
     "allow-computer-use-set-opt-in",
     "allow-computer-use-set-virtual-screen",
     "allow-computer-use-stop",
+    "allow-computer-use-stop-grant",
     "allow-computer-use-pause",
     "allow-computer-use-resume",
     "allow-computer-use-retry",
