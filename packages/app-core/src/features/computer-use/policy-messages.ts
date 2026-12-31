@@ -94,6 +94,8 @@ export const policyMessages = defineMessages({
     savedSame: "Nothing changed: these rules were already saved.",
     saveForbidden: "Only the workspace owner or an admin can change these rules.",
     saveScope: "Your sign-in no longer covers this. Sign in again, then save.",
+    saveGrantActive:
+      "An agent can still act on your computer, so these rules can’t change yet. Stop Computer Use on that computer or revoke its access, then save again.",
     saveRefused: "The server didn’t accept this change. Check what is saved, then try again.",
     saveLimited: "Too many changes at once. Wait a minute, then save again.",
     saveUnknown: "Dewee couldn’t confirm that this was saved. Check what is saved before trying again.",
@@ -191,6 +193,8 @@ export const policyMessages = defineMessages({
     savedSame: "Không có gì thay đổi: các quy tắc này đã được lưu từ trước.",
     saveForbidden: "Chỉ chủ sở hữu hoặc quản trị viên mới thay đổi được các quy tắc này.",
     saveScope: "Phiên đăng nhập không còn quyền này. Hãy đăng nhập lại rồi lưu.",
+    saveGrantActive:
+      "Một agent đang thao tác được trên máy tính của bạn nên chưa thể đổi quy tắc. Hãy dừng Computer Use trên máy đó hoặc thu hồi quyền truy cập, rồi lưu lại.",
     saveRefused: "Máy chủ không chấp nhận thay đổi này. Hãy xem lại nội dung đang lưu rồi thử lại.",
     saveLimited: "Quá nhiều thay đổi cùng lúc. Đợi một phút rồi lưu lại.",
     saveUnknown: "Dewee chưa xác nhận được là đã lưu. Hãy xem lại nội dung đang lưu trước khi thử lại.",
