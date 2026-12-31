@@ -603,6 +603,17 @@ fn a_stop_from_another_thread_lands_before_the_next_command() {
 }
 
 #[test]
+fn a_stop_not_yet_handled_already_shows_no_grant() {
+    let mut env = Env::new(ON);
+    env.consented_grant("req-1");
+    env.switch.trip();
+    // What a state written now says: stopped, so nothing has access.
+    assert!(env.broker.is_stopped());
+    assert!(env.broker.active_grant().is_none());
+    assert!(env.broker.live_grant_list().is_empty());
+}
+
+#[test]
 fn a_grant_consented_before_a_stop_is_refused_after_resume() {
     let mut env = Env::new(ON);
     env.broker

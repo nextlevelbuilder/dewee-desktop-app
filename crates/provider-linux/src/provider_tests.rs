@@ -66,6 +66,8 @@ pub(crate) struct TestBackend {
     pub(crate) prompt: bool,
     /// After this many posted events, an authentication prompt comes up, once.
     prompt_after: Option<usize>,
+    /// After this many posted events, the screen locks.
+    lock_after: Option<usize>,
     captures: Vec<CaptureRequest>,
     /// How often the next character is asked for before it can be typed.
     not_ready: usize,
@@ -175,6 +177,7 @@ impl TestBackend {
             popup: None,
             prompt: false,
             prompt_after: None,
+            lock_after: None,
             captures: Vec::new(),
             not_ready: 0,
             stop_while_waiting: None,
@@ -327,6 +330,10 @@ impl Backend for TestBackend {
         if self.prompt_after.is_some_and(|after| n >= after) {
             self.prompt_after = None;
             self.prompt = true;
+        }
+        if self.lock_after.is_some_and(|after| n >= after) {
+            self.lock_after = None;
+            self.locked = true;
         }
         if let Some((after, lane)) = self.stop_after.clone() {
             if n >= after {
@@ -792,6 +799,27 @@ fn a_drag_checks_both_ends_and_releases_where_it_started_if_the_drop_is_covered(
         ]
     );
     assert!(held_nothing(&p));
+}
+
+#[test]
+fn a_constrained_drag_whose_path_crosses_another_window_is_not_started() {
+    // Both ends are on the fixture window; another app's window lies on the way.
+    let crossing = stacked(
+        window_id(9, 303, 5, BOOT).unwrap(),
+        Some(OTHER),
+        bounds(240, 240, 20, 20),
+    );
+    let mut p = provider();
+    p.backend.overlays = vec![crossing];
+    for focus in [on_window(fixture_window()), on_app(FIXTURE)] {
+        let r = p.perform(&drag(), &[IN_FIXTURE, ALSO_IN_FIXTURE], &focus);
+        assert_eq!(r, Err(ProviderError::TargetGone));
+        assert!(p.backend.posted.is_empty());
+    }
+    // The whole computer drags over whatever is there.
+    let points = [IN_FIXTURE, ALSO_IN_FIXTURE];
+    p.perform(&drag(), &points, &FocusConstraint::Device)
+        .unwrap();
 }
 
 #[test]
@@ -1314,6 +1342,20 @@ fn a_grab_with_no_popup_or_an_unknown_owner_refuses_as_before() {
     p.backend.keyboard_grab = true;
     let r = p.perform(&type_text("ab"), &[], &on_app(FIXTURE));
     assert_eq!(r, Err(ProviderError::SecureInput));
+}
+
+#[test]
+fn a_screen_that_locks_during_an_action_stops_it_before_the_next_event() {
+    for action in [type_text("abc"), drag()] {
+        let mut p = provider();
+        p.backend.lock_after = Some(2);
+        let points = [IN_FIXTURE, ALSO_IN_FIXTURE];
+        let r = p.perform(&action, &points, &FocusConstraint::Device);
+        assert_eq!(r, Err(ProviderError::FailedAfterStart), "{action:?}");
+        // At most what was already down is let go, and for a drag the way back.
+        assert!(p.backend.posted.len() <= 4, "{:?}", p.backend.posted);
+        assert!(held_nothing(&p));
+    }
 }
 
 #[test]

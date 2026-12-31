@@ -8,6 +8,9 @@
 //! of the clipboard are read, and at the end what was typed and the clipboard's text must be
 //! exactly what the person put there.
 
+#[path = "web.rs"]
+mod web;
+
 use crate::common::{
     ms, same_text, trials, Load, Report, Rng, StopRun, CJK, EMOJI, VIETNAMESE_NFC, VIETNAMESE_NFD,
 };
@@ -1065,6 +1068,7 @@ fn scenario(report: &mut Report) -> Result<(), String> {
     // The session holds the hotkey's grab; each trial takes its own.
     drop(run);
     drop(silent);
+    web::steps(report);
     drop(person);
     let _big = Gtk::open("big", BIG_TITLE, (600, 40), true)?;
     report.stop_run(stop_run("idle")?);

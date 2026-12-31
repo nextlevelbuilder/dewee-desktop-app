@@ -257,6 +257,29 @@ Refs #567. 2026-12-31: **no physical device**, and no gate or slice status above
 - Tests over the in-memory backend and accessibility tree (74 passed); Clippy with `-D warnings` for `dewee-provider-macos` with its self-test for `aarch64-apple-darwin` and `x86_64-apple-darwin`, checked from Linux; `dewee-device-host` tests. The pull request's "Computer Use VM" run is the macOS evidence.
 - **NOT TESTED**: a physical Mac.
 
+## Computer Use: security review of the provider foreground paths (container only)
+
+Refs #18. 2026-12-31, Linux container: **no physical device**, and no gate or slice status above changes.
+
+- macOS: the lock screen, permission prompts and secure input were asked about once, before an action. They are now asked about again while it runs, and typing waits 150 ms after a Tab or Return so secure input can come on for the field the key moved to.
+- Linux: a screen that locked during an action was not noticed, so later input of that action could reach the lock screen (on Wayland, a long text into its password field). The lock is now asked about before every input event and between drag steps. macOS: a drag now asks about the lock screen too.
+- Linux (X11) and Windows: a drag under an app or window target now checks its whole path before the button goes down, as macOS did.
+- Element actions: macOS asks about the lock screen and prompts again immediately before a change; Windows now asks about them, the person and a stop again there. One Windows test fixture now places the person's pointer away from the application, as an unknown pointer counts as over it.
+- Each was reproduced by a failing test on the fake backends first. Ran: the tests of `dewee-provider-linux`, `dewee-provider-macos`, `dewee-provider-windows` and `dewee-provider-shared`; Clippy with `-D warnings` for the four, and for `aarch64-apple-darwin` and `x86_64-pc-windows-gnu`.
+- **NOT TESTED**: a physical computer, the macOS and Windows changes on their own systems (CI covers what it covers), and how long a real macOS program takes to turn secure input on.
+
+## Computer Use: revoke under load, web page dialogs, VM steps (CI/VM and Linux container only)
+
+Refs #17, #18. 2026-12-31: **no physical device**, and no gate or slice status above changes. The 250 ms budget is unchanged.
+
+- Fixed: a grant revoke, lease fence or new policy epoch from the Gateway took effect only once the running command had finished, so a long typed text went on after a revoke. It now ends the running action between two input events. Reproduced by failing tests first.
+- Revoke to "command returned, held input released", through the broker's own loop and relay with a Gateway played on the loopback, 40 trials a step, Linux container (4 cores, Xvfb, openbox, picom), p95: idle 4.3 to 25.9 ms across typing ASCII and Vietnamese, dragging, a stop of one grant on the device and a lease fence; with 8 CPU burners 12.2 to 85.2 ms (maximum of any trial 97.2 ms). On the hosted macOS VM (run 52970712428, Intel, 4 cores, 40 trials a step), p95: idle 7.5 to 29.2 ms (maximum 74.8 ms), with 8 CPU burners 87.6 to 133.6 ms (maximum 156.6 ms). On the hosted Linux VM of the same run: idle at most 7.9 ms, with 8 CPU burners at most 33.7 ms (maximum 39.3 ms).
+- Fixed: on Linux a modal dialog inside a wrapper that is not shown was not seen, and on macOS a dialog inside a wrapper blocked only what shared its parent; in both a button behind a web page's dialog could be pressed. A page that is loading or cannot be read in full now offers nothing to act on. Failing tests first; on Linux also with a real Chromium-based browser in the container, where the wrapper case failed without the fix.
+- Found by the first hosted Mac run and fixed: Chrome on macOS answers `AXModal` false for a dialog the page marks modal, so trusting that answer let a button behind it be pressed. Every dialog on a page now counts as modal. Safari says nothing, and was already refused behind all three kinds of dialog.
+- Seen on the hosted Mac and left as it is: in Safari a new value for a web text field was not seen to have replaced the old one and was answered `outcome_unknown`; in Chrome on macOS it was set and read back. Chrome on Linux offers no way to set a web field's text.
+- VM steps added: region captures (compared with the whole picture and clicked through) on both, two monitors on X11, takeover on macOS, and the same web page in Chrome and Safari on macOS and in Chrome on Linux.
+- **NOT TESTED**: a physical computer, a real Gateway, takeover on X11 by a real input device (the hosted X server offers only XTest, which the watch ignores by design), Firefox, Electron applications, and real HiDPI or multiple physical monitors.
+
 ## Computer Use: status on Devices, ending one grant, and more of the gateway end-to-end run (container only)
 
 Refs #12, #17. 2026-12-31, Linux container: **no physical device**, and no gate or slice status above changes.

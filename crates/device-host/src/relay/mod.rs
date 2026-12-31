@@ -30,6 +30,7 @@ pub mod pin;
 pub(crate) use link::SharedBackoff;
 pub mod wire;
 
+use crate::broker::StopSwitch;
 use crate::broker::{local_ms, CommandInputs};
 use crate::host::Event;
 use crate::install_key::InstallKey;
@@ -367,6 +368,8 @@ pub struct RelayParams {
     pub first_delay: Duration,
     /// The backoff every attempt to reach the Gateway shares.
     pub(crate) backoff: SharedBackoff,
+    /// The broker's stop switch.
+    pub(crate) switch: StopSwitch,
 }
 
 /// A running relay. Dropping it stops its thread, which then closes its socket.
@@ -408,6 +411,7 @@ impl Relay {
             outbound: queue,
             stop: Arc::clone(&stop),
             cancelled: Arc::clone(&cancelled),
+            switch: params.switch,
             pins: params.pins,
             pin_refused: Arc::new(AtomicBool::new(false)),
         };

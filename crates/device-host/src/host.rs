@@ -1123,10 +1123,12 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             capabilities: declared,
             pins: connect.pins.clone(),
             backoff: self.backoff.clone(),
+            switch: self.switch.clone(),
             first_delay: self.retry_at.map_or(Duration::ZERO, |at| {
                 at.saturating_duration_since(Instant::now())
             }),
         };
+        self.switch.relay_started(self.links);
         match Relay::start(self.links, params, &setup, self.clock.clone()) {
             Ok(relay) => {
                 self.switch

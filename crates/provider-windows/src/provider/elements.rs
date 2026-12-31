@@ -409,6 +409,7 @@ impl<B: Backend> WinProvider<B> {
         let (control, seen) = self.changeable(app, handle)?;
         let how = seen.press.ok_or(ProviderError::UnsupportedAction)?;
         let front = self.in_front(app);
+        self.may_act_on(app)?;
         let result = self.backend.press(&control, how);
         self.watch_activation(app, &control, &seen.node.name, front, result)
     }
@@ -435,8 +436,24 @@ impl<B: Backend> WinProvider<B> {
             value.to_owned()
         };
         let front = self.in_front(app);
+        self.may_act_on(app)?;
         let result = self.backend.set_value(&control, &value);
         self.watch_activation(app, &control, &seen.node.name, front, result)
+    }
+
+    /// Asked again immediately before a change, as reading the element can take a while:
+    /// the lock screen and prompts, the person, then the stop, which may land while they are
+    /// being looked for.
+    /// [`ProviderError::OwnWindow`] is the refusal answered `busy`: nothing was sent.
+    fn may_act_on(&mut self, app: &AppId) -> Result<(), ProviderError> {
+        self.surface()?;
+        if self.in_use(app) {
+            return Err(ProviderError::OwnWindow);
+        }
+        if self.interrupted() {
+            return Err(ProviderError::TargetGone);
+        }
+        Ok(())
     }
 
     /// The window in front belongs to `app`.
