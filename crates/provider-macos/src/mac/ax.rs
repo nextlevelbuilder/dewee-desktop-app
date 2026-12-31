@@ -197,30 +197,36 @@ fn info_of(element: &AXUIElement) -> Result<AxInfo, AxFault> {
     })
 }
 
-/// Up to `max` elements of an attribute that lists them.
+/// How many values an attribute that lists them has; none for an element without it.
+fn count_of(element: &AXUIElement, attribute: &'static str) -> Result<usize, AxFault> {
+    let mut count: isize = 0;
+    // SAFETY: `count` is a valid place for the number of values.
+    let error =
+        unsafe { element.attribute_value_count(&name(attribute), NonNull::from(&mut count)) };
+    match error {
+        AXError::Success => Ok(usize::try_from(count).unwrap_or(0)),
+        AXError::NoValue | AXError::AttributeUnsupported => Ok(0),
+        e => Err(fault(e)),
+    }
+}
+
+/// The elements of an attribute that lists them, from the one at `from`, at most `count`.
 fn elements_of(
     element: &AXUIElement,
     attribute: &'static str,
-    max: usize,
-) -> Result<(Vec<CFRetained<AXUIElement>>, bool), AxFault> {
-    let attribute = name(attribute);
-    let mut count: isize = 0;
-    // SAFETY: `count` is a valid place for the number of values.
-    let error = unsafe { element.attribute_value_count(&attribute, NonNull::from(&mut count)) };
-    match error {
-        AXError::Success => {}
-        AXError::NoValue | AXError::AttributeUnsupported => return Ok((Vec::new(), false)),
-        e => return Err(fault(e)),
-    }
-    let count = usize::try_from(count).unwrap_or(0);
-    let take = count.min(max);
-    if take == 0 {
-        return Ok((Vec::new(), count > 0));
+    from: usize,
+    count: usize,
+) -> Result<Vec<CFRetained<AXUIElement>>, AxFault> {
+    let (Ok(from), Ok(count)) = (isize::try_from(from), isize::try_from(count)) else {
+        return Err(AxFault::NoAnswer);
+    };
+    if count == 0 {
+        return Ok(Vec::new());
     }
     let mut out: *const CFArray = std::ptr::null();
     // SAFETY: `out` is a valid place for the +1 retained array returned on success.
     let error = unsafe {
-        element.copy_attribute_values(&attribute, 0, take as isize, NonNull::from(&mut out))
+        element.copy_attribute_values(&name(attribute), from, count, NonNull::from(&mut out))
     };
     let out = NonNull::new(out.cast_mut())
         .filter(|_| error == AXError::Success)
@@ -230,7 +236,7 @@ fn elements_of(
     // SAFETY: the values of an element list attribute are CF objects; each is checked to be
     // an AXUIElement below.
     let out: CFRetained<CFArray<CFType>> = unsafe { CFRetained::cast_unchecked(out) };
-    Ok((out.iter().filter_map(element_of).collect(), count > take))
+    Ok(out.iter().filter_map(element_of).collect())
 }
 
 /// The process Accessibility says is in front.
@@ -316,7 +322,8 @@ impl AxTree for System {
         // SAFETY: any pid is accepted; calls on the element of a missing one fail.
         let app = unsafe { AXUIElement::new_application(pid) };
         set_timeout(&app, QUESTION_TIMEOUT);
-        let (windows, _) = elements_of(&app, "AXWindows", 100)?;
+        let count = count_of(&app, "AXWindows")?.min(100);
+        let windows = elements_of(&app, "AXWindows", 0, count)?;
         Ok(windows.into_iter().map(|w| self.nodes.intern(w)).collect())
     }
 
@@ -356,11 +363,19 @@ impl AxTree for System {
         }
     }
 
-    fn children(&mut self, node: AxNode, max: usize) -> Result<(Vec<AxNode>, bool), AxFault> {
-        let (children, more) =
-            elements_of(self.nodes.get(node, QUESTION_TIMEOUT)?, "AXChildren", max)?;
-        let children = children.into_iter().map(|c| self.nodes.intern(c)).collect();
-        Ok((children, more))
+    fn child_count(&mut self, node: AxNode) -> Result<usize, AxFault> {
+        count_of(self.nodes.get(node, QUESTION_TIMEOUT)?, "AXChildren")
+    }
+
+    fn children(
+        &mut self,
+        node: AxNode,
+        from: usize,
+        count: usize,
+    ) -> Result<Vec<AxNode>, AxFault> {
+        let element = self.nodes.get(node, QUESTION_TIMEOUT)?;
+        let children = elements_of(element, "AXChildren", from, count)?;
+        Ok(children.into_iter().map(|c| self.nodes.intern(c)).collect())
     }
 
     fn parent(&mut self, node: AxNode) -> Result<Option<AxNode>, AxFault> {

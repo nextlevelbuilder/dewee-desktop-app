@@ -220,18 +220,33 @@ impl<B: Backend> MacProvider<B> {
         progress.fail()
     }
 
+    /// Ends the action once a stop has landed. Asked before each query of a guard as well
+    /// as after it: the application answers a query when it can, and a stop must not wait
+    /// for one that has not started.
+    fn end_if_stopped(&mut self, progress: &Progress) -> Result<(), ProviderError> {
+        if self.interrupted() {
+            return Err(self.abort(progress));
+        }
+        Ok(())
+    }
+
     /// Refuses a locked screen, an authentication prompt and, before a key, secure input:
     /// each can begin while an action runs, and none is driven. Everything held is
     /// released first; once input was sent the outcome is unknown.
     fn refuse_protected(&mut self, keys: bool, progress: &Progress) -> Result<(), ProviderError> {
-        let reason = if self.backend.screen_locked() {
+        self.end_if_stopped(progress)?;
+        let locked = self.backend.screen_locked();
+        // As in the guards: a stop does not wait for a query that has not started.
+        self.end_if_stopped(progress)?;
+        let reason = if locked {
             ProviderError::ScreenLocked
         } else if self.backend.permission_prompt_on_screen() {
             ProviderError::PermissionPrompt
         } else if keys && self.backend.secure_input() {
             ProviderError::SecureInput
         } else {
-            return Ok(());
+            // It may have landed while the system was answering.
+            return self.end_if_stopped(progress);
         };
         if progress.started {
             return Err(self.abort(progress));
@@ -248,7 +263,10 @@ impl<B: Backend> MacProvider<B> {
         progress: &Progress,
     ) -> Result<(), ProviderError> {
         self.yield_to_person(progress)?;
+        self.end_if_stopped(progress)?;
         let focused = self.backend.keyboard_focus();
+        // It may have landed while the application was answering.
+        self.end_if_stopped(progress)?;
         let own = focused.as_ref().is_some_and(|f| self.is_own(&f.app));
         self.refuse_own(own, progress)?;
         let allowed = match focus {
@@ -258,12 +276,7 @@ impl<B: Backend> MacProvider<B> {
         if self.interrupted() || !allowed {
             return Err(self.abort(progress));
         }
-        self.refuse_protected(true, progress)?;
-        // A stop may have landed while the system was answering.
-        if self.interrupted() {
-            return Err(self.abort(progress));
-        }
-        Ok(())
+        self.refuse_protected(true, progress)
     }
 
     /// Before a pointer event at `at`: the person has not taken over, no stop, and the
@@ -275,6 +288,7 @@ impl<B: Backend> MacProvider<B> {
         progress: &Progress,
     ) -> Result<(), ProviderError> {
         self.yield_to_person(progress)?;
+        self.end_if_stopped(progress)?;
         let verdict = self.point_check(focus, at);
         self.refuse_own(verdict == Err(ProviderError::OwnWindow), progress)?;
         if self.interrupted() || verdict.is_err() {

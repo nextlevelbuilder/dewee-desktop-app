@@ -52,6 +52,14 @@ pub(super) struct FakeTree {
     infos_read: u32,
     /// This lane stops while the application in front is asked for.
     stops_on_front: Option<Arc<StopLane>>,
+    /// The batches of children copied: the element, from which child and how many.
+    copied: Vec<(AxNode, usize, usize)>,
+    /// This lane stops while a batch of children is copied.
+    stops_on_copy: Option<Arc<StopLane>>,
+    /// A sheet of this node opens, first among the children, after the next batch.
+    opens_on_copy: Option<AxNode>,
+    /// The list is this long after the next batch.
+    shrinks_on_copy: Option<usize>,
     /// A permission prompt comes up while the application in front is asked for.
     prompts_on_front: bool,
     pub(super) prompt_came: Cell<bool>,
@@ -136,6 +144,12 @@ impl FakeTree {
         }
     }
 
+    fn sheet_in_front(&mut self, parent: AxNode, node: AxNode) {
+        self.add(parent, node, info("AXSheet", "Open"));
+        let children = &mut self.nodes.get_mut(&parent).unwrap().children;
+        children.rotate_right(1);
+    }
+
     fn node(&self, node: AxNode) -> Result<&Node, AxFault> {
         self.nodes.get(&node).ok_or(AxFault::Gone)
     }
@@ -188,9 +202,32 @@ impl AxTree for FakeTree {
         }
         self.node(node).ok()?.value.clone()
     }
-    fn children(&mut self, node: AxNode, max: usize) -> Result<(Vec<AxNode>, bool), AxFault> {
+    fn child_count(&mut self, node: AxNode) -> Result<usize, AxFault> {
+        Ok(self.node(node)?.children.len())
+    }
+    fn children(
+        &mut self,
+        node: AxNode,
+        from: usize,
+        count: usize,
+    ) -> Result<Vec<AxNode>, AxFault> {
         let all = &self.node(node)?.children;
-        Ok((all.iter().copied().take(max).collect(), all.len() > max))
+        // As the system answers for a start past the end.
+        if from >= all.len() {
+            return Err(AxFault::NoAnswer);
+        }
+        let batch = all.iter().copied().skip(from).take(count).collect();
+        self.copied.push((node, from, count));
+        if let Some(lane) = &self.stops_on_copy {
+            lane.stop();
+        }
+        if let Some(sheet) = self.opens_on_copy.take() {
+            self.sheet_in_front(node, sheet);
+        }
+        if let Some(len) = self.shrinks_on_copy.take() {
+            self.nodes.get_mut(&node).unwrap().children.truncate(len);
+        }
+        Ok(batch)
     }
     fn parent(&mut self, node: AxNode) -> Result<Option<AxNode>, AxFault> {
         Ok(self.node(node)?.parent)
@@ -895,6 +932,80 @@ fn a_stop_while_the_person_is_looked_for_keeps_the_value() {
         Err(ProviderError::TargetGone)
     );
     assert!(tree(&mut p).set.is_empty());
+}
+
+/// A window with `n` buttons, nodes 100 and up, named by their number.
+fn long_list(n: usize) -> FakeTree {
+    let mut t = FakeTree::new();
+    for i in 0..n as AxNode {
+        t.button(1, 100 + i, &format!("b{i}"));
+    }
+    t
+}
+
+#[test]
+fn a_long_list_of_children_is_copied_in_bounded_batches() {
+    let mut p = provider(long_list(120));
+    let found = p
+        .find_elements(
+            &app(),
+            &ElementQuery {
+                name: Some("b119".into()),
+                ..query()
+            },
+        )
+        .unwrap();
+    assert_eq!(found.elements.len(), 1);
+    assert!(found.elements[0].enabled && !found.truncated);
+    let of_window: Vec<(usize, usize)> = tree(&mut p)
+        .copied
+        .iter()
+        .filter(|c| c.0 == 1)
+        .map(|c| (c.1, c.2))
+        .collect();
+    let batch = elements::CHILD_BATCH;
+    assert_eq!(
+        of_window,
+        [(0, batch), (batch, batch), (2 * batch, 120 - 2 * batch)]
+    );
+}
+
+#[test]
+fn a_stop_ends_the_copying_of_children_between_two_batches() {
+    let lane = Arc::new(StopLane::new());
+    let mut p = provider(long_list(120)).interrupt_on(Arc::clone(&lane));
+    tree(&mut p).stops_on_copy = Some(lane);
+    let found = find(&mut p);
+    assert!(found.truncated && found.elements.is_empty());
+    assert_eq!(tree(&mut p).copied, [(1, 0, elements::CHILD_BATCH)]);
+}
+
+#[test]
+fn a_sheet_that_opens_between_two_batches_leaves_nothing_pressable() {
+    let mut p = provider(long_list(120));
+    let last = named(&find(&mut p), "b98").handle;
+    // It goes in front of the list, so none of the later batches holds it.
+    tree(&mut p).opens_on_copy = Some(3_000);
+    let found = find(&mut p);
+    assert!(found.truncated);
+    assert!(!named(&found, "b0").enabled);
+    tree(&mut p).destroy(3_000);
+    tree(&mut p).opens_on_copy = Some(3_000);
+    assert_eq!(
+        p.press_element(&app(), &last),
+        Err(ProviderError::TargetGone)
+    );
+    assert!(tree(&mut p).pressed.is_empty());
+}
+
+#[test]
+fn a_list_that_shrinks_between_two_batches_keeps_what_was_copied_as_incomplete() {
+    let mut p = provider(long_list(120));
+    tree(&mut p).shrinks_on_copy = Some(10);
+    let found = find(&mut p);
+    assert!(found.truncated);
+    // A sheet could have been among those passed over.
+    assert!(!named(&found, "b0").enabled);
 }
 
 #[test]

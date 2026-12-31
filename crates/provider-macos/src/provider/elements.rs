@@ -23,6 +23,9 @@ pub(crate) const PERSON_RECENT: Duration = Duration::from_secs(2);
 pub(crate) const MAX_NODES: usize = 3_000;
 pub(crate) const MAX_DEPTH: usize = 50;
 pub(crate) const MAX_CHILDREN: usize = 500;
+/// The most children copied in one call. A call in flight cannot be cancelled, and an
+/// application on a loaded computer is slow to answer a long one.
+pub(crate) const CHILD_BATCH: usize = 50;
 const FIND_TIME: Duration = Duration::from_secs(3);
 /// Web browsers, the only applications whose web links are pressed: in any other application
 /// a link opens the default browser in front of the person, with their signed-in sessions.
@@ -145,6 +148,73 @@ impl Handles {
     }
 }
 
+/// The children of one element, as far as they were copied.
+struct Copied {
+    nodes: Vec<AxNode>,
+    /// It has more than were asked for.
+    truncated: bool,
+    /// A stop landed, or the time ran out, before all of them were copied.
+    cut_off: bool,
+    /// The number of them changed while they were copied, so some may have been passed
+    /// over.
+    changed: bool,
+}
+
+/// The first `max` children of `node`, copied [`CHILD_BATCH`] at a time, with `stopped`
+/// asked before every call.
+fn copy_children(
+    ax: &mut dyn AxTree,
+    node: AxNode,
+    max: usize,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Copied, AxFault> {
+    let mut copied = Copied {
+        nodes: Vec::new(),
+        truncated: false,
+        cut_off: stopped(),
+        changed: false,
+    };
+    if copied.cut_off {
+        return Ok(copied);
+    }
+    let total = ax.child_count(node)?;
+    let take = total.min(max);
+    copied.truncated = total > take;
+    let mut from = 0;
+    while from < take {
+        if stopped() {
+            copied.cut_off = true;
+            return Ok(copied);
+        }
+        let count = CHILD_BATCH.min(take - from);
+        match ax.children(node, from, count) {
+            Ok(batch) => copied.nodes.extend(batch),
+            // The list may have got shorter than where this batch starts: what was
+            // copied is kept, as a list that changed, not dropped without a word.
+            Err(fault) => {
+                if stopped() {
+                    copied.cut_off = true;
+                } else if from > 0 && ax.child_count(node)? != total {
+                    copied.changed = true;
+                } else {
+                    return Err(fault);
+                }
+                return Ok(copied);
+            }
+        }
+        from += count;
+    }
+    // One call sees one state of the list; several may not.
+    if take > CHILD_BATCH {
+        if stopped() {
+            copied.cut_off = true;
+        } else {
+            copied.changed = ax.child_count(node)? != total;
+        }
+    }
+    Ok(copied)
+}
+
 /// One operation's view of the tree, reading each element once.
 struct Tree<'a> {
     ax: &'a mut dyn AxTree,
@@ -177,14 +247,19 @@ impl<'a> Tree<'a> {
     /// The children of `node`, and which of them lie behind a sheet or a modal child of it.
     /// Of several such children only the last is not behind one.
     fn children(&mut self, node: AxNode) -> Result<Children, AxFault> {
-        let (nodes, mut truncated) = self.ax.children(node, MAX_CHILDREN)?;
+        let Copied {
+            nodes,
+            truncated,
+            mut cut_off,
+            changed,
+        } = copy_children(&mut *self.ax, node, MAX_CHILDREN, &*self.stopped)?;
         let mut over = None;
-        let mut unknown = false;
         let window = matches!(self.role(node).as_str(), "AXWindow" | "AXSheet");
+        // A sheet may have been among those passed over.
+        let mut unknown = window && changed;
         for &child in &nodes {
-            if (self.stopped)() {
-                // Not looked at, so any of them may be a sheet.
-                (truncated, unknown) = (true, true);
+            if cut_off || (self.stopped)() {
+                cut_off = true;
                 break;
             }
             match self.info(child) {
@@ -196,16 +271,22 @@ impl<'a> Tree<'a> {
         }
         Ok(Children {
             nodes,
-            truncated,
+            truncated: truncated || cut_off,
+            changed,
             over,
-            unknown,
+            // Not looked at, so any of them may be a sheet.
+            unknown: unknown || cut_off,
         })
     }
 }
 
 struct Children {
     nodes: Vec<AxNode>,
+    /// Not all of them are here: there are too many, or a stop or the time cut them off.
     truncated: bool,
+    /// The list changed while it was copied. A child missing from it may still be shown,
+    /// but that is not known.
+    changed: bool,
     /// The sheet or modal child in front of the others.
     over: Option<AxNode>,
     /// One of a window's children did not answer.
@@ -331,8 +412,8 @@ fn context_of(tree: &mut Tree<'_>, chain: &[AxNode]) -> u64 {
                 }
             }
         }
-        if let Ok((children, _)) = tree.ax.children(at, CONTEXT_NODES) {
-            stack.extend(children.into_iter().rev());
+        if let Ok(children) = copy_children(&mut *tree.ax, at, CONTEXT_NODES, &*tree.stopped) {
+            stack.extend(children.nodes.into_iter().rev());
         }
     }
     hasher.finish()
@@ -628,6 +709,12 @@ impl<B: Backend> MacProvider<B> {
                     } else {
                         tree.children(node).ok()
                     };
+                    // Nothing more is asked about this element, and a stopped search's
+                    // result is not sent on.
+                    if stopped() {
+                        truncated = true;
+                        break 'search;
+                    }
                     let covered = children
                         .as_ref()
                         .is_some_and(|c| c.over.is_some() || c.unknown);
@@ -667,7 +754,7 @@ impl<B: Backend> MacProvider<B> {
                         truncated |= !children.nodes.is_empty();
                         continue;
                     }
-                    truncated |= children.truncated;
+                    truncated |= children.truncated || children.changed;
                     for &child in children.nodes.iter().rev() {
                         let mut next = Vec::with_capacity(chain.len() + 1);
                         next.push(child);
