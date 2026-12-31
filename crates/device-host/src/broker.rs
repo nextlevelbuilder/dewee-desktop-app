@@ -8,6 +8,7 @@
 //! the native prompt. So with no consented grant, or with the device stopped, every
 //! command is refused; nothing here reaches the provider another way.
 
+use crate::expiry::ExpiryWatch;
 use crate::ipc::{
     ActiveGrant, Answer, ApprovalAnswer, ApprovalPrompt, ConsentAnswer, ConsentRequest, LiveGrant,
     PausedBy, ShownAccess, MAX_LISTED_GRANTS,
@@ -208,11 +209,15 @@ struct GatewayEnds {
     link: u64,
     lease_generation: u64,
     policy_epoch: u64,
+    /// The Gateway no longer serves this installation: Computer Use was switched off.
+    switched_off: bool,
 }
 
 impl GatewayEnds {
     fn code(&self, running: &Running) -> Option<FailureCode> {
-        if running.lease_generation < self.lease_generation {
+        if self.switched_off {
+            Some(FailureCode::CapabilityOff)
+        } else if running.lease_generation < self.lease_generation {
             Some(FailureCode::StaleGeneration)
         } else if running.policy_epoch < self.policy_epoch {
             Some(FailureCode::StalePolicyEpoch)
@@ -392,6 +397,28 @@ impl StopSwitch {
         self.end_under(link, |ended| {
             ended.policy_epoch = ended.policy_epoch.max(epoch);
         });
+    }
+
+    /// Relay `link` could not attach again because the Gateway no longer serves this
+    /// installation, as after Computer Use is switched off: the running command ends
+    /// between two input events, and none starts until it attaches.
+    pub(crate) fn server_off(&self, link: u64) {
+        self.end_under(link, |ended| ended.switched_off = true);
+    }
+
+    /// Relay `link` attached: the Gateway serves this installation.
+    pub(crate) fn server_on(&self, link: u64) {
+        self.end_under(link, |ended| ended.switched_off = false);
+    }
+
+    /// The grant of the command running in `slot` has expired: it ends between two input
+    /// events.
+    fn grant_expired(&self, slot: usize) {
+        let mut control = self.control();
+        if let Some(running) = &mut control.running[slot] {
+            running.cut.get_or_insert(FailureCode::GrantExpired);
+            self.0.interrupts[slot].pause();
+        }
     }
 
     fn end_under(&self, link: u64, advance: impl FnOnce(&mut GatewayEnds)) {
@@ -658,6 +685,8 @@ pub(crate) struct LaneCommand {
     parsed: ParsedCommand,
     slot: usize,
     was_paused: bool,
+    /// Ends it between two input events once its grant's time runs out.
+    watch: Option<ExpiryWatch>,
     tenant_id: TenantId,
     principal_id: PrincipalId,
 }
@@ -1923,7 +1952,7 @@ impl<P: DesktopProvider> Broker<P> {
         let PendingCommand {
             parsed, received, ..
         } = *pending;
-        let (was_paused, admitted) = self.admit_command(MAIN_SLOT, &parsed, inputs);
+        let (was_paused, watch, admitted) = self.admit_command(MAIN_SLOT, &parsed, inputs);
         let result = admitted.and_then(|admitted| {
             let connection = &admitted.connection;
             // A folder is open only while one of its commands runs, so nothing holds
@@ -1945,6 +1974,8 @@ impl<P: DesktopProvider> Broker<P> {
             }
             result
         });
+        // Ended before the result is read, so the watch cannot change it halfway.
+        drop(watch);
         self.conclude(MAIN_SLOT, &parsed, was_paused, result)
     }
 
@@ -1963,7 +1994,7 @@ impl<P: DesktopProvider> Broker<P> {
         let PendingCommand {
             parsed, received, ..
         } = *pending;
-        let (was_paused, admitted) = self.admit_command(slot, &parsed, inputs);
+        let (was_paused, watch, admitted) = self.admit_command(slot, &parsed, inputs);
         let prepared = admitted.and_then(|admitted| {
             let job = self.session.prepare_elements(Request {
                 cmd: parsed.command(),
@@ -1984,12 +2015,16 @@ impl<P: DesktopProvider> Broker<P> {
                     parsed,
                     slot,
                     was_paused,
+                    watch,
                     tenant_id: connection.tenant_id,
                     principal_id: connection.principal_id,
                 }),
                 Arc::new(job),
             ),
-            Err(e) => Started::Done(self.conclude(slot, &parsed, was_paused, Err(e))),
+            Err(e) => {
+                drop(watch);
+                Started::Done(self.conclude(slot, &parsed, was_paused, Err(e)))
+            }
         }
     }
 
@@ -2035,18 +2070,20 @@ impl<P: DesktopProvider> Broker<P> {
     ) -> CommandOutcome {
         self.sync_stop();
         let result = self.session.finish_elements(job, outcome);
+        drop(command.watch);
         self.conclude(command.slot, &command.parsed, command.was_paused, result)
     }
 
     /// What every command goes through before it runs in `slot`. Returns whether the
-    /// device was already paused, and what the run needs or why there is none. Each call is
-    /// followed by one [`Self::conclude`] for the same slot.
+    /// device was already paused, the watch on its grant's time, and what the run needs or
+    /// why there is none. Each call is followed by one [`Self::conclude`] for the same slot,
+    /// with the watch dropped first.
     fn admit_command(
         &mut self,
         slot: usize,
         parsed: &ParsedCommand,
         inputs: CommandInputs<'_>,
-    ) -> (bool, Result<AdmittedCommand, RunError>) {
+    ) -> (bool, Option<ExpiryWatch>, Result<AdmittedCommand, RunError>) {
         // Grants stopped or revoked while this command waited are revoked before it runs,
         // and the end of its own from here on ends it between two input events.
         let (revoked, ended) = self.switch.begin(slot, parsed.command());
@@ -2065,6 +2102,22 @@ impl<P: DesktopProvider> Broker<P> {
         // The same while the person cannot see who has access: nothing is looked up or spent.
         let indicator_missing = self.indicator_missing();
         let policy_unread = self.policy_unread();
+        // The grant's time may run out while the command is in the provider. A watch that
+        // cannot be started leaves nothing to end the action then, so it does not run.
+        let watch = self
+            .store
+            .expires_at_ms(&parsed.command().grant_id)
+            .map(|at_ms| {
+                let switch = self.switch.clone();
+                ExpiryWatch::start(self.clock.clone(), at_ms, move || {
+                    switch.grant_expired(slot)
+                })
+            })
+            .transpose();
+        let (watch, ended) = match watch {
+            Ok(watch) => (watch, ended),
+            Err(_) => (None, Some(FailureCode::Busy)),
+        };
         let admitted = match (ended, self.connection.clone(), self.device_id.clone()) {
             (Some(code), ..) => Err(RunError::Refused(code)),
             _ if consent_pending || indicator_missing || policy_unread => {
@@ -2096,7 +2149,7 @@ impl<P: DesktopProvider> Broker<P> {
             }
             _ => Err(RunError::Refused(FailureCode::CapabilityOff)),
         };
-        (was_paused, admitted)
+        (was_paused, watch, admitted)
     }
 
     /// Turns the run of the command in `slot` into its result message.
@@ -2115,10 +2168,17 @@ impl<P: DesktopProvider> Broker<P> {
             result,
         ) {
             (Some(code), Ok(_)) if observation => Err(RunError::Refused(code)),
-            // A provider that is interrupted before its first event knows no better code.
-            (Some(code), Err(RunError::Refused(FailureCode::TargetUnavailable))) => {
-                Err(RunError::Refused(code))
-            }
+            // A provider that is interrupted before its first event knows no better code
+            // than that it could not act: the target gone, a tree or shortcut it could no
+            // longer use, or the person at the application.
+            (
+                Some(code),
+                Err(RunError::Refused(
+                    FailureCode::TargetUnavailable
+                    | FailureCode::UnsupportedEnvironment
+                    | FailureCode::Busy,
+                )),
+            ) => Err(RunError::Refused(code)),
             (_, result) => result,
         };
         self.switch.end(slot);
