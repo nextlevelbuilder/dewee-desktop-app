@@ -477,8 +477,9 @@ impl GrantStore {
         Self::default()
     }
 
-    /// Opens the broker's store on `journal`, at broker time `now_ms`, and reports how the
-    /// state saved by the previous run was loaded. The host logs anything but
+    /// Opens the broker's store on `journal`, at broker time `now_ms`, when the broker
+    /// starts, and reports how the state saved by the previous run was loaded. A device
+    /// that was stopped is still stopped: a restart is not the person resuming it. The host logs anything but
     /// [`LoadOutcome::Clean`].
     ///
     /// After an unclean load (no journal, a corrupt one, a run that did not shut down
@@ -501,6 +502,24 @@ impl GrantStore {
     pub fn open(
         journal: Arc<dyn StoreJournal>,
         now_ms: u64,
+    ) -> Result<(Self, LoadOutcome), JournalError> {
+        Self::open_with(journal, now_ms, false)
+    }
+
+    /// [`GrantStore::open`] when the person resumes a stopped device: a stopped device lane
+    /// never runs again, so the store is closed and opened afresh, and here the device
+    /// lane runs. The stop's revocations and fences stay, and so does the unclean load.
+    pub fn open_resumed(
+        journal: Arc<dyn StoreJournal>,
+        now_ms: u64,
+    ) -> Result<(Self, LoadOutcome), JournalError> {
+        Self::open_with(journal, now_ms, true)
+    }
+
+    fn open_with(
+        journal: Arc<dyn StoreJournal>,
+        now_ms: u64,
+        resumed: bool,
     ) -> Result<(Self, LoadOutcome), JournalError> {
         let link = Arc::new(JournalLink::new(journal));
         let (records, mut outcome) = match link.load() {
@@ -627,11 +646,15 @@ impl GrantStore {
                 mark,
             ));
             match scope {
-                // A device stop is kept as what it did: its revocations and fences. The
-                // device lane runs again, and the load counts as unclean, so every consent
-                // from before it is forgotten.
-                LaneScope::Device if state == LaneState::Stopped => device_stopped = true,
-                LaneScope::Device => store.device_lane = lane,
+                // A device stop also counts the load as unclean, so every consent from
+                // before it is forgotten. It holds until the person resumes; then only
+                // what it did stays, its revocations and fences.
+                LaneScope::Device => {
+                    device_stopped = state == LaneState::Stopped;
+                    if !(device_stopped && resumed) {
+                        store.device_lane = lane;
+                    }
+                }
                 LaneScope::Session(id) => {
                     store.session_lanes.insert(id, lane);
                 }
@@ -979,9 +1002,9 @@ impl GrantStore {
     /// the lease generation of every resource a grant was held for, so any command issued
     /// under those grants is stale. The lane stop itself needs no lock: a stop control
     /// holding a clone of [`GrantStore::device_lane`] stops dispatch first, and this follows
-    /// when the store is available. The revocations and fences are what a journal keeps of
-    /// a device stop: the next [`GrantStore::open`] starts the device lane running again,
-    /// and accepts only grants the person consents to again.
+    /// when the store is available. A journal keeps the stopped lane, so the next
+    /// [`GrantStore::open`] is still stopped, until [`GrantStore::open_resumed`]; either way
+    /// only grants the person consents to again are accepted.
     pub fn stop_device(&mut self) {
         self.device_lane.stop();
         let resources: HashSet<ResourceRef> =

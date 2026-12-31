@@ -113,7 +113,7 @@ Host to broker:
 |---|---|
 | `{"type":"pause"}` | The person pauses. A running action ends between two input events, held keys and buttons are released, open approval prompts close, and every command is refused `paused` until `resume`. Grants stay. Works offline |
 | `{"type":"resume"}` | As before: ends a pause or a stop. One still waiting to be handled when a later `pause` is read does nothing |
-| `{"type":"stop","scope":"all"}` | As before: the device stop |
+| `{"type":"stop","scope":"all"}` | The device stop. The broker's journal keeps it: a broker started again, after a crash or a restart, is still stopped until `resume` |
 | `{"type":"stop","scope":"grant","grant_id":"<id>"}` | Ends one grant: it is revoked on this device at once, and an action running under it ends between two input events. Other grants keep working. The Gateway's device socket has no method for this, so the host also revokes the grant through the client API; until then, and if that fails, the broker still refuses the grant |
 | `{"type":"connect",…,"pins":["sha256/<base64>"]}` | New optional member: the certificate pins (1 to 3) of the server `ws_url` names, as [certificate pins](DESKTOP-SIGN-IN.md#certificate-pins) writes them. Leave it out for a server that is not pinned. The host reads the pins when it writes the line. The relay checks them as the desktop app does: the operating system's verifier first, then a path through a CA the server sends whose key matches a pin. Nothing is sent to a server that fails, and a `ws://` address, which has no certificate, is refused when pins are given |
 | `{"type":"pins","pins":["sha256/<base64>"]}` | The pins of the server the last `connect` named changed; `[]` removes them. A socket opened under other pins (none included) ends at once, a command it had delivered that has not started does not run, and the broker opens a new one under these with the same relay key |
@@ -222,7 +222,7 @@ Its own grant: the keeper keeps a second install key, so the Gateway sees a seco
 Lifecycle and control:
 
 - It runs only while the desktop's Computer Use is running, because that broker holds the global stop shortcut.
-- Stop, Pause and Resume reach both brokers, from the stop bar, the indicator window and the stop shortcut. A stop or pause of the virtual screen holds until the person resumes (or turns it on afresh), over every broker started for it meanwhile.
+- Stop, Pause and Resume reach both brokers, from the stop bar, the indicator window and the stop shortcut. A stop or pause of the virtual screen holds until the person resumes, over every broker started for it meanwhile.
 - One indicator window tells of both, and its Stop stops both.
 - The two brokers' consent prompts take turns, so one never replaces another under the person's pointer. While a virtual screen's prompt is on screen the desktop broker presses nothing (`hold`), so an agent with access to the desktop cannot answer it.
 - When the last access to the virtual screen ends, its broker is restarted, which closes the screen and every program on it. The next access starts on an empty screen.
