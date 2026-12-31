@@ -13,6 +13,8 @@ use dewee_desktop_control::{
 };
 use std::collections::BTreeSet;
 use x11rb::connection::Connection;
+use x11rb::cookie::{Cookie, VoidCookie};
+use x11rb::errors::ConnectionError;
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::res::{self, ConnectionExt as _};
 use x11rb::protocol::shape::{self, ConnectionExt as _};
@@ -20,6 +22,8 @@ use x11rb::protocol::xproto::{
     AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask, GrabMode,
     GrabStatus, InputFocus, MapState, StackMode, Window, WindowClass,
 };
+use x11rb::rust_connection::RustConnection;
+use x11rb::x11_utils::TryParse;
 use x11rb::{CURRENT_TIME, NONE};
 
 /// The pid owning a window. `res` is there when the server has X-Resource and gives the
@@ -189,50 +193,65 @@ impl Conn {
     /// meanwhile and delivers it once the grab is dropped. An asynchronous one would take
     /// their clicks away from the window they are in.
     pub fn pointer_free(&self) -> bool {
-        let grabbed = self
-            .conn
-            .grab_pointer(
-                false,
-                self.root,
-                EventMask::NO_EVENT,
-                GrabMode::SYNC,
-                GrabMode::ASYNC,
-                NONE,
-                NONE,
-                CURRENT_TIME,
-            )
-            .ok()
-            .and_then(|c| c.reply().ok())
-            .map(|r| r.status);
-        if grabbed == Some(GrabStatus::SUCCESS) {
-            let _ = self.conn.ungrab_pointer(CURRENT_TIME);
-            let _ = self.conn.flush();
-            return true;
-        }
-        false
+        self.grabbed_and_dropped(
+            || {
+                self.conn.grab_pointer(
+                    false,
+                    self.root,
+                    EventMask::NO_EVENT,
+                    GrabMode::SYNC,
+                    GrabMode::ASYNC,
+                    NONE,
+                    NONE,
+                    CURRENT_TIME,
+                )
+            },
+            || self.conn.ungrab_pointer(CURRENT_TIME),
+            |reply| reply.status,
+        )
     }
 
     /// True when no other client holds the keyboard. Synchronous like
     /// [`Self::pointer_free`], so no key of the person's is lost to the question.
     pub fn keyboard_free(&self) -> bool {
-        let grabbed = self
-            .conn
-            .grab_keyboard(
-                false,
-                self.root,
-                CURRENT_TIME,
-                GrabMode::ASYNC,
-                GrabMode::SYNC,
-            )
+        self.grabbed_and_dropped(
+            || {
+                self.conn.grab_keyboard(
+                    false,
+                    self.root,
+                    CURRENT_TIME,
+                    GrabMode::ASYNC,
+                    GrabMode::SYNC,
+                )
+            },
+            || self.conn.ungrab_keyboard(CURRENT_TIME),
+            |reply| reply.status,
+        )
+    }
+
+    /// Asks for a grab and drops it, both sent before the answer is read: a synchronous grab
+    /// holds the person's input back, so the server must not depend on anything more from
+    /// this process to let it go. A broker that stops or hangs here freezes nothing. When
+    /// the grab is refused, dropping it does nothing: it drops only this client's own.
+    /// True when the grab was given.
+    fn grabbed_and_dropped<'c, R>(
+        &'c self,
+        grab: impl FnOnce() -> Result<Cookie<'c, RustConnection, R>, ConnectionError>,
+        drop_it: impl FnOnce() -> Result<VoidCookie<'c, RustConnection>, ConnectionError>,
+        status: impl FnOnce(R) -> GrabStatus,
+    ) -> bool
+    where
+        R: TryParse,
+    {
+        // Nothing older may be left to fill the buffer between the two.
+        let _ = self.conn.flush();
+        let asked = grab();
+        let _ = drop_it();
+        let _ = self.conn.flush();
+        asked
             .ok()
-            .and_then(|c| c.reply().ok())
-            .map(|r| r.status);
-        if grabbed == Some(GrabStatus::SUCCESS) {
-            let _ = self.conn.ungrab_keyboard(CURRENT_TIME);
-            let _ = self.conn.flush();
-            return true;
-        }
-        false
+            .and_then(|cookie| cookie.reply().ok())
+            .is_some_and(|reply| status(reply) == GrabStatus::SUCCESS)
     }
 
     /// The mapped root children, topmost first.
@@ -761,6 +780,28 @@ mod tests {
         const TIMES: usize = 500;
 
         let probe = Conn::open().expect("an X server");
+        // A refused grab leaves the other client's alone: the grab dropped behind the first
+        // question was not theirs, so the second is refused too. In this test and not one
+        // of its own, which would hold the keyboard while this one types.
+        let other = Conn::open().expect("an X server");
+        let held = other
+            .conn
+            .grab_keyboard(
+                false,
+                other.root,
+                CURRENT_TIME,
+                GrabMode::ASYNC,
+                GrabMode::ASYNC,
+            )
+            .unwrap()
+            .reply()
+            .unwrap();
+        assert_eq!(held.status, GrabStatus::SUCCESS);
+        assert!(!probe.keyboard_free());
+        assert!(!probe.keyboard_free());
+        other.conn.ungrab_keyboard(CURRENT_TIME).unwrap();
+        other.conn.get_input_focus().unwrap().reply().unwrap();
+        assert!(probe.keyboard_free() && probe.pointer_free());
         // The person's window, on a connection of its own, under the pointer and focused.
         let person = Conn::open().expect("an X server");
         let window = person.conn.generate_id().unwrap();
