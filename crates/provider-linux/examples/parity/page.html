@@ -1,27 +1,49 @@
 <!doctype html>
-<meta charset="utf-8">
-<title>Dewee selftest: a web page</title>
-<body>
-<button onclick="bought.textContent = 'bought ' + ++count">Buy</button>
-<input type="text" aria-label="Note">
-<p id="bought">bought 0</p>
-<button onclick="ask(document.body)">Ask in the page</button>
-<button onclick="ask(wrapper)">Ask from a wrapper</button>
-<button onclick="native.showModal()">Ask natively</button>
-<div id="wrapper" style="position:absolute;left:-9999px;top:-9999px;width:1px;height:1px"></div>
-<dialog id="native"><p>Sure?</p><button onclick="native.close()">Answer no</button></dialog>
-<script>
-let count = 0;
-function ask(where) {
-  const dialog = document.createElement('div');
-  dialog.setAttribute('role', 'dialog');
-  dialog.setAttribute('aria-modal', 'true');
-  dialog.setAttribute('aria-label', 'Sure?');
-  dialog.style = 'position:fixed;top:40%;left:30%;width:240px;height:120px;background:#ddd';
-  const close = document.createElement('button');
-  close.textContent = 'Answer no';
-  close.onclick = () => dialog.remove();
-  dialog.append(close);
-  where.append(dialog);
-}
-</script>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Dewee selftest: a web page</title>
+  </head>
+  <body>
+    <button type="button" id="buy">Buy</button>
+    <input type="text" aria-label="Note" />
+    <p id="bought">bought 0</p>
+    <button type="button" id="ask-page">Ask in the page</button>
+    <button type="button" id="ask-wrapper">Ask from a wrapper</button>
+    <button type="button" id="ask-native">Ask natively</button>
+    <div
+      id="wrapper"
+      style="position: absolute; left: -9999px; top: -9999px; width: 1px; height: 1px"
+    ></div>
+    <dialog id="native">
+      <p>Sure?</p>
+      <button type="button" id="answer-native">Answer no</button>
+    </dialog>
+    <script>
+      const byId = (id) => document.getElementById(id);
+      let count = 0;
+      const ask = (where) => {
+        const dialog = document.createElement("div");
+        dialog.setAttribute("role", "dialog");
+        dialog.setAttribute("aria-modal", "true");
+        dialog.setAttribute("aria-label", "Sure?");
+        dialog.style.cssText =
+          "position:fixed;top:40%;left:30%;width:240px;height:120px;background:#ddd";
+        const close = document.createElement("button");
+        close.type = "button";
+        close.textContent = "Answer no";
+        close.addEventListener("click", () => dialog.remove());
+        dialog.append(close);
+        where.append(dialog);
+      };
+      byId("buy").addEventListener("click", () => {
+        count += 1;
+        byId("bought").textContent = `bought ${count}`;
+      });
+      byId("ask-page").addEventListener("click", () => ask(document.body));
+      byId("ask-wrapper").addEventListener("click", () => ask(byId("wrapper")));
+      byId("ask-native").addEventListener("click", () => byId("native").showModal());
+      byId("answer-native").addEventListener("click", () => byId("native").close());
+    </script>
+  </body>
+</html>
