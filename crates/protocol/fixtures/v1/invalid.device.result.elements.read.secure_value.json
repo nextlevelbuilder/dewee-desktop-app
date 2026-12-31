@@ -1,0 +1,18 @@
+{
+  "kind": "result",
+  "v": 1,
+  "command_id": "0193a5b0-7000-4000-8000-000000000e03",
+  "outcome": {
+    "status": "succeeded",
+    "output": {
+      "element_id": "el-77d0b1c2e3f4",
+      "window_id": "w-4711",
+      "role": "textfield",
+      "name": "Password",
+      "enabled": true,
+      "actions": [],
+      "secure": true,
+      "value": "hunter2"
+    }
+  }
+}

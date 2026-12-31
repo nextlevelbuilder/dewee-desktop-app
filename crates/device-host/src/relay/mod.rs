@@ -35,7 +35,8 @@ use crate::host::Event;
 use crate::install_key::InstallKey;
 use crate::ipc::RelayKey;
 use dewee_desktop_control::{
-    Capability, Clock, DesktopAction, DisplayInfo, FilesAction, GrantCreate, RuleRisk,
+    Capability, Clock, DesktopAction, DisplayInfo, ElementAction, FilesAction, GrantCreate,
+    RuleRisk,
 };
 use dewee_device_broker::{
     GovernanceMode, Grant, Matcher, Policy, PolicyLayer, Restriction, Risk, Rule, UnknownRisk,
@@ -323,6 +324,8 @@ pub struct RelayParams {
     pub actions: Vec<String>,
     /// The displays each attach reports.
     pub displays: DisplaySnapshot,
+    /// What this installation declares after each attach.
+    pub capabilities: wire::Capabilities,
     /// The pins of the server `url` names; empty when it has none.
     pub pins: Vec<pin::CertificatePin>,
     /// How long to wait before the first attempt: after a refused relay key, the next
@@ -361,6 +364,7 @@ impl Relay {
             broker_version: params.broker_version,
             actions: params.actions,
             displays: params.displays,
+            capabilities: params.capabilities,
             options: setup.options.clone(),
             first_delay: params.first_delay,
             backoff: params.backoff,
@@ -441,9 +445,7 @@ pub fn authority(epoch: u64) -> Policy {
 /// with the person's approval of the exact command. Each workspace rule then narrows the
 /// actions it selects further, for its agent and resource.
 pub fn governed(epoch: u64, capabilities: &CapabilityEffects, workspace: &[DeviceRule]) -> Policy {
-    let mut rules: Vec<Rule> = DesktopAction::NAMES
-        .iter()
-        .chain(FilesAction::NAMES)
+    let mut rules: Vec<Rule> = governed_actions()
         .filter_map(|name| {
             let then = match capabilities.of(Capability::of(name)?) {
                 Effect::Allow => return None,
@@ -452,7 +454,7 @@ pub fn governed(epoch: u64, capabilities: &CapabilityEffects, workspace: &[Devic
             };
             Some(Rule {
                 when: Matcher {
-                    action: Some(ActionName::new(*name).ok()?),
+                    action: Some(ActionName::new(name).ok()?),
                     ..Matcher::default()
                 },
                 then,
@@ -467,15 +469,22 @@ pub fn governed(epoch: u64, capabilities: &CapabilityEffects, workspace: &[Devic
     policy
 }
 
+/// Every action of the pinned table: desktop, folder and background element. An action left
+/// out here would run whatever the workspace policy says about it.
+fn governed_actions() -> impl Iterator<Item = &'static str> {
+    DesktopAction::NAMES
+        .iter()
+        .chain(FilesAction::NAMES)
+        .chain(ElementAction::NAMES)
+        .copied()
+}
+
 /// `rule` as the broker evaluates it: one rule for each action it selects. A rule on an
 /// application never rules the clipboard or files, one on a folder rules only files, and
 /// none asks before `observe.wait`, which reads and changes nothing.
 fn selected(rule: &DeviceRule) -> impl Iterator<Item = Rule> + '_ {
     let resource = rule.resource.as_ref().map(ResourceRef::as_str);
-    DesktopAction::NAMES
-        .iter()
-        .chain(FilesAction::NAMES)
-        .copied()
+    governed_actions()
         .filter(move |name| {
             let capability = Capability::of(name);
             let files = FilesAction::NAMES.contains(name);
@@ -636,6 +645,7 @@ mod tests {
         // An application rules no clipboard or files; a folder rules only files.
         let app = selected_by(serde_json::json!({"effect": "deny", "resource": "app:a.b"}));
         assert!(app.contains(&"screen.capture".to_owned()));
+        assert!(app.contains(&"elements.press".to_owned()));
         assert!(!app
             .iter()
             .any(|a| a.starts_with("clipboard.") || a.starts_with("files.")));
@@ -643,6 +653,40 @@ mod tests {
             selected_by(serde_json::json!({"effect": "deny", "resource": "folder:fld-a"})),
             ["files.list", "files.read", "files.write"]
         );
+    }
+
+    /// Every action the contract knows is narrowed when its capability is denied, and by a
+    /// rule that selects it.
+    #[test]
+    fn the_policy_governs_every_action_of_the_pinned_table() {
+        let path = format!(
+            "{}/../protocol/fixtures/v1/policy.capabilities.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let pinned: std::collections::BTreeMap<String, serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let deny: CapabilityEffects = serde_json::from_value(serde_json::json!({
+            "screen": "deny", "input": "deny", "clipboard_read": "deny",
+            "clipboard_write": "deny", "files_read": "deny", "files_write": "deny",
+        }))
+        .unwrap();
+        let policy = governed(1, &deny, &[]);
+        for (name, capability) in &pinned {
+            if capability.as_str() == Some("") {
+                continue;
+            }
+            assert!(
+                policy.layers[0].rules.iter().any(|r| {
+                    r.then == Restriction::Deny
+                        && r.when.action.as_ref().is_some_and(|a| a.as_str() == name)
+                }),
+                "{name} is not governed"
+            );
+            let rule: DeviceRule =
+                serde_json::from_value(serde_json::json!({"effect": "deny", "action": name}))
+                    .unwrap();
+            assert_eq!(selected(&rule).count(), 1, "no rule reaches {name}");
+        }
     }
 
     #[test]

@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.command.background_pointer.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

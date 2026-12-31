@@ -18,9 +18,9 @@ use crate::relay::wire::{ApprovalResolve, Decision};
 use dewee_desktop_control::{
     action_access, is_high_risk, parse_approval_cancelled, parse_approval_request,
     parse_grant_request, ApprovalPreview, ApprovalRequest, Clock, ControlSession, DesktopAction,
-    DesktopProvider, Enablement, FilesAction, FolderProvider, GrantCreate, GrantRequest, Received,
-    Request, RunError, TakeoverSupport, MAX_CONTROL_GRANT_TTL_SECONDS, MAX_GRANT_TTL_SECONDS,
-    MIN_GRANT_TTL_SECONDS,
+    DesktopProvider, ElementAction, Enablement, FilesAction, FolderProvider, GrantCreate,
+    GrantRequest, Received, Request, RunError, TakeoverSupport, MAX_CONTROL_GRANT_TTL_SECONDS,
+    MAX_GRANT_TTL_SECONDS, MIN_GRANT_TTL_SECONDS,
 };
 use dewee_device_broker::{
     Approval, ApproverKind, AuthorityContext, ConsentError, ConsentScope, ConsentWindow, FolderId,
@@ -29,9 +29,9 @@ use dewee_device_broker::{
     MAX_APPROVAL_LIFETIME_MS, MAX_CONSENTS,
 };
 use dewee_device_protocol::{
-    is_folder_resource, parse_command, Access, ActionName, AgentId, ApprovalId, CommandEnvelope,
-    CommandId, DeviceId, FailureCode, GrantId, OutgoingMessage, ParsedCommand, PrincipalId,
-    RequestId, ResourceRef, TargetId, TenantId, UnknownReason, FOLDER_PICK,
+    is_element_action, is_folder_resource, parse_command, Access, ActionName, AgentId, ApprovalId,
+    CommandEnvelope, CommandId, DeviceId, FailureCode, GrantId, OutgoingMessage, ParsedCommand,
+    Presence, PrincipalId, RequestId, ResourceRef, TargetId, TenantId, UnknownReason, FOLDER_PICK,
 };
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
@@ -962,6 +962,15 @@ impl<P: DesktopProvider> Broker<P> {
         {
             return Err(FailureCode::PolicyDenied);
         }
+        // The person is never asked for background access this device cannot give.
+        let background = self.session.provider().background_support();
+        if request
+            .actions
+            .iter()
+            .any(|a| is_element_action(a.as_str()) && !background.supports(a.as_str()))
+        {
+            return Err(FailureCode::UnsupportedEnvironment);
+        }
         let folder_label = self.folder_label(&request.resource)?;
         if self.pending.len() >= MAX_PENDING_CONSENTS {
             self.pending.pop_front();
@@ -1135,6 +1144,7 @@ impl<P: DesktopProvider> Broker<P> {
         // Allowing input is the person's word on what they did until now. Allowing an agent
         // to look, or into a folder, says nothing about another agent's input.
         if create.mode.access == Access::Control
+            && create.mode.presence == Presence::Foreground
             && !is_folder_resource(create.resource.as_str(), false)
         {
             self.session.hand_over();
@@ -1186,8 +1196,11 @@ impl<P: DesktopProvider> Broker<P> {
             !guarded
                 || (p.request.agent_id == cmd.agent_id && p.request.session_id == cmd.session_id)
         });
+        // A press or a new value in the background could answer a prompt just as input
+        // could.
         (self.input_held || !self.pending.is_empty() || asked_here)
-            && DesktopAction::parse(&cmd.action, &cmd.args).is_ok_and(|a| a.uses_input())
+            && (DesktopAction::parse(&cmd.action, &cmd.args).is_ok_and(|a| a.uses_input())
+                || ElementAction::access_of(cmd.action.as_str()) == Some(Access::Control))
     }
 
     /// Whether the prompt of the command's grant said that the person using the mouse or
@@ -1329,7 +1342,10 @@ impl<P: DesktopProvider> Broker<P> {
             // Allowing input is the person's word on what they did until now, the click in
             // this prompt included.
             let action = request.action.as_str();
-            if action_access(action) == Some(Access::Control) && !action.starts_with("files.") {
+            if action_access(action) == Some(Access::Control)
+                && !action.starts_with("files.")
+                && !is_element_action(action)
+            {
                 self.session.hand_over();
             }
             if self.given.len() >= MAX_GIVEN_APPROVALS {
@@ -1540,7 +1556,17 @@ impl<P: DesktopProvider> Broker<P> {
     /// and its result is `failed` with `cancelled`. A control command's answer is
     /// remembered like any other, so one sent again gets the same answer.
     pub fn cancel_command(&mut self, pending: Box<PendingCommand>) -> OutgoingMessage {
-        let message = OutgoingMessage::failed(&pending.parsed, FailureCode::Cancelled);
+        self.refuse_command(pending, FailureCode::Cancelled)
+    }
+
+    /// Refuses a received command without running it, with `code`. A control command's
+    /// answer is remembered, so one sent again gets the same answer.
+    pub fn refuse_command(
+        &mut self,
+        pending: Box<PendingCommand>,
+        code: FailureCode,
+    ) -> OutgoingMessage {
+        let message = OutgoingMessage::failed(&pending.parsed, code);
         self.remember(&pending.parsed, &message);
         message
     }

@@ -225,7 +225,7 @@ pub(crate) fn keep_out<P: DesktopProvider>(
 #[cfg(test)]
 mod tests {
     use super::RuleRisk;
-    use crate::{DesktopAction, FilesAction};
+    use crate::{DesktopAction, ElementAction, FilesAction};
     use serde_json::Value;
     use std::collections::BTreeMap;
 
@@ -241,6 +241,7 @@ mod tests {
         let ours: BTreeMap<String, Value> = DesktopAction::NAMES
             .iter()
             .chain(FilesAction::NAMES)
+            .chain(ElementAction::NAMES)
             .map(|name| {
                 let risk = match RuleRisk::of(name) {
                     RuleRisk::Low => "low",

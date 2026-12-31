@@ -155,6 +155,7 @@ impl OutgoingMessage {
             "apps.list" => list_output(id, output, "apps")?,
             "windows.list" => list_output(id, output, "windows")?,
             "files.list" => list_output(id, output, "entries")?,
+            "elements.find" => list_output(id, output, "elements")?,
             _ => output,
         };
         validate_output(action, &output).map_err(|_| FitError::Invalid)?;

@@ -178,8 +178,9 @@ mod platform {
 mod platform {
     use super::common::{code, events, options};
     use dewee_desktop_control::{
-        ActionOutput, AppId, DesktopAction, DesktopProvider, DisplayInfo, FocusConstraint, Frame,
-        OsPoint, ProviderError, ProviderInfo,
+        ActionOutput, AppId, BackgroundSupport, DesktopAction, DesktopProvider, DisplayInfo,
+        ElementHandle, ElementNode, ElementQuery, FocusConstraint, FoundElements, Frame, OsPoint,
+        ProviderError, ProviderInfo,
     };
     use dewee_device_broker::TargetState;
     use dewee_device_host::host::{run, HostOptions, ProviderSetup};
@@ -217,6 +218,51 @@ mod platform {
     impl DesktopProvider for LinuxDesktop {
         fn info(&self) -> ProviderInfo {
             each!(self, p => p.info())
+        }
+
+        fn background_support(&self) -> BackgroundSupport {
+            each!(self, p => p.background_support())
+        }
+
+        fn preflight_elements(&mut self, app: &AppId) -> Result<(), ProviderError> {
+            each!(self, p => p.preflight_elements(app))
+        }
+
+        fn find_elements(
+            &mut self,
+            app: &AppId,
+            query: &ElementQuery,
+        ) -> Result<FoundElements, ProviderError> {
+            each!(self, p => p.find_elements(app, query))
+        }
+
+        fn read_element(
+            &mut self,
+            app: &AppId,
+            handle: &ElementHandle,
+        ) -> Result<ElementNode, ProviderError> {
+            each!(self, p => p.read_element(app, handle))
+        }
+
+        fn press_element(
+            &mut self,
+            app: &AppId,
+            handle: &ElementHandle,
+        ) -> Result<(), ProviderError> {
+            each!(self, p => p.press_element(app, handle))
+        }
+
+        fn set_element_value(
+            &mut self,
+            app: &AppId,
+            handle: &ElementHandle,
+            value: &str,
+        ) -> Result<(), ProviderError> {
+            each!(self, p => p.set_element_value(app, handle, value))
+        }
+
+        fn person_using(&mut self, app: &AppId) -> bool {
+            each!(self, p => p.person_using(app))
         }
 
         fn preflight(&mut self, action: &DesktopAction) -> Result<(), ProviderError> {
@@ -421,8 +467,9 @@ mod platform {
 mod platform {
     use super::common::{code, events, options};
     use dewee_desktop_control::{
-        ActionOutput, AppId, DesktopAction, DesktopProvider, DisplayInfo, FocusConstraint, Frame,
-        OsPoint, ProviderError, ProviderInfo,
+        ActionOutput, AppId, BackgroundSupport, DesktopAction, DesktopProvider, DisplayInfo,
+        ElementHandle, ElementNode, ElementQuery, FocusConstraint, FoundElements, Frame, OsPoint,
+        ProviderError, ProviderInfo,
     };
     use dewee_device_broker::TargetState;
     use dewee_device_host::host::{run, HostOptions, ProviderSetup};
@@ -475,6 +522,51 @@ mod platform {
     impl DesktopProvider for WindowsDesktop {
         fn info(&self) -> ProviderInfo {
             self.provider.info()
+        }
+
+        fn background_support(&self) -> BackgroundSupport {
+            self.provider.background_support()
+        }
+
+        fn preflight_elements(&mut self, app: &AppId) -> Result<(), ProviderError> {
+            self.provider.preflight_elements(app)
+        }
+
+        fn find_elements(
+            &mut self,
+            app: &AppId,
+            query: &ElementQuery,
+        ) -> Result<FoundElements, ProviderError> {
+            self.provider.find_elements(app, query)
+        }
+
+        fn read_element(
+            &mut self,
+            app: &AppId,
+            handle: &ElementHandle,
+        ) -> Result<ElementNode, ProviderError> {
+            self.provider.read_element(app, handle)
+        }
+
+        fn press_element(
+            &mut self,
+            app: &AppId,
+            handle: &ElementHandle,
+        ) -> Result<(), ProviderError> {
+            self.provider.press_element(app, handle)
+        }
+
+        fn set_element_value(
+            &mut self,
+            app: &AppId,
+            handle: &ElementHandle,
+            value: &str,
+        ) -> Result<(), ProviderError> {
+            self.provider.set_element_value(app, handle, value)
+        }
+
+        fn person_using(&mut self, app: &AppId) -> bool {
+            self.provider.person_using(app)
         }
 
         fn preflight(&mut self, action: &DesktopAction) -> Result<(), ProviderError> {

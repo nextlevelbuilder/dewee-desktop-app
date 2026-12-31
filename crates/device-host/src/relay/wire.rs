@@ -13,7 +13,10 @@
 //! the protocol's strict reader and refuses unknown members, as the Gateway does on its
 //! side.
 
-use dewee_desktop_control::{Capability, DisplayInfo, RuleRisk};
+use dewee_desktop_control::{
+    BackgroundReason, BackgroundSupport, Capability, DisplayInfo, ElementAction, RuleRisk,
+};
+use dewee_device_broker::MAX_QUEUED_PER_SESSION;
 use dewee_device_protocol::{
     strict, ActionName, AgentId, CommandId, DeviceId, GrantId, Mode, RequestId, ResourceRef,
     SessionId,
@@ -33,6 +36,8 @@ pub mod names {
     pub const HEARTBEAT: &str = "computer.device.heartbeat";
     /// The displays after a change, from an attached socket.
     pub const DISPLAYS: &str = "computer.device.displays";
+    /// Declare what the attached installation can do in the background.
+    pub const DEVICE_CAPABILITIES: &str = "computer.device.capabilities";
     /// The local stop lane's state.
     pub const CONTROL_STATE: &str = "computer.control.state";
     /// A grant after native consent.
@@ -393,6 +398,141 @@ pub struct DeviceRequest<'a> {
     pub device_id: &'a DeviceId,
 }
 
+/// The most characters of one text in a capability declaration.
+const MAX_CAPABILITY_TEXT: usize = 64;
+
+/// `OSInfo`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OsInfo {
+    /// `macos`, `linux` or `windows`.
+    pub name: String,
+    /// The version, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// The build, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
+}
+
+/// `SessionInfo`: the desktop session the broker runs in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SessionInfo {
+    /// `aqua`, `x11`, `wayland`, `windows` or `unknown`.
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    /// The compositor or window manager, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compositor: Option<String>,
+}
+
+/// `ProviderVersion`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProviderVersion {
+    /// The provider's name.
+    pub name: String,
+    /// The broker's version, which ships the provider.
+    pub version: String,
+}
+
+/// `BackgroundCapabilities`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BackgroundCapabilities {
+    /// The element actions offered.
+    pub actions: Vec<&'static str>,
+    /// Why none is offered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
+    /// `application` when actions reach only the granted application, else `none`.
+    pub isolation: &'static str,
+    /// How many background control actions run at once.
+    pub max_concurrent: u32,
+    /// How many more may wait.
+    pub queue_limit: u32,
+}
+
+/// What an installation declares with `computer.device.capabilities`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Capabilities {
+    /// The operating system.
+    pub os: OsInfo,
+    /// The desktop session.
+    pub session: SessionInfo,
+    /// The platform provider.
+    pub provider: ProviderVersion,
+    /// What it can do without taking the foreground.
+    pub background: BackgroundCapabilities,
+}
+
+/// The body of `computer.device.capabilities` (`DeviceCapabilities`).
+#[derive(Debug, Serialize)]
+pub struct CapabilitiesRequest<'a> {
+    /// This installation.
+    pub device_id: &'a DeviceId,
+    /// The declaration.
+    #[serde(flatten)]
+    pub capabilities: &'a Capabilities,
+}
+
+/// The declaration of a `platform` broker over a provider named `provider`. The broker runs
+/// one background command at a time, so it declares that concurrency; text the Gateway
+/// would refuse is left out.
+pub fn capabilities(
+    platform: &str,
+    provider: &str,
+    broker_version: &str,
+    support: &BackgroundSupport,
+) -> Capabilities {
+    let text = |s: &Option<String>| {
+        s.clone().filter(|s| {
+            (1..=MAX_CAPABILITY_TEXT).contains(&s.chars().count())
+                && !s.chars().any(char::is_control)
+        })
+    };
+    let actions: Vec<&'static str> = ElementAction::NAMES
+        .iter()
+        .copied()
+        .filter(|a| support.supports(a))
+        .collect();
+    let background = if actions.is_empty() {
+        BackgroundCapabilities {
+            actions,
+            reason: Some(
+                support
+                    .reason
+                    .unwrap_or(BackgroundReason::NotImplemented)
+                    .as_str(),
+            ),
+            isolation: "none",
+            max_concurrent: 0,
+            queue_limit: 0,
+        }
+    } else {
+        BackgroundCapabilities {
+            actions,
+            reason: None,
+            isolation: "application",
+            max_concurrent: 1,
+            queue_limit: MAX_QUEUED_PER_SESSION as u32,
+        }
+    };
+    Capabilities {
+        os: OsInfo {
+            name: platform.to_owned(),
+            version: text(&support.os_version),
+            build: text(&support.os_build),
+        },
+        session: SessionInfo {
+            kind: support.session.as_str(),
+            compositor: text(&support.compositor),
+        },
+        provider: ProviderVersion {
+            name: provider.to_owned(),
+            version: broker_version.to_owned(),
+        },
+        background,
+    }
+}
+
 /// The body of `computer.device.displays` (`DisplaysUpdate`): the attached installation's
 /// displays after a change. The list is always present, `[]` when there are none.
 #[derive(Debug, Serialize)]
@@ -718,6 +858,53 @@ mod tests {
             }],
         };
         assert_eq!(serde_json::to_value(ours).unwrap(), attach);
+    }
+
+    #[test]
+    fn capability_declarations_match_the_pinned_fixtures_and_no_refused_one_can_be_made() {
+        use dewee_desktop_control::SessionType;
+        let device = DeviceId::new("0193a5b0-7000-4000-8000-0000000000d1").unwrap();
+        let sent = |c: &Capabilities| {
+            serde_json::to_value(CapabilitiesRequest {
+                device_id: &device,
+                capabilities: c,
+            })
+            .unwrap()
+        };
+        let all = BackgroundSupport {
+            actions: ElementAction::NAMES.to_vec(),
+            reason: None,
+            os_version: Some("15.2".into()),
+            os_build: Some("24C101".into()),
+            session: SessionType::Aqua,
+            compositor: None,
+        };
+        let want: Value =
+            serde_json::from_slice(&fixture("request.computer.device.capabilities.json")).unwrap();
+        assert_eq!(sent(&capabilities("macos", "macos", "0.1.0", &all)), want);
+        let none = BackgroundSupport {
+            os_version: Some("24.04".into()),
+            session: SessionType::Wayland,
+            compositor: Some("gnome-shell".into()),
+            ..BackgroundSupport::unsupported(BackgroundReason::NotImplemented)
+        };
+        let want: Value = serde_json::from_slice(&fixture(
+            "request.computer.device.capabilities.unsupported.json",
+        ))
+        .unwrap();
+        assert_eq!(sent(&capabilities("linux", "linux", "0.1.0", &none)), want);
+        // Actions without find and read, or names outside the table, are not declared, and
+        // text the Gateway refuses is left out.
+        let odd = BackgroundSupport {
+            actions: vec!["elements.press", "pointer.click"],
+            os_version: Some("x".repeat(MAX_CAPABILITY_TEXT + 1)),
+            compositor: Some("a\nb".into()),
+            ..all.clone()
+        };
+        let odd = capabilities("linux", "linux", "0.1.0", &odd);
+        assert!(odd.background.actions.is_empty());
+        assert_eq!(odd.background.reason, Some("not_implemented"));
+        assert_eq!((odd.os.version, odd.session.compositor), (None, None));
     }
 
     #[test]

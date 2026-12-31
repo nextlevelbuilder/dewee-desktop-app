@@ -1,0 +1,23 @@
+{
+  "kind": "result",
+  "v": 1,
+  "command_id": "0193a5b0-7000-4000-8000-000000000e01",
+  "outcome": {
+    "status": "succeeded",
+    "output": {
+      "elements": [
+        {
+          "element_id": "el-5f2a90c41b7d",
+          "window_id": "w-4711",
+          "role": "knob",
+          "name": "Save",
+          "enabled": true,
+          "actions": [
+            "press"
+          ]
+        }
+      ],
+      "truncated": false
+    }
+  }
+}

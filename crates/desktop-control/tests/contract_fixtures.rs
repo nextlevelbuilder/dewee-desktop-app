@@ -3,9 +3,10 @@
 //! crate.
 
 use dewee_desktop_control::{
-    is_files_command, parse_approval_cancelled, parse_approval_request, parse_desktop_command,
-    parse_files_command, parse_grant_create, parse_grant_request, ApprovalPreview, CaptureRegistry,
-    CaptureTransform, DesktopAction, FilesAction, RequiredBy,
+    is_elements_command, is_files_command, parse_approval_cancelled, parse_approval_request,
+    parse_desktop_command, parse_elements_command, parse_files_command, parse_grant_create,
+    parse_grant_request, ApprovalPreview, CaptureRegistry, CaptureTransform, DesktopAction,
+    ElementAction, FilesAction, RequiredBy,
 };
 use dewee_device_protocol::{params_digest, parse_command, FailureCode, ResourceRef};
 use serde_json::Value;
@@ -30,10 +31,14 @@ fn names(prefix: &str, suffix: &str) -> Vec<String> {
     out
 }
 
-/// A command parsed as the control session routes it: a folder command through the folder
-/// table, any other through the desktop table. Returns the parsed action's name.
+/// A command parsed as the control session routes it: an element command through the
+/// element table, a folder command through the folder table, any other through the desktop
+/// table. Returns the parsed action's name.
 fn parse_any_command(bytes: &[u8]) -> Result<&'static str, FailureCode> {
     match parse_command(bytes) {
+        Ok(cmd) if is_elements_command(&cmd) => {
+            parse_elements_command(bytes).map(|(_, a)| a.name())
+        }
         Ok(cmd) if is_files_command(&cmd) => parse_files_command(bytes).map(|(_, a)| a.name()),
         _ => parse_desktop_command(bytes).map(|(_, a)| a.name()),
     }
@@ -52,6 +57,7 @@ fn every_command_fixture_parses_into_its_action() {
     let all: BTreeSet<&str> = DesktopAction::NAMES
         .iter()
         .chain(FilesAction::NAMES)
+        .chain(ElementAction::NAMES)
         .copied()
         .collect();
     assert_eq!(seen, all, "the fixtures cover every action of the table");
@@ -160,8 +166,17 @@ fn every_approval_request_fixture_parses_or_is_refused_with_its_code() {
     }
     // Each policy approval names the digest of its command fixture's own arguments, and its
     // preview is what this device rebuilds from them.
-    for action in ["pointer.click", "keyboard.type"] {
-        let short = action.rsplit('.').next().unwrap();
+    for action in [
+        "pointer.click",
+        "keyboard.type",
+        "elements.press",
+        "elements.set_value",
+    ] {
+        let short = match action {
+            "elements.press" => "element_press",
+            "elements.set_value" => "element_set_value",
+            _ => action.rsplit('.').next().unwrap(),
+        };
         let request = parse_approval_request(&read(&format!(
             "event.computer.approval.request.policy.{short}.json"
         )))

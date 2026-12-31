@@ -7,6 +7,7 @@
 
 use crate::action::DesktopAction;
 use crate::command::{is_target, resource_names_this_device};
+use crate::elements::ElementAction;
 use crate::provider::{ActionOutput, ProviderError};
 use base64::Engine;
 use dewee_device_broker::{FolderId, PickedFolder, Risk, TargetState};
@@ -214,10 +215,12 @@ impl FilesAction {
     }
 }
 
-/// The access the action table gives the action named `name`, desktop or folder, or `None`
-/// for a name in neither.
+/// The access the action table gives the action named `name`, desktop, folder or
+/// background element, or `None` for a name in none of them.
 pub fn action_access(name: &str) -> Option<Access> {
-    DesktopAction::access_of(name).or_else(|| FilesAction::access_of(name))
+    DesktopAction::access_of(name)
+        .or_else(|| FilesAction::access_of(name))
+        .or_else(|| ElementAction::access_of(name))
 }
 
 /// True when `cmd` belongs to folder access: its resource or target names a folder, or its

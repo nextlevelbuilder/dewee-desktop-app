@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.command.element_find_screen_target.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

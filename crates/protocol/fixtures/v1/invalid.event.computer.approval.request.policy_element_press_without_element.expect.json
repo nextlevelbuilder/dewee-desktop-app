@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.event.computer.approval.request.policy_element_press_without_element.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

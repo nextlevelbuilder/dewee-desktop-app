@@ -1,0 +1,14 @@
+{
+  "device_id": "0193a5b0-7000-4000-8000-0000000000d1",
+  "approval_id": "0193a5b0-7000-4000-8000-000000000a01",
+  "agent_id": "0193a5b0-7000-4000-8000-0000000000b1",
+  "agent_name": "Research assistant",
+  "session_id": "agent:example-agent:app:direct:usr_0123456789abcdef0123456789abcdef-1a2b3c4d",
+  "grant_id": "0193a5b0-7000-4000-8000-0000000000a1",
+  "resource": "app:com.apple.TextEdit",
+  "action": "elements.press",
+  "params_digest": "ccb394ef71c80e9dca12cd588d3f7fc1a272f605a09f7ede27a860763cc6f0cc",
+  "preview": {},
+  "expires_at_ms": 1764921900000,
+  "required_by": "policy"
+}

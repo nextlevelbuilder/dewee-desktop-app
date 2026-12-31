@@ -7,6 +7,7 @@
 //! answered, and the prompt closes.
 
 use crate::action::{DesktopAction, MAX_APP_ID_LEN, MAX_KEYS};
+use crate::elements::ElementAction;
 use crate::files::{FilesAction, WriteMode};
 use crate::grant_request::MAX_AGENT_NAME_CHARS;
 use crate::plain_text::is_plain_text;
@@ -35,6 +36,8 @@ pub fn is_high_risk(action: &str) -> bool {
 ///   `binary`.
 /// - `keyboard.type` and `clipboard.write`: `text_head` and `truncated`.
 /// - `keyboard.key`: `keys`. `apps.open` and `apps.focus`: `app_id`.
+/// - `elements.press`: `element_id`. `elements.set_value`: `element_id`, `text_head` and
+///   `truncated`.
 /// - `files.read` and `files.list`: `path`, absent for the folder itself.
 /// - Any other action: nothing.
 ///
@@ -71,6 +74,9 @@ pub struct ApprovalPreview {
     /// The application opened or switched to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_id: Option<String>,
+    /// The element pressed or written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub element_id: Option<String>,
 }
 
 /// The start of `text` within [`MAX_PREVIEW_HEAD_BYTES`], cut at a character boundary.
@@ -112,6 +118,11 @@ fn is_key_name(k: &str) -> bool {
         && k.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()))
         || k.strip_prefix('f').is_some_and(function)
+}
+
+/// True for an element id the contract accepts.
+fn is_element_id(id: &str) -> bool {
+    crate::action::WindowId::new(id).is_ok()
 }
 
 /// True for an application id the contract accepts.
@@ -174,8 +185,26 @@ impl ApprovalPreview {
                 },
             });
         }
-        DesktopAction::parse(&cmd.action, &cmd.args).ok()?;
         let text = |name: &str| cmd.args.get(name).and_then(|v| v.as_str());
+        if ElementAction::NAMES.contains(&action) {
+            return Some(match ElementAction::parse(&cmd.action, &cmd.args).ok()? {
+                ElementAction::Press { element, .. } => Self {
+                    element_id: Some(element),
+                    ..Self::default()
+                },
+                ElementAction::SetValue { element, value, .. } => {
+                    let shown = head(&value);
+                    Self {
+                        element_id: Some(element),
+                        text_head: Some(shown.to_owned()),
+                        truncated: Some(shown.len() < value.len()),
+                        ..Self::default()
+                    }
+                }
+                ElementAction::Find { .. } | ElementAction::Read { .. } => Self::default(),
+            });
+        }
+        DesktopAction::parse(&cmd.action, &cmd.args).ok()?;
         Some(match action {
             "keyboard.type" | "clipboard.write" => {
                 let whole = text("text")?;
@@ -238,6 +267,29 @@ impl ApprovalPreview {
                             ..Self::default()
                         }
             }
+            "elements.press" => {
+                self.element_id.as_deref().is_some_and(is_element_id)
+                    && *self
+                        == Self {
+                            element_id: self.element_id.clone(),
+                            ..Self::default()
+                        }
+            }
+            "elements.set_value" => {
+                self.element_id.as_deref().is_some_and(is_element_id)
+                    && self
+                        .text_head
+                        .as_ref()
+                        .is_some_and(|t| t.len() <= MAX_PREVIEW_HEAD_BYTES)
+                    && self.truncated.is_some()
+                    && *self
+                        == Self {
+                            element_id: self.element_id.clone(),
+                            text_head: self.text_head.clone(),
+                            truncated: self.truncated,
+                            ..Self::default()
+                        }
+            }
             "files.read" | "files.list" => {
                 let path_ok = match &self.path {
                     Some(path) => validate_file_path(path, false).is_ok(),
@@ -279,6 +331,7 @@ impl ApprovalPreview {
             && self.text_head.is_none()
             && self.keys.is_none()
             && self.app_id.is_none()
+            && self.element_id.is_none()
             && bytes <= MAX_FILE_BYTES as u64
             && validate_file_path(path, false).is_ok()
     }
@@ -336,7 +389,10 @@ impl ApprovalRequest {
                 .bytes()
                 .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
         let action = self.action.as_str();
-        let known = DesktopAction::NAMES.contains(&action) || FilesAction::NAMES.contains(&action);
+        let element = ElementAction::NAMES.contains(&action);
+        let known = element
+            || DesktopAction::NAMES.contains(&action)
+            || FilesAction::NAMES.contains(&action);
         let ok = is_plain_text(
             &self.agent_name,
             MAX_AGENT_NAME_CHARS,
@@ -345,6 +401,8 @@ impl ApprovalRequest {
             && known
             && is_high_risk(action) == self.required_by.is_none()
             && action.starts_with("files.") == is_folder_resource(self.resource.as_str(), false)
+            // An element is one application's.
+            && (!element || self.resource.as_str().starts_with("app:"))
             && self.preview.check(action);
         if ok {
             Ok(())

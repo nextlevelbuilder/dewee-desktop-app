@@ -5,7 +5,8 @@
 //! Gateway relay posts what the Gateway sends into the same queue too ([`Event::Relay`]).
 
 use crate::broker::{
-    ApprovalAsk, Broker, Connection, ConsentAnswerError, Inbound, StopSwitch, MAX_PENDING_CONSENTS,
+    ApprovalAsk, Broker, Connection, ConsentAnswerError, Inbound, PendingCommand, StopSwitch,
+    MAX_PENDING_CONSENTS,
 };
 use crate::install_key::{InstallKey, SecretStore};
 use crate::ipc::{
@@ -13,15 +14,17 @@ use crate::ipc::{
     Hello, HostMessage, IpcError, PausedBy, RelayRefusal, RelayState, StateReport,
 };
 use crate::relay::pin::CertificatePin;
-use crate::relay::wire::{LaneReport, REASON_TAKEN_OVER};
+use crate::relay::wire::{capabilities, LaneReport, REASON_TAKEN_OVER};
 use crate::relay::{
     authority, governed, local_grant, unread, Attached, DisplaySnapshot, Outbound, Relay,
     RelayEvent, RelayNote, RelayOptions, RelayParams, RelaySetup, SharedBackoff, WorkspacePolicy,
     COMMAND_INPUTS,
 };
-use dewee_desktop_control::{Clock, DesktopProvider, Enablement, GrantCreate};
-use dewee_device_broker::{FileJournal, LoadOutcome, CONSENT_TTL_MS};
-use dewee_device_protocol::{PrincipalId, RequestId, TenantId};
+use dewee_desktop_control::{
+    action_access, is_elements_command, Clock, DesktopProvider, Enablement, GrantCreate,
+};
+use dewee_device_broker::{CommandQueue, FileJournal, LoadOutcome, Lock, CONSENT_TTL_MS};
+use dewee_device_protocol::{Access, FailureCode, PrincipalId, RequestId, TenantId};
 use dewee_relay_url::RelayUrl;
 use std::collections::VecDeque;
 use std::io::{self, BufRead, Write};
@@ -155,6 +158,12 @@ struct Session {
     policy: WorkspacePolicy,
 }
 
+/// An acknowledged command and the socket session it came on.
+struct Queued {
+    session: u64,
+    pending: Box<PendingCommand>,
+}
+
 /// A running broker and its connection to the host.
 pub struct Host<P: DesktopProvider, W: Write> {
     broker: Broker<P>,
@@ -206,6 +215,8 @@ pub struct Host<P: DesktopProvider, W: Write> {
     relay_refusal: Option<RelayRefusal>,
     /// The state the host was last told, or the one it starts from.
     reported_state: Option<StateReport>,
+    /// Background commands waiting for their turn, run one at a time between events.
+    queue: CommandQueue<Queued>,
 }
 
 /// An allowed consent whose `computer.grant.create` has no result yet.
@@ -347,6 +358,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             next_display_check: None,
             relay_refusal: None,
             reported_state: None,
+            queue: CommandQueue::default(),
         };
         host.reported_state = Some(host.state());
         let ready = BrokerMessage::Ready {
@@ -457,6 +469,12 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         if flow != Flow::Continue {
             return flow;
         }
+        self.settle()
+    }
+
+    /// What follows any change: the Gateway hears of the stop lane, the host of withdrawn
+    /// prompts and grants that did not take effect.
+    fn settle(&mut self) -> Flow {
         self.sync_lane();
         // A new policy epoch: the prompts asked under the old one close unanswered.
         let withdrawn = self.broker.take_withdrawn_prompts();
@@ -566,6 +584,8 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 .extend(lost.into_iter().map(|a: AnsweredConsent| a.request_id));
         }
         self.next_display_check = None;
+        // Acknowledged commands not yet run never run: the Gateway settles them.
+        self.queue.clear();
         self.broker.set_connection(None);
         for id in self.broker.close_approval_prompts() {
             self.send(&BrokerMessage::ApprovalClosed(id))?;
@@ -709,35 +729,89 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         self.answered_consents.remove(index).map(|a| a.request_id)
     }
 
-    /// Runs one relayed command: its ACK, then its result or `outcome_unknown`. A command
-    /// the Gateway cancelled before it started does not run.
+    /// Takes one relayed command and acknowledges it. A background element command waits
+    /// in the queue for [`Self::run_queued`], behind everything already waiting to be
+    /// handled; past the queue's bounds it is `busy`. Any other command runs at once. A
+    /// command the Gateway cancelled before it arrived is refused and does not run.
     fn command(&mut self, session: u64, bytes: &[u8]) -> io::Result<()> {
         let Some(relay) = &self.relay else {
             return Ok(());
         };
-        let activity = match self.broker.receive_command(bytes) {
+        match self.broker.receive_command(bytes) {
             Err(code) => {
                 eprintln!("dewee-device-broker: relay: command refused: {code}");
-                None
             }
-            Ok(Inbound::Repeat(message)) => {
-                relay.send(session, Outbound::Device(message));
-                None
-            }
+            Ok(Inbound::Repeat(message)) => relay.send(session, Outbound::Device(message)),
             Ok(Inbound::Fresh(pending)) => {
-                if relay.take_cancelled(&pending.command().command_id) {
+                let cmd = pending.command();
+                // The same command sent again while it waits is acknowledged and runs only
+                // once. This comes before the cancel check, so a cancel stays with the
+                // waiting command instead of being spent on the second copy.
+                if self
+                    .queue
+                    .waits(|q| q.pending.command().command_id == cmd.command_id)
+                {
+                    relay.send(session, Outbound::Device(pending.ack().clone()));
+                    return Ok(());
+                }
+                if relay.take_cancelled(&cmd.command_id) {
                     let message = self.broker.cancel_command(pending);
                     relay.send(session, Outbound::Device(message));
-                    None
-                } else {
-                    relay.send(session, Outbound::Device(pending.ack().clone()));
-                    let outcome = self.broker.run_command(pending, COMMAND_INPUTS);
-                    relay.send(session, Outbound::Device(outcome.message));
-                    outcome.activity
+                    return Ok(());
+                }
+                relay.send(session, Outbound::Device(pending.ack().clone()));
+                if !is_elements_command(cmd) {
+                    return self.run_one(Queued { session, pending });
+                }
+                let control = action_access(cmd.action.as_str()) == Some(Access::Control);
+                let lock = Lock::application(&cmd.resource, control);
+                let agent_session = cmd.session_id.as_str().to_owned();
+                if let Err(full) =
+                    self.queue
+                        .push(&agent_session, lock, Queued { session, pending })
+                {
+                    let message = self.broker.refuse_command(full.pending, FailureCode::Busy);
+                    relay.send(session, Outbound::Device(message));
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// True while a command waits for its turn.
+    pub fn has_queued(&self) -> bool {
+        !self.queue.is_empty()
+    }
+
+    /// Runs the next queued background command and sends its result or `outcome_unknown`.
+    /// Call it only when no event is waiting, so a stop, a pause, a cancellation and
+    /// anything else the person or the Gateway sent comes before background work.
+    pub fn run_queued(&mut self) -> Flow {
+        let Some((ticket, queued)) = self.queue.take_next() else {
+            return Flow::Continue;
         };
-        match activity {
+        let sent = self.run_one(queued);
+        self.queue.release(ticket);
+        if sent.is_err() {
+            return Flow::Exit(Exit::Failed);
+        }
+        self.settle()
+    }
+
+    fn run_one(&mut self, queued: Queued) -> io::Result<()> {
+        let Queued { session, pending } = queued;
+        let current = self.session.as_ref().is_some_and(|s| s.id == session);
+        let Some(relay) = self.relay.as_ref().filter(|r| current && !r.is_stopped()) else {
+            return Ok(());
+        };
+        if relay.take_cancelled(&pending.command().command_id) {
+            let message = self.broker.cancel_command(pending);
+            relay.send(session, Outbound::Device(message));
+            return Ok(());
+        }
+        let outcome = self.broker.run_command(pending, COMMAND_INPUTS);
+        relay.send(session, Outbound::Device(outcome.message));
+        match outcome.activity {
             Some(activity) => self.send(&BrokerMessage::Activity(activity)),
             None => Ok(()),
         }
@@ -965,6 +1039,12 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 .map(str::to_owned)
                 .collect(),
             displays: self.displays.clone(),
+            capabilities: capabilities(
+                &self.platform,
+                self.broker.session().provider().info().name,
+                BROKER_VERSION,
+                &self.broker.session().provider().background_support(),
+            ),
             pins: connect.pins.clone(),
             backoff: self.backoff.clone(),
             first_delay: self.retry_at.map_or(Duration::ZERO, |at| {
@@ -1204,10 +1284,15 @@ pub fn run<P: DesktopProvider, W: Write>(
     let exit = loop {
         // The wait ends in time to compare the display generation while attached, and to
         // report a grant that expires.
-        let wait = [host.until_display_check(), host.until_grant_check()]
-            .into_iter()
-            .flatten()
-            .min();
+        // With a command queued, only events already waiting come before it.
+        let wait = [
+            host.until_display_check(),
+            host.until_grant_check(),
+            host.has_queued().then_some(Duration::ZERO),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         let event = match wait {
             Some(wait) => match events.recv_timeout(wait) {
                 Ok(event) => Some(event),
@@ -1216,10 +1301,12 @@ pub fn run<P: DesktopProvider, W: Write>(
             },
             None => Some(events.recv().unwrap_or(Event::End)),
         };
-        if let Some(event) = event {
-            if let Flow::Exit(exit) = host.handle(event) {
-                break exit;
-            }
+        let flow = match event {
+            Some(event) => host.handle(event),
+            None => host.run_queued(),
+        };
+        if let Flow::Exit(exit) = flow {
+            break exit;
         }
         host.check_displays();
         if host.check_grants().is_err() {

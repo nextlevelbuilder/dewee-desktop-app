@@ -1,0 +1,22 @@
+{
+  "device_id": "0193a5b0-7000-4000-8000-0000000000d1",
+  "os": {
+    "name": "linux",
+    "version": "24.04"
+  },
+  "session": {
+    "type": "wayland",
+    "compositor": "gnome-shell"
+  },
+  "provider": {
+    "name": "linux",
+    "version": "0.1.0"
+  },
+  "background": {
+    "actions": [],
+    "reason": "not_implemented",
+    "isolation": "none",
+    "max_concurrent": 0,
+    "queue_limit": 0
+  }
+}

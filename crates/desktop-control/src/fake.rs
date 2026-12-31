@@ -5,6 +5,10 @@ use crate::action::{
     WindowId,
 };
 use crate::capture::{CaptureTransform, OsPoint};
+use crate::elements::{
+    BackgroundReason, BackgroundSupport, ElementAction, ElementHandle, ElementNode, ElementQuery,
+    ElementRole, FoundElements, SessionType,
+};
 use crate::provider::{
     topmost_window_at, ActionOutput, AppInfo, Bounds, DesktopProvider, DisplayInfo,
     FocusConstraint, Frame, ProviderError, ProviderInfo, TakeoverSupport, WindowInfo,
@@ -180,11 +184,27 @@ pub struct FakeProvider {
     /// When set, the next `recapture` stops this lane, once: a stop that lands while a
     /// capture is being fitted within the size limit.
     pub stop_during_recapture: Option<Arc<StopLane>>,
+    /// Run by the next `preflight_elements`, once: a test holds it to model a slow call
+    /// into the OS.
+    pub during_element_preflight: Option<Hook>,
+    /// How many `preflight_elements` calls pass before `during_element_preflight` runs.
+    pub element_preflights_before_hook: usize,
     /// Encoded size in bytes of a capture of `width` by `height` pixels in a format at a
     /// JPEG quality (100 for the first encoding); tests replace it to model large displays.
     pub encoded_size: fn(ImageFormat, u32, u32, u8) -> usize,
     /// Every recapture asked for, as (max width, JPEG quality).
     pub recaptures: Vec<(u32, u8)>,
+    /// What it offers in the background: nothing until a test sets it (see
+    /// [`FakeProvider::with_background`]).
+    pub background: BackgroundSupport,
+    /// The accessibility elements of its windows.
+    pub elements: Vec<ElementNode>,
+    /// The handles of the elements pressed, in order.
+    pub pressed: Vec<String>,
+    /// The application the person is using now.
+    pub person_app: Option<AppId>,
+    /// Returned by the next press or new value instead of its effect, once.
+    pub element_error: Option<ProviderError>,
 }
 
 fn bounds(x: i64, y: i64, width: u32, height: u32) -> Bounds {
@@ -282,10 +302,48 @@ impl Default for FakeProvider {
             live_displays: None,
             stop_during_preflight: None,
             stop_during_recapture: None,
+            during_element_preflight: None,
+            element_preflights_before_hook: 0,
             encoded_size: |_, _, _, _| 64,
             recaptures: Vec::new(),
+            background: BackgroundSupport::unsupported(BackgroundReason::NotImplemented),
+            elements: fake_elements(),
+            pressed: Vec::new(),
+            person_app: None,
+            element_error: None,
         }
     }
+}
+
+/// A button, a text field, a password field, and a button of another application.
+fn fake_elements() -> Vec<ElementNode> {
+    let node = |handle: &str, window: &str, role: ElementRole, name: &str| ElementNode {
+        handle: ElementHandle(handle.to_owned()),
+        window: WindowId::new(window).unwrap(),
+        role,
+        name: name.to_owned(),
+        value: None,
+        enabled: true,
+        press: role == ElementRole::Button,
+        set_value: role == ElementRole::TextField,
+        secure: false,
+    };
+    let mut title = node("h-title", "fixture-1", ElementRole::TextField, "Title");
+    title.value = Some("Quarterly report".into());
+    let mut password = node(
+        "h-password",
+        "fixture-1",
+        ElementRole::TextField,
+        "Password",
+    );
+    password.secure = true;
+    password.set_value = false;
+    vec![
+        node("h-save", "fixture-1", ElementRole::Button, "Save"),
+        title,
+        password,
+        node("h-other", "other-1", ElementRole::Button, "Send"),
+    ]
 }
 
 /// The most characters the fake types as one input event.
@@ -304,6 +362,28 @@ fn px(points: u32, scale: f64) -> u32 {
 }
 
 impl FakeProvider {
+    /// A fake that offers every element action in the background.
+    pub fn with_background() -> Self {
+        Self {
+            background: BackgroundSupport {
+                actions: ElementAction::NAMES.to_vec(),
+                reason: None,
+                os_version: Some("1.0".into()),
+                os_build: None,
+                session: SessionType::X11,
+                compositor: Some("fake".into()),
+            },
+            ..Self::default()
+        }
+    }
+
+    fn element_at(&mut self, handle: &ElementHandle) -> Result<&mut ElementNode, ProviderError> {
+        self.elements
+            .iter_mut()
+            .find(|e| e.handle == *handle)
+            .ok_or(ProviderError::TargetGone)
+    }
+
     fn live_takeover(&self) -> LiveTakeover {
         match &self.live_takeover {
             Some(live) => *live.lock().unwrap_or_else(PoisonError::into_inner),
@@ -670,6 +750,93 @@ impl DesktopProvider for FakeProvider {
                 ActionOutput::Done
             }
         })
+    }
+
+    fn background_support(&self) -> BackgroundSupport {
+        self.background.clone()
+    }
+
+    fn preflight_elements(&mut self, _app: &AppId) -> Result<(), ProviderError> {
+        match self.element_preflights_before_hook.checked_sub(1) {
+            Some(left) => self.element_preflights_before_hook = left,
+            None => {
+                if let Some(Hook(during)) = self.during_element_preflight.take() {
+                    during();
+                }
+            }
+        }
+        if let Some(lane) = self.stop_during_preflight.take() {
+            lane.stop();
+        }
+        self.preflight_error.take().map_or(Ok(()), Err)
+    }
+
+    fn find_elements(
+        &mut self,
+        app: &AppId,
+        query: &ElementQuery,
+    ) -> Result<FoundElements, ProviderError> {
+        self.performed.push("elements.find");
+        if !self.apps.iter().any(|a| &a.id == app && a.running) {
+            return Err(ProviderError::TargetGone);
+        }
+        let wanted = query.name.as_ref().map(|n| n.to_lowercase());
+        let mut elements: Vec<ElementNode> = self
+            .elements
+            .iter()
+            .filter(|e| self.window(&e.window).is_ok_and(|w| &w.app == app))
+            .filter(|e| query.window.as_ref().map_or(true, |w| e.window == *w))
+            .filter(|e| query.role.map_or(true, |r| e.role == r))
+            .filter(|e| {
+                wanted
+                    .as_ref()
+                    .map_or(true, |n| e.name.to_lowercase().contains(n))
+            })
+            .cloned()
+            .collect();
+        let truncated = elements.len() > query.limit;
+        elements.truncate(query.limit);
+        Ok(FoundElements {
+            elements,
+            truncated,
+        })
+    }
+
+    fn read_element(
+        &mut self,
+        _app: &AppId,
+        handle: &ElementHandle,
+    ) -> Result<ElementNode, ProviderError> {
+        self.performed.push("elements.read");
+        self.element_at(handle).map(|e| e.clone())
+    }
+
+    fn press_element(&mut self, _app: &AppId, handle: &ElementHandle) -> Result<(), ProviderError> {
+        self.performed.push("elements.press");
+        if let Some(error) = self.element_error.take() {
+            return Err(error);
+        }
+        self.element_at(handle)?;
+        self.pressed.push(handle.0.clone());
+        Ok(())
+    }
+
+    fn set_element_value(
+        &mut self,
+        _app: &AppId,
+        handle: &ElementHandle,
+        value: &str,
+    ) -> Result<(), ProviderError> {
+        self.performed.push("elements.set_value");
+        if let Some(error) = self.element_error.take() {
+            return Err(error);
+        }
+        self.element_at(handle)?.value = Some(value.to_owned());
+        Ok(())
+    }
+
+    fn person_using(&mut self, app: &AppId) -> bool {
+        self.person_app.as_ref() == Some(app)
     }
 
     fn release_all(&mut self) {

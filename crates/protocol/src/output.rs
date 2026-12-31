@@ -1,6 +1,7 @@
 //! Checks on a successful result's output that depend on the action of the command it
 //! answers, which the result itself does not name.
 
+use crate::elements::{is_element_action, validate_element_output};
 use crate::envelope::ProtocolError;
 use crate::files::{is_file_action, MAX_FILE_BYTES, MAX_FILE_LIST_ENTRIES};
 use serde_json::{Map, Value};
@@ -11,14 +12,15 @@ pub const MAX_CLIPBOARD_CHARS: usize = 16_384;
 
 /// The actions whose result a device may cut to fit one message, setting `truncated`:
 /// clipboard text at a code-point boundary, a list after its last whole entry, and file
-/// content at `max_bytes`.
-pub const TRUNCATABLE_ACTIONS: [&str; 6] = [
+/// content at `max_bytes`, and found elements after the last whole one.
+pub const TRUNCATABLE_ACTIONS: [&str; 7] = [
     "clipboard.read",
     "displays.list",
     "apps.list",
     "windows.list",
     "files.list",
     "files.read",
+    "elements.find",
 ];
 
 /// Checks a success `output` against `action`, the action of the command it answers:
@@ -29,7 +31,9 @@ pub const TRUNCATABLE_ACTIONS: [&str; 6] = [
 ///   [`MAX_CLIPBOARD_CHARS`] characters, and optionally `truncated`, and nothing else.
 ///
 /// - only a `files.read` output carries `content_base64`, and each `files.*` output
-///   carries exactly its own members (see [`validate_file_output`]).
+///   carries exactly its own members (see [`validate_file_output`]);
+/// - each `elements.*` output carries exactly its own members (see
+///   [`validate_element_output`]).
 ///
 /// Every refusal is `invalid_command`.
 pub fn validate_output(action: &str, output: &Map<String, Value>) -> Result<(), ProtocolError> {
@@ -47,6 +51,9 @@ pub fn validate_output(action: &str, output: &Map<String, Value>) -> Result<(), 
     }
     if is_file_action(action) {
         return validate_file_output(action, output);
+    }
+    if is_element_action(action) {
+        return validate_element_output(action, output);
     }
     if action == "clipboard.read" {
         if output.keys().any(|k| k != "text" && k != "truncated") {
@@ -152,6 +159,7 @@ mod tests {
                 "clipboard.read" => json!({"text": "x", "truncated": true}),
                 "files.list" => json!({"entries": [], "truncated": true}),
                 "files.read" => json!({"content_base64": "", "size_bytes": 0, "truncated": true}),
+                "elements.find" => json!({"elements": [], "truncated": true}),
                 _ => json!({"items": [], "truncated": true}),
             };
             assert!(check(action, output).is_ok(), "{action}");

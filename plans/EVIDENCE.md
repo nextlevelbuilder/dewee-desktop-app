@@ -163,3 +163,12 @@ Refs #12, #557. 2026-12-31, Linux container and hosted runners: **no physical de
 - Client: Vitest for the Computer Use screens and the web Worker, typecheck and Biome on the changed files.
 - The policy write refusal and the `computer_policy` scope need the Gateway change in nextlevelbuilder/dewee#5559; here they are tested against fakes only.
 - **NOT TESTED**: a physical Windows, Linux or macOS computer, the portal session on Wayland after the broker closes its process, an app rule on a real desktop with Snap or Flatpak apps, a stop kept across a real reboot, and the policy screen against a Gateway with the change.
+
+## Computer Use: background element actions, contract and broker core (container only)
+
+Refs #17. 2026-12-31, Linux container: **no physical device**, and no gate or slice status above changes. The Gateway side is nextlevelbuilder/dewee#5560. No platform provider offers a background action, so none of #17's acceptance criteria is met: the person's foreground window, pointer and clipboard have not been sampled around any real action, and stop latency has not been measured.
+
+- Rust: `cargo test --locked --all-features` for the protocol, action-table, broker, host, Linux provider and folder provider crates, and `cargo test --locked -p dewee-device-host`; `cargo fmt --check`; `cargo clippy --all-targets -D warnings` with and without all features on Linux, cross-compiled for `x86_64-pc-windows-gnu`, and for `aarch64-apple-darwin` on the protocol, action-table, broker and macOS provider crates only (the host's TLS dependency does not cross-compile here). Element behaviour is tested with the fake provider and the Gateway in the relay tests is a fake.
+- Client: `tsc` and Vitest for the device screens of `packages/app-core`, Biome on the changed files, the consent dialog tests and Clippy in `apps/desktop/src-tauri`.
+- Independent review fix, same day: the broker's workspace policy and rules now cover the element actions (they were left out, so a `screen` or `input` ask or deny and every rule had no effect on them), and a waiting command sent again after its cancel no longer runs. Both have tests against the fake Gateway that fail without the fix.
+- **NOT TESTED**: the real Gateway end to end, the consent and approval dialogs on screen, and macOS, Windows, X11 or Wayland.

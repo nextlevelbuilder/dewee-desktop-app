@@ -18,6 +18,7 @@ mod grants;
 mod in_flight;
 mod journal;
 mod lease;
+mod locks;
 mod policy;
 mod stop;
 
@@ -38,6 +39,9 @@ pub use journal::{
     StoreJournal, JOURNAL_FORMAT_VERSION, OLDEST_JOURNAL_FORMAT_VERSION,
 };
 pub use lease::{GenerationWentBack, LeaseTable};
+pub use locks::{
+    CommandQueue, Lock, LockMode, QueueTicket, MAX_QUEUED_COMMANDS, MAX_QUEUED_PER_SESSION,
+};
 pub use policy::{
     evaluate, validate_approval, Approval, ApprovalError, ApproverKind, GovernanceMode, Matcher,
     Policy, PolicyLayer, PolicyPass, PolicyRequest, Restriction, Risk, Rule, UnknownRisk, Verdict,

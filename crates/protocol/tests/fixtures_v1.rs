@@ -32,7 +32,7 @@ fn files() -> Vec<String> {
 
 /// SHA-256 of `manifest.json` at the vendored upstream commit. A fixture changed together
 /// with its manifest line still fails here.
-const MANIFEST_SHA256: &str = "e4d4dda5a49ee3f700f52789e283f6f180bd9d765e1dd41ac82df51d5b9f7346";
+const MANIFEST_SHA256: &str = "c746d5697d3816077619c6319c3ac4c9c21c699bde96eff64a739f1f1a673049";
 
 #[test]
 fn every_file_matches_its_manifest_digest() {
@@ -71,8 +71,9 @@ fn every_valid_command_parses() {
         .collect();
     assert_eq!(
         commands.len(),
-        21,
-        "one fixture per v1 action, plus a region capture and a scroll at its bounds"
+        26,
+        "one fixture per v1 action, plus a region capture, a scroll at its bounds and an \
+         elements.find in one window"
     );
     for name in commands {
         let cmd = parse_command(&read(&name)).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -132,7 +133,8 @@ fn every_refusal_fixture_is_covered_by_a_check() {
     // Approval requests and cancellations are checked by the action-table crate; approval
     // answers are sent, never read, by the device, and the relay's tests check its answers
     // against the valid ones. The device policy and its rules are read, and grant denials are
-    // sent, by the relay; its tests check all of them.
+    // sent, by the relay; its tests check all of them. Capability declarations are sent,
+    // never read, by the device, and the relay's tests check it never sends one of these.
     let names = files();
     for name in &names {
         let refusal = name.starts_with("invalid.") || name.starts_with("refused.");
@@ -144,6 +146,7 @@ fn every_refusal_fixture_is_covered_by_a_check() {
                 || name.starts_with("refused.command.")
                 || name.starts_with("invalid.request.computer.grant.create.")
                 || name.starts_with("invalid.request.computer.device.displays.")
+                || name.starts_with("invalid.request.computer.device.capabilities.")
                 || name.starts_with("invalid.event.computer.grant.request.")
                 || name.starts_with("invalid.event.computer.approval.request.")
                 || name.starts_with("invalid.event.computer.approval.cancelled.")

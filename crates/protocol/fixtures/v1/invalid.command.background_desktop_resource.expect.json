@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.command.background_desktop_resource.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}
