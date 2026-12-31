@@ -1,5 +1,5 @@
-//! Background element actions: the classic Win32 controls of one application, read and
-//! acted on through UI Automation without the foreground, the pointer, the keyboard or the
+//! Background element actions: the classic Win32 controls of one application, read through
+//! UI Automation and acted on without the foreground, the pointer, the keyboard or the
 //! clipboard.
 //!
 //! An element is a window of its own (a control with a window handle, or a top-level
@@ -7,8 +7,8 @@
 //! menu are only positions there, and are not offered. Only classic Win32 controls are
 //! elements. Windows Forms, WPF, WinUI, UWP, browser, Electron and WebView2 content is not,
 //! and an application with none of them answers `unsupported_environment`: some of those
-//! toolkits take the foreground when UI Automation acts on them, or accept an action on a
-//! control that is gone.
+//! toolkits take the foreground when acted on, or accept an action on a control that is
+//! gone.
 
 use super::{Backend, WinProvider};
 use crate::backend::{Control, ControlDetails, Desktop, Press, Toggled};

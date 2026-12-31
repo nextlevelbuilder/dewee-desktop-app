@@ -6,7 +6,7 @@
 //! lanes.
 //!
 //! - Background element actions work on the classic Win32 controls of one application
-//!   through UI Automation, without the foreground, the pointer, the keyboard or the
+//!   read through UI Automation, without the foreground, the pointer, the keyboard or the
 //!   clipboard. Nothing else is offered to them.
 //! - [`WinProvider`] holds every decision: what each action sends, where its input may
 //!   land, what is refused (lock screen, secure desktop, permission prompts, elevated

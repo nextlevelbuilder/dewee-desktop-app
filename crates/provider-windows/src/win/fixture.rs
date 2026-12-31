@@ -19,9 +19,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetGUIThreadInfo, GetWindow, GetWindowRect, GetWindowTextLengthW,
     GetWindowTextW, PeekMessageW, PostMessageW, RegisterClassW, SendMessageTimeoutW, SendMessageW,
     SetForegroundWindow, SetTimer, SetWindowTextW, ShowWindow, SystemParametersInfoW,
-    TranslateMessage, BM_GETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, BS_PUSHBUTTON,
-    ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_PASSWORD, ES_WANTRETURN, GUITHREADINFO,
-    GW_OWNER, HMENU, MSG, PM_REMOVE, SMTO_ABORTIFHUNG, SPI_GETFOREGROUNDLOCKTIMEOUT,
+    TranslateMessage, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON,
+    BS_PUSHBUTTON, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_PASSWORD, ES_WANTRETURN,
+    GUITHREADINFO, GW_OWNER, HMENU, MSG, PM_REMOVE, SMTO_ABORTIFHUNG, SPI_GETFOREGROUNDLOCKTIMEOUT,
     SPI_SETFOREGROUNDLOCKTIMEOUT, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE,
     WINDOW_STYLE, WM_ACTIVATEAPP, WM_CLOSE, WM_COMMAND, WM_GETTEXT, WM_SETFOCUS, WM_TIMER,
     WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_DISABLED, WS_EX_TOPMOST, WS_GROUP,
@@ -538,6 +538,11 @@ fn background_window() -> Option<HWND> {
         background::ALPHA,
     )?;
     let next = button(BS_AUTORADIOBUTTON);
+    // The group starts with Alpha chosen, so choosing Beta has to take that back.
+    if let Some(alpha) = child(window, background::ALPHA) {
+        // SAFETY: a message to this thread's own control.
+        unsafe { SendMessageW(alpha, BM_SETCHECK, Some(WPARAM(1)), None) };
+    }
     add(
         w!("BUTTON"),
         w!("Beta"),
@@ -704,50 +709,4 @@ pub fn set_foreground_lock_timeout(ms: u32) -> bool {
         )
     }
     .is_ok()
-}
-
-/// Temporary: acts through a UI Automation pattern, to see what it does to the foreground.
-pub fn probe(window: u32, method: &str) -> String {
-    use windows::core::BSTR;
-    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-    use windows::Win32::UI::Accessibility::{
-        CUIAutomation8, IUIAutomation2, IUIAutomationInvokePattern, IUIAutomationTogglePattern,
-        IUIAutomationValuePattern, UIA_InvokePatternId, UIA_TogglePatternId, UIA_ValuePatternId,
-    };
-    let top = HWND(window as usize as *mut _);
-    let (Some(apply), Some(subscribe), Some(name)) = (
-        child(top, background::APPLY),
-        child(top, background::SUBSCRIBE),
-        child(top, background::NAME),
-    ) else {
-        return "no controls".into();
-    };
-    // SAFETY: calls on COM objects of this thread.
-    unsafe {
-        let element = |w| {
-            CoCreateInstance::<_, IUIAutomation2>(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
-                .and_then(|a| a.ElementFromHandle(w))
-        };
-        let result = match method {
-            "uia-invoke" => element(apply)
-                .and_then(|e| {
-                    e.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
-                })
-                .and_then(|p| p.Invoke()),
-            "uia-toggle" => element(subscribe)
-                .and_then(|e| {
-                    e.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
-                })
-                .and_then(|p| {
-                    p.Toggle()?;
-                    p.Toggle()
-                }),
-            _ => element(name)
-                .and_then(|e| {
-                    e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-                })
-                .and_then(|p| p.SetValue(&BSTR::from("Ada"))),
-        };
-        format!("{result:?}")
-    }
 }

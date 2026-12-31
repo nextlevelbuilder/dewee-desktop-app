@@ -256,6 +256,7 @@ impl Runner {
             count(&status, "clicks"),
             second.checked(fixture::SUBSCRIBE),
             second.checked(fixture::BETA),
+            second.checked(fixture::ALPHA),
             second.text(fixture::NAME),
             second.text(fixture::NOTES),
         );
@@ -263,6 +264,7 @@ impl Runner {
             Some(1),
             Some(true),
             Some(true),
+            Some(false),
             typed.to_owned(),
             "one\r\ntwo".to_owned(),
         );
@@ -578,23 +580,6 @@ impl Runner {
             "selftest: foreground lock timeout was {timeout:?} ms, now {:?} (set: {unlocked})",
             foreground_lock_timeout()
         );
-        if let Some(ms) = timeout {
-            set_foreground_lock_timeout(ms);
-            for method in ["uia-invoke", "uia-toggle", "uia-set-value"] {
-                let _ = self.focus();
-                Self::settle();
-                let before = desktop_sample();
-                let result = dewee_provider_windows::win::probe(second.window, method);
-                std::thread::sleep(Duration::from_millis(600));
-                println!(
-                    "selftest: probe default lock {method}: {result}; foreground moved {}",
-                    before.foreground != desktop_sample().foreground
-                );
-            }
-            set_foreground_lock_timeout(0);
-        }
-        let _ = self.focus();
-        Self::settle();
         let step = self.background_find(&app);
         record("background elements.find", to_outcome(step));
         let step = self.background_actions(&app, &second);

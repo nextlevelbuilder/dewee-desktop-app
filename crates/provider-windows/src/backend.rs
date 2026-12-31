@@ -229,14 +229,14 @@ pub enum Toggled {
     Mixed,
 }
 
-/// The UI Automation pattern a press goes through.
+/// What a press does to a button, by what UI Automation says it offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Press {
-    /// `InvokePattern.Invoke`.
+    /// A push button: its application is told of a click.
     Invoke,
-    /// `TogglePattern.Toggle`.
+    /// A check box: its mark changes.
     Toggle,
-    /// `SelectionItemPattern.Select`.
+    /// A radio button: it is chosen.
     Select,
 }
 
