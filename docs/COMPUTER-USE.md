@@ -185,12 +185,15 @@ Not part of this stage: a picture of the application's window, per-window, tab o
 
 ### Two applications at once
 
-A provider that can read an application over a connection of its own gets element lanes: threads with a provider each, on which background element commands run. The broker declares their number as `max_concurrent`, so the Gateway may send that many. **Only Linux on X11 offers two.** Linux on Wayland, macOS and Windows offer no lane and declare one, as before.
+A provider that can work on two applications independently gets element lanes: threads with a provider each, on which background element commands run. The broker declares their number as `max_concurrent`, so the Gateway may send that many. **Linux on X11, macOS and Windows offer two.** Linux on Wayland offers no lane and declares one, as before.
 
 - One command runs on an application at a time, looking included, and the commands of one application run in the order they arrived. An application is locked by every id it goes by and every process that publishes its elements or shows its windows, so an alias and a multi-process application conflict with themselves. One whose processes cannot be told runs alone.
 - A command that uses the whole desktop (input, capture, window or application control) waits until every lane is free, and no element command starts while it waits.
 - The broker's own thread keeps the grants, the policy, the journal and the stop. A lane asks it immediately before its effect, so a stop, pause, revoke, lease fence or lost connection that came first is refused there, and a stop ends every lane.
 - A lane whose provider fails in the middle of an effect answers `outcome_unknown`, is not retried, and is replaced by a new provider for the next command.
+- On macOS the lanes share the element handles, so an id is the same on every lane and a field one lane saw as secure is secure to all. On Windows they share the password fields seen and the controls that brought their application forward.
+- A lane on macOS or Windows posts no input. Every call it makes into an application has a time limit, so an application that hangs holds its own lane and no other.
+- CI runs the same checks on a hosted runner of each OS that offers lanes (`DEWEE_SELFTEST_LANES=1`, workflows "Computer Use VM" and "Computer Use on Windows"): a press on one application succeeds while another application's main thread hangs, two sessions read two applications at once, one application's commands stay in order, the person's focus, typing, pointer and clipboard are unchanged, and the stop hotkey ends both lanes within the 250 ms limit (p95). These are virtual machines, not a person's computer.
 
 ### What each provider implements next
 
@@ -276,7 +279,7 @@ Limits, each of which refuses or lists nothing: items inside lists, trees, tab s
 - A cell with no name in a table without row objects (a GTK 3 tree view) is `target_unavailable` once anything named in that table changes.
 - A Flatpak application reaches the bus through a proxy, so it may not be matched to its app id and is then reported unsupported.
 
-CI runs `examples/selftest-linux.rs` with `DEWEE_SELFTEST_ELEMENTS=1` (workflow "Computer Use VM"): the four actions through the control session on a GTK 3 window under Xvfb and openbox, while another window is typed into, with the focus, active window, pointer and clipboard owner compared around every action, and stop latency while a long list is read. Not tested: a physical computer, Wayland, other toolkits. With `DEWEE_SELFTEST_LANES=1` the same workflow drives the broker's own loop against a fake Gateway: a press on one application succeeds while another application's main thread hangs, two sessions read two applications at once, one application's commands stay in order, the person's focus, typing, pointer and clipboard are unchanged, and the stop hotkey ends both lanes within the 250 ms limit (p95). The Gateway harness (`tests/e2e/computer-use-gateway`) checks the same overlap through a real Gateway.
+CI runs `examples/selftest-linux.rs` with `DEWEE_SELFTEST_ELEMENTS=1` (workflow "Computer Use VM"): the four actions through the control session on a GTK 3 window under Xvfb and openbox, while another window is typed into, with the focus, active window, pointer and clipboard owner compared around every action, and stop latency while a long list is read. Not tested: a physical computer, Wayland, other toolkits. [Two applications at once](#two-applications-at-once) has the run of the lanes. The Gateway harness (`tests/e2e/computer-use-gateway`) checks the same overlap through a real Gateway.
 
 ## Fully configurable governance
 
