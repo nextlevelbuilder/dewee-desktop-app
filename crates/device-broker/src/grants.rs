@@ -1384,6 +1384,11 @@ impl GrantStore {
         Ok(())
     }
 
+    /// When the held grant `id` expires, on the broker's clock.
+    pub fn expires_at_ms(&self, id: &GrantId) -> Option<u64> {
+        self.grants.get(id).map(|g| g.expires_at_ms)
+    }
+
     /// Revokes a grant. The id stays revoked even if it was not held, so a grant that
     /// arrives after its revocation is refused, until a grant with that id has expired
     /// anyway. Returns whether it was held. The revocation holds at once; with a journal it

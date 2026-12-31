@@ -86,6 +86,8 @@ pub mod codes {
     pub const RESOURCE_EXHAUSTED: &str = "RESOURCE_EXHAUSTED";
     /// A malformed request, or a method this Gateway does not have.
     pub const INVALID_REQUEST: &str = "INVALID_REQUEST";
+    /// What the request needs is off, such as Computer Use (`capability_off`).
+    pub const FAILED_PRECONDITION: &str = "FAILED_PRECONDITION";
 }
 
 /// A frame from the Gateway. Members the relay does not read (`seq`, `stateVersion`) are

@@ -20,6 +20,7 @@
 //! dispatch at once, offline.
 
 pub mod broker;
+mod expiry;
 pub mod host;
 pub mod install_key;
 pub mod ipc;
