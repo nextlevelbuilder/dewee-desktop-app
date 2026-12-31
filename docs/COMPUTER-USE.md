@@ -173,15 +173,24 @@ The first stage of collaborative mode: an agent works on the buttons and fields 
 
 What the broker does:
 
-- After each attach, and again when it changes while attached (read every 5 s, so granting or removing the accessibility permission needs no restart and no reconnect), it sends `computer.device.capabilities`: OS, session, compositor, provider version and the element actions the provider supports, how many run at once (one, or none when it offers nothing) and a queue of 8 per session. A Gateway that does not know the method refuses it and nothing else changes.
+- After each attach, and again when it changes while attached (read every 5 s, so granting or removing the accessibility permission needs no restart and no reconnect), it sends `computer.device.capabilities`: OS, session, compositor, provider version and the element actions the provider supports, how many run at once ([two or one](#two-applications-at-once), or none when it offers nothing) and a queue of 8 per session. A Gateway that does not know the method refuses it and nothing else changes.
 - A background grant names one application (`app:<id>`) and holds only element actions. The person consents in the same native dialog, which says what the agent may do in that application. Stop, pause, revoke, expiry, the policy epoch, the lease generation and the access indicator apply as to any grant.
 - Element ids (`el-` and 32 hex digits) are the broker's. They are bound to the application they were found in, expire after 15 minutes, and the provider's own handle never leaves the device. Before every read or effect the element is read again: gone, disabled or changed is `target_unavailable`, a secure field is `secure_input`.
 - A background control action on an application the person is using is refused `busy`.
 - Workspace policy applies through the `screen` (find, read) and `input` (press, set value) capabilities, and application rules apply to the granted application. An approval prompt names the application, and the element's role and name, which the broker reads from the element when the request arrives (`preflight_elements`, then `read_element`; no command is running then). The name is the application's own and is shown escaped, on one line, and said to be unchecked; a value is never shown, apart from the agent's new value as marked text. When the element is gone or changed, is a secure field, or cannot be read, no prompt opens and the Gateway's request expires unanswered. The Gateway still sends only the element id, so the wire contract is unchanged.
 - An element's approval prompt waits its turn: it is not put up while another consent or approval prompt is open, nor for up to 10 s after an input or element action was approved and its command has not arrived. macOS shows these prompts as system alerts, during which no element can be read, and a prompt put up first would refuse the command just approved. A request that waits is read and shown once that is over, until its own answer time ends.
-- Background commands are acknowledged and then queued (32 at most, 8 per agent session), run one at a time, after every event that was already waiting, so a stop, pause, revoke or cancel always comes first. Each takes a lock on its application under the desktop, shared to observe and exclusive to act (`crates/device-broker/src/locks.rs`). Foreground commands run as they arrive, as before.
+- Background commands are acknowledged and then queued (32 at most, 8 per agent session) and taken after every event that was already waiting, so a stop, pause, revoke or cancel always comes first. Each takes a lock on its application under the desktop, shared to observe and exclusive to act (`crates/device-broker/src/locks.rs`). Foreground commands run as they arrive, unless an element command is running on a [lane](#two-applications-at-once).
 
-Not part of this stage: a picture of the application's window, per-window, tab or document locks, more than one background action at a time, and any choice of applications in the Desktop or web UI.
+Not part of this stage: a picture of the application's window, per-window, tab or document locks, and any choice of applications in the Desktop or web UI.
+
+### Two applications at once
+
+A provider that can read an application over a connection of its own gets element lanes: threads with a provider each, on which background element commands run. The broker declares their number as `max_concurrent`, so the Gateway may send that many. **Only Linux on X11 offers two.** Linux on Wayland, macOS and Windows offer no lane and declare one, as before.
+
+- One command runs on an application at a time, looking included, and the commands of one application run in the order they arrived. An application is locked by every id it goes by and every process that publishes its elements or shows its windows, so an alias and a multi-process application conflict with themselves. One whose processes cannot be told runs alone.
+- A command that uses the whole desktop (input, capture, window or application control) waits until every lane is free, and no element command starts while it waits.
+- The broker's own thread keeps the grants, the policy, the journal and the stop. A lane asks it immediately before its effect, so a stop, pause, revoke, lease fence or lost connection that came first is refused there, and a stop ends every lane.
+- A lane whose provider fails in the middle of an effect answers `outcome_unknown`, is not retried, and is replaced by a new provider for the next command.
 
 ### What each provider implements next
 
@@ -267,7 +276,7 @@ Limits, each of which refuses or lists nothing: items inside lists, trees, tab s
 - A cell with no name in a table without row objects (a GTK 3 tree view) is `target_unavailable` once anything named in that table changes.
 - A Flatpak application reaches the bus through a proxy, so it may not be matched to its app id and is then reported unsupported.
 
-CI runs `examples/selftest-linux.rs` with `DEWEE_SELFTEST_ELEMENTS=1` (workflow "Computer Use VM"): the four actions through the control session on a GTK 3 window under Xvfb and openbox, while another window is typed into, with the focus, active window, pointer and clipboard owner compared around every action, and stop latency while a long list is read. Not tested: a physical computer, Wayland, other toolkits.
+CI runs `examples/selftest-linux.rs` with `DEWEE_SELFTEST_ELEMENTS=1` (workflow "Computer Use VM"): the four actions through the control session on a GTK 3 window under Xvfb and openbox, while another window is typed into, with the focus, active window, pointer and clipboard owner compared around every action, and stop latency while a long list is read. Not tested: a physical computer, Wayland, other toolkits. With `DEWEE_SELFTEST_LANES=1` the same workflow drives the broker's own loop against a fake Gateway: a press on one application succeeds while another application's main thread hangs, two sessions read two applications at once, one application's commands stay in order, the person's focus, typing, pointer and clipboard are unchanged, and the stop hotkey ends both lanes within the 250 ms limit (p95). The Gateway harness (`tests/e2e/computer-use-gateway`) checks the same overlap through a real Gateway.
 
 ## Fully configurable governance
 
