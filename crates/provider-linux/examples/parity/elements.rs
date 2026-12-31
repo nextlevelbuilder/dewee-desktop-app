@@ -330,8 +330,10 @@ fn system(
 ) -> Result<X11System, String> {
     let (lane, at) = (Arc::clone(lane), Arc::clone(stopped_at));
     let system = X11System::connect(move || {
-        lane.stop();
+        // The time is locked before the lane stops: a reader that sees the lane stopped
+        // waits here for the time instead of finding none.
         if let Ok(mut at) = at.lock() {
+            lane.stop();
             at.get_or_insert_with(Instant::now);
         }
     })
