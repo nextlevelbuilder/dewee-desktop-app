@@ -62,14 +62,19 @@ const SETTLE: Duration = Duration::from_millis(400);
 
 // ---------------------------------------------------------------- the GTK processes
 
-struct Gtk {
+pub(crate) struct Gtk {
     child: Child,
     input: ChildStdin,
     answers: mpsc::Receiver<String>,
 }
 
 impl Gtk {
-    fn open(role: &str, title: &str, at: (i32, i32), accessible: bool) -> Result<Self, String> {
+    pub(crate) fn open(
+        role: &str,
+        title: &str,
+        at: (i32, i32),
+        accessible: bool,
+    ) -> Result<Self, String> {
         let python = std::env::var("DEWEE_SELFTEST_PYTHON").unwrap_or_else(|_| "python3".into());
         let mut command = Command::new(python);
         command
@@ -115,13 +120,13 @@ impl Gtk {
         serde_json::from_str(&line).map_err(|e| e.to_string())
     }
 
-    fn ask(&mut self, request: Value) -> Result<Value, String> {
+    pub(crate) fn ask(&mut self, request: Value) -> Result<Value, String> {
         writeln!(self.input, "{request}").map_err(|e| e.to_string())?;
         self.input.flush().map_err(|e| e.to_string())?;
         self.answer()
     }
 
-    fn state(&mut self) -> Result<Value, String> {
+    pub(crate) fn state(&mut self) -> Result<Value, String> {
         self.ask(json!({"cmd": "state"}))
     }
 }
@@ -137,7 +142,7 @@ impl Drop for Gtk {
 
 /// What must stay as the person left it.
 #[derive(Debug, PartialEq, Eq)]
-struct Seen {
+pub(crate) struct Seen {
     focus: Window,
     active: Vec<u32>,
     pointer: (i16, i16),
@@ -145,13 +150,13 @@ struct Seen {
 }
 
 /// The person's side of the X server, on a connection of its own.
-struct Desk {
+pub(crate) struct Desk {
     conn: RustConnection,
     root: Window,
 }
 
 impl Desk {
-    fn open() -> Result<Self, String> {
+    pub(crate) fn open() -> Result<Self, String> {
         let (conn, screen) = x11rb::connect(None).map_err(|e| e.to_string())?;
         let root = conn.setup().roots[screen].root;
         Ok(Self { conn, root })
@@ -163,7 +168,7 @@ impl Desk {
         Ok(reply.map_err(|e| e.to_string())?.atom)
     }
 
-    fn seen(&self) -> Result<Seen, String> {
+    pub(crate) fn seen(&self) -> Result<Seen, String> {
         let text = |e: &dyn std::fmt::Display| e.to_string();
         let focus = self.conn.get_input_focus().map_err(|e| text(&e))?;
         let focus = focus.reply().map_err(|e| text(&e))?.focus;
@@ -218,8 +223,16 @@ impl Desk {
         self.conn.flush().map_err(|e| e.to_string())
     }
 
+    /// Puts the pointer at `(x, y)` of the screen.
+    pub(crate) fn rest_pointer(&self, x: i16, y: i16) -> Result<(), String> {
+        self.conn
+            .warp_pointer(x11rb::NONE, self.root, 0, 0, 0, 0, x, y)
+            .map_err(|e| e.to_string())?;
+        self.conn.flush().map_err(|e| e.to_string())
+    }
+
     /// Presses the stop hotkey, Ctrl+Alt+Super+Period.
-    fn stop_hotkey(&self) -> Result<(), String> {
+    pub(crate) fn stop_hotkey(&self) -> Result<(), String> {
         let codes = [
             self.code(0xffe3)?,
             self.code(0xffe9)?,
@@ -247,14 +260,14 @@ impl Desk {
 }
 
 /// The person typing into their own window, a key at a time, until told to stop.
-struct Typing {
+pub(crate) struct Typing {
     stop: Arc<AtomicBool>,
     sent: Arc<AtomicUsize>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Typing {
-    fn start() -> Result<Self, String> {
+    pub(crate) fn start() -> Result<Self, String> {
         let desk = Desk::open()?;
         let a = desk.code(u32::from(b'a'))?;
         let stop = Arc::new(AtomicBool::new(false));
@@ -276,7 +289,7 @@ impl Typing {
     }
 
     /// Stops and says how many keys went out.
-    fn finish(mut self) -> usize {
+    pub(crate) fn finish(mut self) -> usize {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -348,7 +361,7 @@ fn system(
 }
 
 /// The app of the window titled `title`.
-fn app_of(system: &X11System, title: &str) -> Result<AppId, String> {
+pub(crate) fn app_of(system: &X11System, title: &str) -> Result<AppId, String> {
     system
         .windows()
         .into_iter()
@@ -1029,10 +1042,7 @@ fn scenario(report: &mut Report) -> Result<(), String> {
     let mut person = Gtk::open("person", PERSON_TITLE, (20, 40), true)?;
     let desk = Desk::open()?;
     // The pointer rests on the person's window.
-    desk.conn
-        .warp_pointer(x11rb::NONE, desk.root, 0, 0, 0, 0, 100, 100)
-        .map_err(|e| e.to_string())?;
-    desk.conn.flush().map_err(|e| e.to_string())?;
+    desk.rest_pointer(100, 100)?;
     let session = Session::open(&[APP_TITLE, SILENT_TITLE], &["dev.dewee.selftest.absent"])?;
     // The start of the input watch counts as the person's input.
     std::thread::sleep(Duration::from_secs(4));
