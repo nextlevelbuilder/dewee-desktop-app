@@ -1,6 +1,9 @@
-//! The child windows of an application's windows, and what UI Automation says about them
-//! and does with them. Nothing here activates, focuses or raises a window, moves the
-//! pointer, sends input or touches the clipboard by itself.
+//! The child windows of an application's windows: what UI Automation says about them, and
+//! acting on them with the messages the controls themselves define. Nothing here activates,
+//! focuses or raises a window, moves the pointer, sends input or touches the clipboard.
+//!
+//! UI Automation reads; it does not act. Its action patterns on classic controls set the
+//! focus on the element first, which brings the application to the front.
 
 use super::password::automation;
 use super::shell;
@@ -8,20 +11,20 @@ use crate::backend::{Control, ControlDetails, Press, Toggled, MAX_CONTROLS};
 use dewee_desktop_control::{ProviderError, WindowId};
 use dewee_provider_shared::OsRect;
 use std::cell::OnceCell;
-use windows::core::{BSTR, HRESULT};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::Accessibility::{
     IUIAutomation2, IUIAutomationElement, IUIAutomationInvokePattern,
     IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern,
     IUIAutomationWindowPattern, ToggleState_Off, ToggleState_On, UIA_InvokePatternId,
     UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId, UIA_WindowPatternId,
-    UIA_E_ELEMENTNOTAVAILABLE, UIA_E_ELEMENTNOTENABLED,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetDlgCtrlID, GetLastActivePopup, GetParent, GetWindow, GetWindowLongW,
     GetWindowRect, GetWindowThreadProcessId, IsHungAppWindow, IsWindow, IsWindowVisible,
-    SendMessageTimeoutW, ES_PASSWORD, GA_ROOT, GWL_STYLE, GW_OWNER, SMTO_ABORTIFHUNG, WM_GETTEXT,
+    PostMessageW, SendMessageTimeoutW, BM_GETCHECK, BM_SETCHECK, ES_PASSWORD, GA_ROOT,
+    GET_WINDOW_CMD, GWL_STYLE, GW_HWNDNEXT, GW_HWNDPREV, GW_OWNER, SMTO_ABORTIFHUNG, WM_COMMAND,
+    WM_GETTEXT, WM_SETTEXT, WS_GROUP,
 };
 
 /// Asks an edit control which character it shows instead of the typed ones.
@@ -295,60 +298,106 @@ pub(super) fn operable(window: HWND) -> bool {
         .any(|w| owners(w).any(|o| o == root) && modal(w))
 }
 
-/// Why a pattern call failed: with these two nothing was done.
-fn failed(error: &windows::core::Error) -> ProviderError {
-    let code = error.code();
-    if code == HRESULT(UIA_E_ELEMENTNOTAVAILABLE as i32)
-        || code == HRESULT(UIA_E_ELEMENTNOTENABLED as i32)
-    {
-        ProviderError::TargetGone
-    } else {
-        ProviderError::FailedAfterStart
-    }
+// Button styles whose control changes its own state when clicked.
+const AUTO_CHECKBOX: u32 = 0x3;
+const AUTO_3STATE: u32 = 0x6;
+const AUTO_RADIO: u32 = 0x9;
+
+fn button_type(window: HWND) -> Option<u32> {
+    // SAFETY: a query that accepts any handle value.
+    let style = unsafe { GetWindowLongW(window, GWL_STYLE) } as u32;
+    shell::class_of(window)
+        .eq_ignore_ascii_case("button")
+        .then_some(style & 0x0F)
 }
 
-pub(super) fn press(window: HWND, how: Press) -> Result<(), ProviderError> {
-    with_automation(|automation| {
-        let element = element_of(automation, window)?;
-        // SAFETY: calls on live COM objects of this thread.
-        unsafe {
-            Some(match how {
-                Press::Invoke => element
-                    .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
-                    .map_err(|_| ProviderError::TargetGone)
-                    .and_then(|p| p.Invoke().map_err(|e| failed(&e))),
-                Press::Toggle => element
-                    .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
-                    .map_err(|_| ProviderError::TargetGone)
-                    .and_then(|p| p.Toggle().map_err(|e| failed(&e))),
-                Press::Select => element
-                    .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
-                        UIA_SelectionItemPatternId,
-                    )
-                    .map_err(|_| ProviderError::TargetGone)
-                    .and_then(|p| p.Select().map_err(|e| failed(&e))),
-            })
+fn sibling(window: HWND, to: GET_WINDOW_CMD) -> Option<HWND> {
+    // SAFETY: a query that accepts any handle value.
+    unsafe { GetWindow(window, to) }
+        .ok()
+        .filter(|w| !w.is_invalid())
+}
+
+fn starts_group(window: HWND) -> bool {
+    // SAFETY: a query that accepts any handle value.
+    let style = unsafe { GetWindowLongW(window, GWL_STYLE) } as u32;
+    style & WS_GROUP.0 != 0
+}
+
+/// The other automatic radio buttons of `window`'s group: the siblings from the one that
+/// starts the group up to the one that starts the next.
+fn other_radios(window: HWND) -> Vec<HWND> {
+    let mut first = window;
+    for _ in 0..MAX_CONTROLS {
+        match sibling(first, GW_HWNDPREV) {
+            Some(previous) if !starts_group(first) => first = previous,
+            _ => break,
         }
+    }
+    std::iter::successors(Some(first), |w| {
+        sibling(*w, GW_HWNDNEXT).filter(|next| !starts_group(*next))
     })
-    .unwrap_or(Err(ProviderError::TargetGone))
+    .take(MAX_CONTROLS)
+    .filter(|w| *w != window && button_type(*w) == Some(AUTO_RADIO))
+    .collect()
 }
 
+/// Sets a button's check mark. Nothing is focused or notified by it.
+fn set_check(window: HWND, state: usize) -> Result<(), ProviderError> {
+    ask(window, BM_SETCHECK, state, 0)
+        .map(|_| ())
+        .ok_or(ProviderError::FailedAfterStart)
+}
+
+/// Does what a click on a classic button does: an automatic check box or radio button
+/// changes its mark, and the parent is told `BN_CLICKED`. A real or simulated click, and
+/// the UI Automation patterns, would also focus the button and so bring its application
+/// forward.
+pub(super) fn press(window: HWND, how: Press) -> Result<(), ProviderError> {
+    // Close to the act: a dialog may have opened since the element was read.
+    if !operable(window) {
+        return Err(ProviderError::TargetGone);
+    }
+    let kind = button_type(window).ok_or(ProviderError::TargetGone)?;
+    // SAFETY: queries that accept any handle value.
+    let (parent, id) = unsafe { (GetParent(window), GetDlgCtrlID(window)) };
+    let parent = parent.map_err(|_| ProviderError::TargetGone)?;
+    match how {
+        Press::Toggle if kind == AUTO_CHECKBOX || kind == AUTO_3STATE => {
+            let now = ask(window, BM_GETCHECK, 0, 0).ok_or(ProviderError::TargetGone)?;
+            let last = if kind == AUTO_3STATE { 2 } else { 1 };
+            set_check(window, if now >= last { 0 } else { now + 1 })?;
+        }
+        Press::Select if kind == AUTO_RADIO => {
+            set_check(window, 1)?;
+            for other in other_radios(window) {
+                set_check(other, 0)?;
+            }
+        }
+        // A push button keeps no state, and the others are set by their application.
+        _ => {}
+    }
+    // Posted, not sent: the application may open a dialog and not answer for a long time.
+    // The low word is the control id and the high word BN_CLICKED, which is 0.
+    let click = WPARAM((id as u32 & 0xFFFF) as usize);
+    // SAFETY: a message whose parameters are numbers; a window that is gone makes the
+    // call fail.
+    unsafe { PostMessageW(Some(parent), WM_COMMAND, click, LPARAM(window.0 as isize)) }
+        .map_err(|_| ProviderError::FailedAfterStart)
+}
+
+/// Replaces the text of an edit control, as `WM_SETTEXT` does: no typing and no focus.
 pub(super) fn set_value(window: HWND, value: &str) -> Result<(), ProviderError> {
     // Also here, and not only by what the provider decided.
     if hides_text(window) {
         return Err(ProviderError::SecureInput);
     }
-    with_automation(|automation| {
-        let element = element_of(automation, window)?;
-        // SAFETY: calls on live COM objects of this thread; the string outlives the call.
-        unsafe {
-            Some(
-                element
-                    .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-                    .map_err(|_| ProviderError::TargetGone)
-                    .and_then(|p| p.SetValue(&BSTR::from(value)).map_err(|e| failed(&e))),
-            )
-        }
-    })
-    .unwrap_or(Err(ProviderError::TargetGone))
+    if !operable(window) {
+        return Err(ProviderError::TargetGone);
+    }
+    let value: Vec<u16> = value.encode_utf16().chain(Some(0)).collect();
+    match ask(window, WM_SETTEXT, 0, value.as_ptr() as isize) {
+        Some(1) => Ok(()),
+        _ => Err(ProviderError::FailedAfterStart),
+    }
 }

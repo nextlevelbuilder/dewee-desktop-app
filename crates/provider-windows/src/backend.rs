@@ -351,10 +351,10 @@ pub trait Backend {
     /// The person could act on it now: it and the windows around it are enabled, and no
     /// modal dialog is over its window.
     fn operable(&self, control: &Control) -> bool;
-    /// Presses it through `how`. [`ProviderError::TargetGone`] with nothing done,
+    /// Does what a click on it does, as `how` says, without focusing it. [`ProviderError::TargetGone`] with nothing done,
     /// [`ProviderError::FailedAfterStart`] when it may have happened.
     fn press(&mut self, control: &Control, how: Press) -> Result<(), ProviderError>;
-    /// Sets its whole value through the Value pattern. Errors as [`Backend::press`].
+    /// Sets its whole value, never by typing. Errors as [`Backend::press`].
     fn set_value(&mut self, control: &Control, value: &str) -> Result<(), ProviderError>;
     /// Where the person's input went within the last `within_ms`; `None` while it cannot be
     /// told.

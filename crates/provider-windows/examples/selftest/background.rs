@@ -99,18 +99,6 @@ fn outcome(result: Result<ActionOutput, RunError>) -> String {
     }
 }
 
-const PROBES: &[&str] = &[
-    "uia-invoke",
-    "post-bm-click",
-    "post-wm-command",
-    "uia-legacy",
-    "uia-toggle",
-    "bm-click-box",
-    "uia-select",
-    "uia-set-value",
-    "wm-settext",
-];
-
 impl Runner {
     fn elements(&mut self, scope: &Scope, args: Value) -> Result<Vec<ElementView>, String> {
         match self.send(scope, "elements.find", args) {
@@ -405,7 +393,7 @@ impl Runner {
         let untouched = second.text(fixture::NAME).is_empty();
         // The new field is where the old one was, and is another element.
         let new = self
-            .elements(app, json!({ "role": "text_field" }))?
+            .elements(app, json!({ "role": ElementRole::TextField.as_str() }))?
             .into_iter()
             .find(|e| !e.secure && e.value.as_deref() == Some(""))
             .ok_or("no new field")?;
@@ -429,13 +417,9 @@ impl Runner {
 
     fn background_person_first(&mut self, app: &Scope, second: &Second) -> Step {
         let apply = self.element(app, "Apply", ElementRole::Button)?;
-        let desktop = self.desktop.clone();
-        self.send(
-            &desktop,
-            "windows.focus",
-            json!({ "window_id": apply.window.as_str() }),
-        )
-        .map_err(describe)?;
+        post(second.window, fixture::COME_FORWARD);
+        let in_front = desktop_sample().foreground;
+        eventually(|| desktop_sample().foreground != in_front);
         Self::settle();
         let clicks = count(&second.status(), "clicks");
         let front = self.act(app, "elements.press", &apply, None);
@@ -594,22 +578,20 @@ impl Runner {
             "selftest: foreground lock timeout was {timeout:?} ms, now {:?} (set: {unlocked})",
             foreground_lock_timeout()
         );
-        for method in PROBES {
-            let _ = self.focus();
-            Self::settle();
-            let before = (desktop_sample(), second.status());
-            let result = dewee_provider_windows::win::probe(second.window, method);
-            std::thread::sleep(Duration::from_millis(600));
-            let after = (desktop_sample(), second.status());
-            println!(
-                "selftest: probe {method}: {result}; foreground moved {}, focus {:?} -> {:?}, \
-                 status {:?} -> {:?}",
-                before.0.foreground != after.0.foreground,
-                before.0.focus,
-                after.0.focus,
-                before.1,
-                after.1
-            );
+        if let Some(ms) = timeout {
+            set_foreground_lock_timeout(ms);
+            for method in ["uia-invoke", "uia-toggle", "uia-set-value"] {
+                let _ = self.focus();
+                Self::settle();
+                let before = desktop_sample();
+                let result = dewee_provider_windows::win::probe(second.window, method);
+                std::thread::sleep(Duration::from_millis(600));
+                println!(
+                    "selftest: probe default lock {method}: {result}; foreground moved {}",
+                    before.foreground != desktop_sample().foreground
+                );
+            }
+            set_foreground_lock_timeout(0);
         }
         let _ = self.focus();
         Self::settle();

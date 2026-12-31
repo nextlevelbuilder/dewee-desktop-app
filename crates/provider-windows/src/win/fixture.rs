@@ -329,6 +329,8 @@ pub mod background {
     pub const REBUILD: u32 = 0x8001;
     /// Asks the window to open its modal dialog.
     pub const ASK: u32 = 0x8002;
+    /// Asks the window to come to the front, as when the person picks it.
+    pub const COME_FORWARD: u32 = 0x8003;
 }
 
 static CLICKS: AtomicU32 = AtomicU32::new(0);
@@ -430,6 +432,10 @@ unsafe extern "system" fn background_procedure(
             }
         }
         background::ASK => open_dialog(window),
+        background::COME_FORWARD => {
+            // SAFETY: this thread's own window.
+            let _ = unsafe { SetForegroundWindow(window) };
+        }
         WM_TIMER => {
             let password = child(window, background::PASSWORD).map_or(0, |c| {
                 // SAFETY: a query on this process's own control.
@@ -700,80 +706,48 @@ pub fn set_foreground_lock_timeout(ms: u32) -> bool {
     .is_ok()
 }
 
+/// Temporary: acts through a UI Automation pattern, to see what it does to the foreground.
 pub fn probe(window: u32, method: &str) -> String {
+    use windows::core::BSTR;
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
     use windows::Win32::UI::Accessibility::{
-        CUIAutomation8, IUIAutomation2, IUIAutomationLegacyIAccessiblePattern,
-        UIA_LegacyIAccessiblePatternId,
+        CUIAutomation8, IUIAutomation2, IUIAutomationInvokePattern, IUIAutomationTogglePattern,
+        IUIAutomationValuePattern, UIA_InvokePatternId, UIA_TogglePatternId, UIA_ValuePatternId,
     };
     let top = HWND(window as usize as *mut _);
-    let get = |id| child(top, id);
-    let (Some(apply), Some(subscribe), Some(beta), Some(name)) = (
-        get(background::APPLY),
-        get(background::SUBSCRIBE),
-        get(background::BETA),
-        get(background::NAME),
+    let (Some(apply), Some(subscribe), Some(name)) = (
+        child(top, background::APPLY),
+        child(top, background::SUBSCRIBE),
+        child(top, background::NAME),
     ) else {
         return "no controls".into();
     };
-    // SAFETY: messages whose parameters are numbers, or a static string.
+    // SAFETY: calls on COM objects of this thread.
     unsafe {
-        match method {
-            "uia-invoke" => format!(
-                "{:?}",
-                super::elements::press(apply, crate::backend::Press::Invoke)
-            ),
-            "post-bm-click" => format!(
-                "{:?}",
-                PostMessageW(Some(apply), 0x00F5, WPARAM(0), LPARAM(0))
-            ),
-            "post-wm-command" => format!(
-                "{:?}",
-                PostMessageW(
-                    Some(top),
-                    WM_COMMAND,
-                    WPARAM(background::APPLY as usize),
-                    LPARAM(apply.0 as isize)
-                )
-            ),
-            "uia-legacy" => {
-                let r = CoCreateInstance::<_, IUIAutomation2>(
-                    &CUIAutomation8,
-                    None,
-                    CLSCTX_INPROC_SERVER,
-                )
-                .and_then(|a| a.ElementFromHandle(apply))
+        let element = |w| {
+            CoCreateInstance::<_, IUIAutomation2>(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+                .and_then(|a| a.ElementFromHandle(w))
+        };
+        let result = match method {
+            "uia-invoke" => element(apply)
                 .and_then(|e| {
-                    e.GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(
-                        UIA_LegacyIAccessiblePatternId,
-                    )
+                    e.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
                 })
-                .and_then(|p| p.DoDefaultAction());
-                format!("{r:?}")
-            }
-            "uia-toggle" => format!(
-                "{:?}",
-                super::elements::press(subscribe, crate::backend::Press::Toggle)
-            ),
-            "bm-click-box" => format!(
-                "{:?}",
-                PostMessageW(Some(subscribe), 0x00F5, WPARAM(0), LPARAM(0))
-            ),
-            "uia-select" => format!(
-                "{:?}",
-                super::elements::press(beta, crate::backend::Press::Select)
-            ),
-            "uia-set-value" => format!("{:?}", super::elements::set_value(name, "probe")),
-            "wm-settext" => format!(
-                "{:?}",
-                SendMessageW(
-                    name,
-                    0x000C,
-                    Some(WPARAM(0)),
-                    Some(LPARAM(w!("set").as_ptr() as isize))
-                )
-            ),
-            _ => "unknown".into(),
-        }
+                .and_then(|p| p.Invoke()),
+            "uia-toggle" => element(subscribe)
+                .and_then(|e| {
+                    e.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+                })
+                .and_then(|p| {
+                    p.Toggle()?;
+                    p.Toggle()
+                }),
+            _ => element(name)
+                .and_then(|e| {
+                    e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                })
+                .and_then(|p| p.SetValue(&BSTR::from("Ada"))),
+        };
+        format!("{result:?}")
     }
 }
