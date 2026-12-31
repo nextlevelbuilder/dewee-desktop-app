@@ -506,35 +506,72 @@ fn pids() -> Vec<u32> {
         .collect()
 }
 
-/// The running processes that carry the session's marker.
+/// The running processes that carry the session's marker, in their environment or, as the
+/// broker does, among their arguments.
 fn marked(marker: &str) -> Vec<String> {
+    let argument = format!("DEWEE_VIRTUAL_SESSION={marker}");
     pids()
         .into_iter()
-        .filter(|pid| {
-            environment(*pid)
+        .filter_map(|pid| {
+            let cmdline = std::fs::read_to_string(format!("/proc/{pid}/cmdline")).ok()?;
+            let carries = environment(pid)
                 .get("DEWEE_VIRTUAL_SESSION")
                 .is_some_and(|m| m == marker)
+                || cmdline.split('\0').any(|a| a == argument);
+            carries.then(|| cmdline.replace('\0', " "))
         })
-        .filter_map(|pid| std::fs::read_to_string(format!("/proc/{pid}/cmdline")).ok())
-        .map(|c| c.replace('\0', " "))
         .collect()
 }
 
-/// The environment of the broker the keeper `pid` started.
-fn inner_environment(keeper: u32) -> HashMap<String, String> {
+/// The processes the keeper `pid` started, each with its command line.
+fn children(keeper: u32) -> Vec<(u32, String)> {
     pids()
         .into_iter()
-        .find(|pid| {
+        .filter(|pid| {
             let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
             let parent = stat
                 .rfind(')')
                 .and_then(|i| stat[i + 1..].split_whitespace().nth(1));
             parent == Some(keeper.to_string().as_str())
-                && std::fs::read_to_string(format!("/proc/{pid}/cmdline"))
-                    .is_ok_and(|c| c.contains("--virtual-broker"))
         })
-        .map(environment)
+        .filter_map(|pid| {
+            let cmdline = std::fs::read_to_string(format!("/proc/{pid}/cmdline")).ok()?;
+            Some((pid, cmdline))
+        })
+        .collect()
+}
+
+/// The environment the keeper gives the session, read from its bus daemon: the broker gets
+/// the same one, but closes its own to other programs.
+fn inner_environment(keeper: u32) -> HashMap<String, String> {
+    children(keeper)
+        .into_iter()
+        .find(|(_, cmdline)| cmdline.contains("dbus-daemon"))
+        .map(|(pid, _)| environment(pid))
+        .expect("the bus inside the session")
+}
+
+/// The broker the keeper `pid` started.
+fn inner_broker(keeper: u32) -> u32 {
+    children(keeper)
+        .into_iter()
+        .find(|(_, cmdline)| cmdline.contains("--virtual-broker"))
+        .map(|(pid, _)| pid)
         .expect("the broker inside the session")
+}
+
+/// Another program of the same user cannot read the process's `/proc` files, and so cannot
+/// attach to it either. Root reads them all the same, so there is nothing to see as root.
+fn closed_to_other_programs(pid: u32) {
+    if rustix::process::getuid().is_root() {
+        return;
+    }
+    let read = std::fs::read(format!("/proc/{pid}/environ"));
+    assert_eq!(
+        read.map_err(|e| e.kind()),
+        Err(std::io::ErrorKind::PermissionDenied),
+        "process {pid}"
+    );
 }
 
 /// A temporary folder for everything the test writes, the runtime folder included.
@@ -567,6 +604,11 @@ fn neither_session_reaches_the_others_screen_keyboard_pointer_or_clipboard() {
     let env = inner_environment(screen.broker.child.id());
     for name in ["DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "HOME"] {
         assert_ne!(env.get(name), person.display.0.get(name), "{name}");
+    }
+    // Neither broker, nor the keeper, lets the agent's programs into its memory.
+    let keeper = screen.broker.child.id();
+    for pid in [desktop.broker.child.id(), keeper, inner_broker(keeper)] {
+        closed_to_other_programs(pid);
     }
     let session = Display(env.clone());
     let stranger = {

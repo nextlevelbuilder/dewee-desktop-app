@@ -297,11 +297,25 @@ mod platform {
                         eprintln!("dewee-device-broker: portal restore token: {e}");
                     }
                 }
+                // Only now: the portal reads this process's `/proc` files to tell which
+                // app is asking, when the session is first opened.
+                close_to_other_programs();
                 Ok(LinuxDesktop::Wayland(Box::new(
                     LinuxProvider::new(system).interrupt_on(interrupt),
                 )))
             }
             None => Err("no X11 or Wayland session".into()),
+        }
+    }
+
+    /// Keeps the person's other programs out of this process's memory and `/proc` files: it
+    /// holds keys, and the virtual screen runs an agent's programs as the same user. The
+    /// kernel resets it when a program is started, so the programs started from here are
+    /// not affected.
+    fn close_to_other_programs() {
+        use rustix::process::{set_dumpable_behavior, DumpableBehavior};
+        if let Err(e) = set_dumpable_behavior(DumpableBehavior::NotDumpable) {
+            eprintln!("dewee-device-broker: cannot keep other programs out of this process: {e}");
         }
     }
 
@@ -317,6 +331,7 @@ mod platform {
     }
 
     fn virtual_broker() -> ExitCode {
+        close_to_other_programs();
         // Before the reader thread takes stdin: the key comes ahead of the host's lines.
         let Some(store) = virtual_session::seeded_store() else {
             eprintln!("dewee-device-broker: not in a virtual session");
@@ -346,6 +361,7 @@ mod platform {
     }
 
     fn keeper() -> ExitCode {
+        close_to_other_programs();
         let Ok(broker) = std::env::current_exe() else {
             eprintln!("dewee-device-broker: cannot find its own program");
             return ExitCode::FAILURE;
@@ -366,6 +382,10 @@ mod platform {
             Some(virtual_session::KEEPER_FLAG) => return keeper(),
             Some(virtual_session::BROKER_FLAG) => return virtual_broker(),
             _ => {}
+        }
+        // On Wayland this waits for the portal session, see `provider`.
+        if SessionKind::from_env() != Some(SessionKind::Wayland) {
+            close_to_other_programs();
         }
         let (events, switch, relay) = match events() {
             Ok(started) => started,
