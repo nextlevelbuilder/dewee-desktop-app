@@ -8,6 +8,14 @@
 //!   action sends, where its input may land (the command's `FocusConstraint`, checked
 //!   before every event), and what it must release. It runs over a [`Backend`], so it is
 //!   tested on every OS with an in-memory one.
+//! - Background element actions read and drive the accessibility elements of one
+//!   application (`AXUIElement`) without activating it, moving the pointer, sending a key or
+//!   touching the clipboard. A handle names one accessibility object; a secure field's value
+//!   is never read; an element behind a sheet or modal window is not acted on; and an
+//!   element whose `AXPress` would open a menu, switch space or open another application is
+//!   not offered for pressing. Limits: only windows `windows.list` reports (not minimised,
+//!   hidden, on another space, or a modal panel above the normal level), and only the tree an
+//!   application publishes without being told an assistive technology is active.
 //! - On macOS, `mac::System` is the real backend and `mac::StopHotkey` the global stop
 //!   hotkey. Only that module calls the OS, and only it may use `unsafe`: every block has a
 //!   `// SAFETY:` comment and the module exposes safe functions only.
@@ -23,6 +31,7 @@
 //! ones are left out), and a capture that ScreenCaptureKit fails or does not answer within
 //! 10 seconds is `target_unavailable`, never an unknown outcome, as capture has no effect.
 
+mod ax;
 mod backend;
 mod keys;
 mod provider;
@@ -30,6 +39,7 @@ mod provider;
 #[cfg(target_os = "macos")]
 pub mod mac;
 
+pub use ax::{AxFault, AxInfo, AxNode, AxTree, AxValue, OsRelease, ScreenWindow};
 pub use backend::{
     Backend, CaptureRequest, CaptureSource, Flags, InputEvent, KeyboardFocus, MouseButton, OsRect,
     StackedWindow, MAX_UNICODE_UNITS,

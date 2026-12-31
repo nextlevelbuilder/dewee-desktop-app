@@ -1,6 +1,7 @@
 //! What the provider needs from macOS, as safe calls. The `mac` module implements it on the
 //! real OS; tests implement it in memory, so the provider's logic is checked on every OS.
 
+use crate::ax::{AxTree, OsRelease};
 use dewee_desktop_control::{
     AppId, AppInfo, DisplayInfo, ImageFormat, OsPoint, ProviderError, TakeoverSupport, WindowId,
     WindowInfo,
@@ -201,4 +202,13 @@ pub trait Backend {
     fn raise_window(&mut self, window: &WindowInfo) -> Result<(), ProviderError>;
     /// Waits, with no effect.
     fn sleep_ms(&mut self, ms: u64);
+    /// The OS, for a backend that has [`Backend::accessibility`]; `None` for one without,
+    /// which offers no background element action.
+    fn os_release(&self) -> Option<OsRelease> {
+        None
+    }
+    /// The Accessibility interface background element actions work through.
+    fn accessibility(&mut self) -> Option<&mut dyn AxTree> {
+        None
+    }
 }

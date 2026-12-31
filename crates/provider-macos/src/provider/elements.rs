@@ -1,0 +1,759 @@
+//! Background element actions: which elements of an application are listed, what may be done
+//! with each, and what keeps a press or a new value away from the person, a modal dialog, a
+//! secure field and whatever replaced the element an agent saw.
+
+use super::{pick_window, MacProvider};
+use crate::ax::{AxFault, AxInfo, AxNode, AxTree, AxValue};
+use crate::backend::Backend;
+use dewee_desktop_control::{
+    AppId, BackgroundReason, BackgroundSupport, ElementAction, ElementHandle, ElementNode,
+    ElementQuery, ElementRole, FoundElements, Permission, ProviderError, SessionType, WindowId,
+};
+use std::collections::hash_map::{DefaultHasher, Entry};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::time::{Duration, Instant};
+
+/// How recently the person's pointer or keys, or the application being in front, still count
+/// as the person using it.
+pub(crate) const PERSON_RECENT: Duration = Duration::from_secs(2);
+/// The most elements one search visits, the deepest it goes, the most children it takes of
+/// one element, and the longest it runs. An application can publish a huge or cyclic tree.
+pub(crate) const MAX_NODES: usize = 3_000;
+pub(crate) const MAX_DEPTH: usize = 50;
+pub(crate) const MAX_CHILDREN: usize = 500;
+const FIND_TIME: Duration = Duration::from_secs(3);
+/// The most elements looked at, and the most text kept of each, to tell one list item from
+/// another.
+const CONTEXT_NODES: usize = 40;
+const CONTEXT_CHARS: usize = 200;
+/// The most elements remembered, more than the broker keeps ids for.
+pub(crate) const MAX_HELD: usize = 2_000;
+
+/// What tells that an element is still the one handed out, beyond being the same object. An
+/// application may reuse one object for something else, as a list does with its rows.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Print {
+    role: String,
+    subrole: String,
+    identifier: String,
+    /// The text of the list item or table row it is in, the element itself left out.
+    context: u64,
+}
+
+#[derive(Debug)]
+struct Held {
+    app: AppId,
+    pid: i32,
+    node: AxNode,
+    print: Print,
+}
+
+/// The elements handed out, by the number in their handle.
+#[derive(Debug, Default)]
+pub(super) struct Handles {
+    held: BTreeMap<u64, Held>,
+    by_element: HashMap<(AxNode, Print), u64>,
+    next: u64,
+}
+
+impl Handles {
+    /// The handle of this element: the one it has while nothing that identifies it changed,
+    /// else a new one, so an id handed out before names only what was seen then.
+    fn issue(&mut self, app: &AppId, pid: i32, node: AxNode, print: Print) -> ElementHandle {
+        let number = match self.by_element.entry((node, print.clone())) {
+            Entry::Occupied(e) if self.held.get(e.get()).is_some_and(|h| h.app == *app) => *e.get(),
+            entry => {
+                self.next += 1;
+                let number = self.next;
+                match entry {
+                    Entry::Occupied(mut e) => {
+                        e.insert(number);
+                    }
+                    Entry::Vacant(e) => {
+                        e.insert(number);
+                    }
+                }
+                self.held.insert(
+                    number,
+                    Held {
+                        app: app.clone(),
+                        pid,
+                        node,
+                        print,
+                    },
+                );
+                number
+            }
+        };
+        while self.held.len() > MAX_HELD {
+            if let Some((old, held)) = self.held.pop_first() {
+                if let Entry::Occupied(e) = self.by_element.entry((held.node, held.print)) {
+                    if *e.get() == old {
+                        e.remove();
+                    }
+                }
+            }
+        }
+        ElementHandle(format!("ax-{number}"))
+    }
+
+    fn get(&self, handle: &ElementHandle) -> Option<&Held> {
+        let number = handle.0.strip_prefix("ax-")?.parse().ok()?;
+        self.held.get(&number)
+    }
+
+    fn nodes(&self) -> HashSet<AxNode> {
+        self.held.values().map(|h| h.node).collect()
+    }
+}
+
+/// One operation's view of the tree, reading each element once.
+struct Tree<'a> {
+    ax: &'a mut dyn AxTree,
+    infos: HashMap<AxNode, AxInfo>,
+}
+
+impl<'a> Tree<'a> {
+    fn new(ax: &'a mut dyn AxTree) -> Self {
+        Self {
+            ax,
+            infos: HashMap::new(),
+        }
+    }
+
+    fn info(&mut self, node: AxNode) -> Result<&AxInfo, AxFault> {
+        Ok(match self.infos.entry(node) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => e.insert(self.ax.info(node)?),
+        })
+    }
+
+    fn role(&mut self, node: AxNode) -> String {
+        self.info(node).map(|i| i.role.clone()).unwrap_or_default()
+    }
+
+    /// The children of `node`, and which of them lie behind a sheet or a modal child of it.
+    /// Of several such children only the last is not behind one.
+    fn children(&mut self, node: AxNode) -> Result<Children, AxFault> {
+        let (nodes, truncated) = self.ax.children(node, MAX_CHILDREN)?;
+        let mut over = None;
+        let mut unknown = false;
+        let window = matches!(self.role(node).as_str(), "AXWindow" | "AXSheet");
+        for &child in &nodes {
+            match self.info(child) {
+                Ok(i) if i.role == "AXSheet" || i.modal => over = Some(child),
+                Ok(_) | Err(AxFault::Gone) => {}
+                // It may be a sheet.
+                Err(_) => unknown |= window,
+            }
+        }
+        Ok(Children {
+            nodes,
+            truncated,
+            over,
+            unknown,
+        })
+    }
+}
+
+struct Children {
+    nodes: Vec<AxNode>,
+    truncated: bool,
+    /// The sheet or modal child in front of the others.
+    over: Option<AxNode>,
+    /// One of a window's children did not answer.
+    unknown: bool,
+}
+
+impl Children {
+    fn behind(&self, child: AxNode) -> bool {
+        self.unknown || self.over.is_some_and(|over| over != child)
+    }
+}
+
+fn is_secure(info: &AxInfo) -> bool {
+    info.role == "AXSecureTextField" || info.subrole == "AXSecureTextField" || info.protected
+}
+
+fn role_of(info: &AxInfo) -> ElementRole {
+    use ElementRole as R;
+    if info.subrole == "AXTabButton" {
+        return R::Tab;
+    }
+    match info.role.as_str() {
+        "AXButton" | "AXMenuButton" | "AXDisclosureTriangle" => R::Button,
+        "AXCheckBox" => R::Checkbox,
+        "AXPopUpButton" | "AXComboBox" => R::Combobox,
+        "AXRadioButton" => R::Radio,
+        "AXTextField" | "AXSecureTextField" => R::TextField,
+        "AXTextArea" => R::TextArea,
+        "AXStaticText" | "AXHeading" => R::Label,
+        "AXLink" => R::Link,
+        "AXList" | "AXTable" | "AXOutline" => R::List,
+        "AXRow" => R::ListItem,
+        "AXMenuItem" | "AXMenuBarItem" => R::MenuItem,
+        "AXSlider" | "AXIncrementor" => R::Slider,
+        "AXWindow" | "AXSheet" => R::Window,
+        "AXGroup" | "AXScrollArea" | "AXSplitGroup" | "AXToolbar" | "AXTabGroup"
+        | "AXRadioGroup" | "AXWebArea" | "AXLayoutArea" | "AXCell" => R::Group,
+        _ => R::Other,
+    }
+}
+
+/// The accessible name. Never taken from the value, so a new value does not rename the
+/// element.
+fn name_of(info: &AxInfo) -> &str {
+    [
+        &info.title,
+        &info.description,
+        &info.label,
+        &info.placeholder,
+    ]
+    .into_iter()
+    .find(|s| !s.is_empty())
+    .map_or("", String::as_str)
+}
+
+/// Whether `AXPress` may be offered. Refused where pressing can take the person's screen or
+/// input: a pop-up, combo box or menu button opens a menu that grabs the keyboard and
+/// pointer, full screen and zoom move the person to another space, and a link outside a web
+/// page, or with another scheme, opens another application in front.
+fn pressable(info: &AxInfo, in_web: bool, in_menu: bool) -> bool {
+    let opens_menu = matches!(
+        info.role.as_str(),
+        "AXPopUpButton" | "AXMenuButton" | "AXComboBox" | "AXMenuItem" | "AXMenuBarItem" | "AXMenu"
+    );
+    let container = matches!(
+        info.role.as_str(),
+        "AXWindow" | "AXSheet" | "AXApplication" | "AXTextField" | "AXTextArea"
+    );
+    let takes_screen = matches!(info.subrole.as_str(), "AXFullScreenButton" | "AXZoomButton");
+    let leaves =
+        info.role == "AXLink" && !(in_web && matches!(info.url_scheme.as_str(), "http" | "https"));
+    !(opens_menu || container || takes_screen || leaves || in_menu)
+}
+
+fn text_of(value: AxValue) -> String {
+    match value {
+        AxValue::Text(t) => t,
+        AxValue::Number(n) if n.fract() == 0.0 && n.abs() < 1e15 => format!("{}", n as i64),
+        AxValue::Number(n) => n.to_string(),
+        AxValue::Flag(b) => b.to_string(),
+    }
+}
+
+/// The text of the list item or table row `chain` (the element first, then its ancestors) is
+/// in, leaving the element's own out; 0 outside one.
+fn context_of(tree: &mut Tree<'_>, chain: &[AxNode]) -> u64 {
+    let item = (0..chain.len()).find(|&i| {
+        tree.role(chain[i]) == "AXRow"
+            || chain.get(i + 1).is_some_and(|&p| {
+                matches!(tree.role(p).as_str(), "AXList" | "AXTable" | "AXOutline")
+            })
+    });
+    let Some(item) = item.map(|i| chain[i]) else {
+        return 0;
+    };
+    let node = chain[0];
+    let mut hasher = DefaultHasher::new();
+    let mut stack = vec![item];
+    let mut seen = 0;
+    while let Some(at) = stack.pop() {
+        if seen == CONTEXT_NODES || (at == node && node != item) {
+            continue;
+        }
+        seen += 1;
+        let Ok(info) = tree.info(at).cloned() else {
+            continue;
+        };
+        if is_secure(&info) {
+            continue;
+        }
+        if at != node {
+            cut(&info.title).hash(&mut hasher);
+            cut(&info.description).hash(&mut hasher);
+            if matches!(info.role.as_str(), "AXStaticText" | "AXTextField") {
+                if let Some(value) = tree.ax.value(at) {
+                    cut(&text_of(value)).hash(&mut hasher);
+                }
+            }
+        }
+        if let Ok((children, _)) = tree.ax.children(at, CONTEXT_NODES) {
+            stack.extend(children.into_iter().rev());
+        }
+    }
+    hasher.finish()
+}
+
+fn cut(text: &str) -> &str {
+    text.char_indices()
+        .nth(CONTEXT_CHARS)
+        .map_or(text, |(end, _)| &text[..end])
+}
+
+fn print_of(tree: &mut Tree<'_>, info: &AxInfo, chain: &[AxNode]) -> Print {
+    Print {
+        role: info.role.clone(),
+        subrole: info.subrole.clone(),
+        identifier: info.identifier.clone(),
+        context: context_of(tree, chain),
+    }
+}
+
+/// The element `chain[0]` as it is reported. A secure element's value is never asked for.
+fn describe(
+    tree: &mut Tree<'_>,
+    info: &AxInfo,
+    chain: &[AxNode],
+    window: WindowId,
+    blocked: bool,
+    handle: ElementHandle,
+) -> ElementNode {
+    let node = chain[0];
+    let secure = is_secure(info);
+    let role = role_of(info);
+    let in_web = chain[1..].iter().any(|&a| tree.role(a) == "AXWebArea");
+    let in_menu = chain[1..].iter().any(|&a| tree.role(a) == "AXMenu");
+    let has_value = !matches!(
+        role,
+        ElementRole::Group | ElementRole::List | ElementRole::ListItem | ElementRole::Window
+    );
+    let value = (!secure && has_value)
+        .then(|| tree.ax.value(node))
+        .flatten();
+    let text = matches!(value, None | Some(AxValue::Text(_)));
+    let set_value = !secure
+        && text
+        && matches!(
+            info.role.as_str(),
+            "AXTextField" | "AXTextArea" | "AXComboBox"
+        )
+        && tree.ax.can_set_value(node);
+    ElementNode {
+        handle,
+        window,
+        role,
+        name: name_of(info).to_owned(),
+        value: value.map(text_of),
+        enabled: info.enabled && !blocked,
+        press: !secure && pressable(info, in_web, in_menu) && tree.ax.can_press(node),
+        set_value,
+        secure,
+    }
+}
+
+/// The modal window of the application that the others lie behind: `Some(None)` when there
+/// is one and it cannot be told which.
+fn modal_window(tree: &mut Tree<'_>, pid: i32, windows: &[AxNode]) -> Option<Option<AxNode>> {
+    let mut modal = Vec::new();
+    let mut unknown = false;
+    for &window in windows {
+        match tree.info(window) {
+            // A sheet is in front of its own window only.
+            Ok(i) if i.modal && i.role != "AXSheet" => modal.push((window, i.clone())),
+            Ok(_) | Err(AxFault::Gone) => {}
+            Err(_) => unknown = true,
+        }
+    }
+    if modal.is_empty() {
+        return unknown.then_some(None);
+    }
+    if let [(one, _)] = modal[..] {
+        return Some(Some(one));
+    }
+    let screen = tree.ax.screen_windows(pid).unwrap_or_default();
+    let front = screen.iter().find_map(|w| {
+        modal
+            .iter()
+            .find(|(_, i)| i.frame == Some(w.bounds))
+            .map(|(node, _)| *node)
+    });
+    Some(front)
+}
+
+/// The id of the on-screen window that Accessibility window `window` is, or `None` when it
+/// is not on screen, is not one `windows.list` reports, or cannot be told apart from another.
+fn window_id(
+    tree: &mut Tree<'_>,
+    pid: i32,
+    windows: &[AxNode],
+    window: AxNode,
+) -> Option<WindowId> {
+    let info = tree.info(window).ok()?.clone();
+    let frame = info.frame?;
+    let twins = windows
+        .iter()
+        .filter(|&&other| {
+            tree.info(other)
+                .is_ok_and(|i| i.frame == Some(frame) && i.title == info.title)
+        })
+        .count();
+    if twins != 1 {
+        return None;
+    }
+    let screen = tree.ax.screen_windows(pid)?;
+    let candidates: Vec<_> = screen
+        .iter()
+        .map(|w| (Some(w.bounds), w.title.clone()))
+        .collect();
+    let title = (!info.title.is_empty()).then_some(info.title.as_str());
+    let found = &screen[pick_window(&candidates, frame, title).ok()?];
+    found.listed.then(|| found.id.clone())
+}
+
+fn fault(fault: AxFault) -> ProviderError {
+    match fault {
+        AxFault::NotPermitted => ProviderError::OsPermissionMissing(Permission::Accessibility),
+        AxFault::Gone | AxFault::Unsupported | AxFault::NoAnswer => ProviderError::TargetGone,
+    }
+}
+
+/// The result of `AXPress` or of setting a value.
+fn effect_fault(fault: AxFault) -> ProviderError {
+    match fault {
+        AxFault::Gone => ProviderError::TargetGone,
+        AxFault::NotPermitted => ProviderError::OsPermissionMissing(Permission::Accessibility),
+        AxFault::Unsupported => ProviderError::UnsupportedAction,
+        AxFault::NoAnswer => ProviderError::FailedAfterStart,
+    }
+}
+
+impl<B: Backend> MacProvider<B> {
+    pub(super) fn background(&self) -> BackgroundSupport {
+        let Some(os) = self.backend.os_release() else {
+            return BackgroundSupport::unsupported(BackgroundReason::NotImplemented);
+        };
+        let mut support = if self.backend.accessibility_granted() {
+            BackgroundSupport {
+                actions: ElementAction::NAMES.to_vec(),
+                reason: None,
+                os_version: None,
+                os_build: None,
+                session: SessionType::Unknown,
+                compositor: None,
+            }
+        } else {
+            BackgroundSupport::unsupported(BackgroundReason::PermissionMissing)
+        };
+        support.os_version = os.version;
+        support.os_build = os.build;
+        support.session = SessionType::Aqua;
+        support.compositor = Some("WindowServer".to_owned());
+        support
+    }
+
+    /// What every element call needs, and the processes of `app`.
+    pub(super) fn element_guard(&mut self, app: &AppId) -> Result<Vec<i32>, ProviderError> {
+        // A call to a slow application would stall the loop that delivers the stop hotkey.
+        if self.backend.on_main_thread() {
+            return Err(ProviderError::UnsupportedEnvironment);
+        }
+        if self.backend.screen_locked() {
+            return Err(ProviderError::ScreenLocked);
+        }
+        if !self.backend.accessibility_granted() {
+            return Err(ProviderError::OsPermissionMissing(
+                Permission::Accessibility,
+            ));
+        }
+        if self.backend.permission_prompt_on_screen() {
+            return Err(ProviderError::PermissionPrompt);
+        }
+        if self.is_own(app) {
+            return Err(ProviderError::OwnWindow);
+        }
+        let pids = self
+            .backend
+            .accessibility()
+            .ok_or(ProviderError::UnsupportedAction)?
+            .pids(app);
+        if pids.iter().any(|&pid| self.own.contains(pid)) {
+            return Err(ProviderError::OwnWindow);
+        }
+        if pids.is_empty() {
+            return Err(ProviderError::TargetGone);
+        }
+        Ok(pids)
+    }
+
+    pub(super) fn find(
+        &mut self,
+        app: &AppId,
+        query: &ElementQuery,
+    ) -> Result<FoundElements, ProviderError> {
+        let pids = self.element_guard(app)?;
+        let wanted = query.name.as_ref().map(|n| n.to_lowercase());
+        let deadline = Instant::now() + FIND_TIME;
+        let interrupt = self.interrupt.clone();
+        let stopped = move || {
+            interrupt
+                .as_ref()
+                .is_some_and(|lane| lane.state() != dewee_device_broker::LaneState::Running)
+        };
+        let Self {
+            backend, handles, ..
+        } = self;
+        let ax = backend
+            .accessibility()
+            .ok_or(ProviderError::UnsupportedAction)?;
+        let mut tree = Tree::new(ax);
+        let mut elements = Vec::new();
+        let mut truncated = false;
+        let mut visited = HashSet::new();
+        let mut window_found = false;
+        let mut failed = None;
+        'search: for pid in pids {
+            let mut windows = match tree.ax.windows(pid) {
+                Ok(w) => w,
+                Err(e) => {
+                    failed = Some(e);
+                    continue;
+                }
+            };
+            // A sheet listed on its own is reached through its window first.
+            windows.sort_by_key(|&w| tree.role(w) == "AXSheet");
+            let modal = modal_window(&mut tree, pid, &windows);
+            for &window in &windows {
+                if visited.contains(&window) {
+                    continue;
+                }
+                let Some(id) = window_id(&mut tree, pid, &windows, window) else {
+                    continue;
+                };
+                if query.window.as_ref().is_some_and(|w| *w != id) {
+                    continue;
+                }
+                window_found = true;
+                let behind = modal.is_some_and(|m| m != Some(window));
+                let mut stack = vec![(vec![window], behind)];
+                while let Some((chain, blocked)) = stack.pop() {
+                    let node = chain[0];
+                    if stopped() || visited.len() >= MAX_NODES || Instant::now() >= deadline {
+                        truncated = true;
+                        break 'search;
+                    }
+                    if !visited.insert(node) {
+                        continue;
+                    }
+                    let Ok(info) = tree.info(node).cloned() else {
+                        continue;
+                    };
+                    // Nothing inside a secure field is looked at.
+                    let children = if is_secure(&info) {
+                        None
+                    } else {
+                        tree.children(node).ok()
+                    };
+                    let covered = children
+                        .as_ref()
+                        .is_some_and(|c| c.over.is_some() || c.unknown);
+                    let role = role_of(&info);
+                    let name = name_of(&info);
+                    let matches = query.role.map_or(true, |r| r == role)
+                        && wanted
+                            .as_ref()
+                            .map_or(true, |w| name.to_lowercase().contains(w))
+                        && (!matches!(role, ElementRole::Group | ElementRole::Other)
+                            || !name.is_empty()
+                            || tree.ax.can_press(node));
+                    if matches {
+                        if elements.len() >= query.limit {
+                            truncated = true;
+                            break 'search;
+                        }
+                        let print = print_of(&mut tree, &info, &chain);
+                        let handle = handles.issue(app, pid, node, print);
+                        elements.push(describe(
+                            &mut tree,
+                            &info,
+                            &chain,
+                            id.clone(),
+                            blocked || covered,
+                            handle,
+                        ));
+                    }
+                    let Some(children) = children else {
+                        continue;
+                    };
+                    if chain.len() >= MAX_DEPTH {
+                        truncated |= !children.nodes.is_empty();
+                        continue;
+                    }
+                    truncated |= children.truncated;
+                    for &child in children.nodes.iter().rev() {
+                        let mut next = Vec::with_capacity(chain.len() + 1);
+                        next.push(child);
+                        next.extend_from_slice(&chain);
+                        stack.push((next, blocked || children.behind(child)));
+                    }
+                }
+            }
+        }
+        tree.ax.retain(&handles.nodes());
+        if elements.is_empty() {
+            if let Some(e) = failed {
+                return Err(fault(e));
+            }
+            if query.window.is_some() && !window_found {
+                return Err(ProviderError::TargetGone);
+            }
+        }
+        Ok(FoundElements {
+            elements,
+            truncated,
+        })
+    }
+
+    /// The element `handle` names, as it is now, and its node.
+    pub(super) fn inspect(
+        &mut self,
+        app: &AppId,
+        handle: &ElementHandle,
+    ) -> Result<(ElementNode, AxNode), ProviderError> {
+        let pids = self.element_guard(app)?;
+        let Self {
+            backend, handles, ..
+        } = self;
+        let held = handles.get(handle).ok_or(ProviderError::TargetGone)?;
+        if held.app != *app || !pids.contains(&held.pid) {
+            return Err(ProviderError::TargetGone);
+        }
+        let ax = backend
+            .accessibility()
+            .ok_or(ProviderError::UnsupportedAction)?;
+        let mut tree = Tree::new(ax);
+        let info = tree.info(held.node).map_err(fault)?.clone();
+
+        // Up to the window it is in.
+        let mut chain = vec![held.node];
+        while let Some(parent) = tree.ax.parent(chain[chain.len() - 1]).map_err(fault)? {
+            if tree.info(parent).map_err(fault)?.role == "AXApplication" {
+                break;
+            }
+            if chain.len() > MAX_DEPTH || chain.contains(&parent) {
+                return Err(ProviderError::TargetGone);
+            }
+            chain.push(parent);
+        }
+        let window = chain[chain.len() - 1];
+        let windows = tree.ax.windows(held.pid).map_err(fault)?;
+        if !windows.contains(&window) {
+            return Err(ProviderError::TargetGone);
+        }
+
+        // Still shown by each ancestor, and behind nothing in any of them.
+        let mut blocked =
+            modal_window(&mut tree, held.pid, &windows).is_some_and(|m| m != Some(window));
+        for i in 1..chain.len() {
+            let children = tree.children(chain[i]).map_err(fault)?;
+            if !children.truncated && !children.nodes.contains(&chain[i - 1]) {
+                return Err(ProviderError::TargetGone);
+            }
+            blocked |= children.behind(chain[i - 1]);
+        }
+        if !is_secure(&info) {
+            let own = tree.children(held.node).map_err(fault)?;
+            blocked |= own.over.is_some() || own.unknown;
+        }
+
+        if print_of(&mut tree, &info, &chain) != held.print {
+            return Err(ProviderError::TargetGone);
+        }
+        let id =
+            window_id(&mut tree, held.pid, &windows, window).ok_or(ProviderError::TargetGone)?;
+        let node = describe(&mut tree, &info, &chain, id, blocked, handle.clone());
+        let element = held.node;
+        tree.ax.retain(&handles.nodes());
+        Ok((node, element))
+    }
+
+    pub(super) fn press_at(
+        &mut self,
+        app: &AppId,
+        handle: &ElementHandle,
+    ) -> Result<(), ProviderError> {
+        // Looked at again right before, so a dialog that just opened stops it.
+        let (node, element) = self.inspect(app, handle)?;
+        if node.secure {
+            return Err(ProviderError::SecureInput);
+        }
+        if !node.enabled || self.interrupted() {
+            return Err(ProviderError::TargetGone);
+        }
+        if !node.press {
+            return Err(ProviderError::UnsupportedAction);
+        }
+        let ax = self
+            .backend
+            .accessibility()
+            .ok_or(ProviderError::UnsupportedAction)?;
+        ax.press(element).map_err(effect_fault)
+    }
+
+    pub(super) fn set_value_at(
+        &mut self,
+        app: &AppId,
+        handle: &ElementHandle,
+        value: &str,
+    ) -> Result<(), ProviderError> {
+        let (node, element) = self.inspect(app, handle)?;
+        if node.secure {
+            return Err(ProviderError::SecureInput);
+        }
+        if !node.enabled || self.interrupted() {
+            return Err(ProviderError::TargetGone);
+        }
+        if !node.set_value {
+            return Err(ProviderError::UnsupportedAction);
+        }
+        let ax = self
+            .backend
+            .accessibility()
+            .ok_or(ProviderError::UnsupportedAction)?;
+        ax.set_value(element, value).map_err(effect_fault)?;
+        // An application may accept the call and keep or reformat the old value: only the
+        // value read back says it was replaced.
+        match ax.value(element) {
+            Some(AxValue::Text(now)) if now == value => Ok(()),
+            _ => Err(ProviderError::FailedAfterStart),
+        }
+    }
+
+    /// True when `app` is in front or was a moment ago, or the person's pointer is on one of
+    /// its windows while they are using the mouse or keyboard, and when this cannot be told.
+    pub(super) fn person_is_using(&mut self, app: &AppId) -> bool {
+        let idle = self.backend.seconds_since_human_input();
+        let cursor = self.backend.cursor();
+        let Some(ax) = self.backend.accessibility() else {
+            return true;
+        };
+        let pids = ax.pids(app);
+        let front = ax.front_pids();
+        if pids.is_empty() || front.is_empty() {
+            return true;
+        }
+        if pids
+            .iter()
+            .any(|&pid| front.contains(&pid) || ax.front_within(pid, PERSON_RECENT))
+        {
+            return true;
+        }
+        let (Some(idle), Some(at)) = (idle, cursor) else {
+            return true;
+        };
+        if idle >= PERSON_RECENT.as_secs_f64() {
+            return false;
+        }
+        pids.iter().any(|&pid| match ax.screen_windows(pid) {
+            None => true,
+            Some(windows) => windows.iter().any(|w| {
+                let b = w.bounds;
+                at.x >= b.x as f64
+                    && at.y >= b.y as f64
+                    && at.x < b.x as f64 + f64::from(b.width)
+                    && at.y < b.y as f64 + f64::from(b.height)
+            }),
+        })
+    }
+}

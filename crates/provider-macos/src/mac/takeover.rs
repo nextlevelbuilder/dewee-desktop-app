@@ -12,6 +12,9 @@
 //! (`kCGEventTapDisabledByUserInput`), and tells the callback. `CGEventTapEnable` turns it
 //! on again in both cases. Without it no event arrives, although the thread still runs.
 //!
+//! The same thread notes which application is in front a few times a second, so that one the
+//! person has just left still counts as theirs.
+//!
 //! When the person takes Accessibility back, the tap may still say it is on although no
 //! event arrives, so the watch asks for the permission too, and ends without it.
 
@@ -25,12 +28,36 @@ use objc2_core_graphics::{
     CGEvent, CGEventField, CGEventMask, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
     CGEventTapProxy, CGEventType,
 };
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// When each process was last seen in front.
+#[derive(Debug, Default)]
+pub(super) struct FrontLog(Mutex<HashMap<i32, Instant>>);
+
+impl FrontLog {
+    fn note(&self, pid: i32) {
+        let mut seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        seen.retain(|_, at| now.duration_since(*at) < Duration::from_secs(60));
+        seen.insert(pid, now);
+    }
+
+    /// True when `pid` was seen in front within the last `within`.
+    pub(super) fn within(&self, pid: i32, within: Duration) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&pid)
+            .is_some_and(|at| at.elapsed() < within)
+    }
+}
 
 /// A unique non-zero `CGEventField::EventSourceUserData` tag for one [`System`](super::System)
 /// instance so the tap tells this backend's synthetic events apart from hardware input
@@ -146,7 +173,7 @@ impl Watch {
     /// Starts watching human input on a dedicated thread, or returns `None` when
     /// Accessibility is not granted or the event tap could not be created. Never prompts
     /// for a permission.
-    pub fn start(own_tag: i64) -> Option<Self> {
+    pub fn start(own_tag: i64, front: Arc<FrontLog>) -> Option<Self> {
         if !trusted() {
             return None;
         }
@@ -217,6 +244,11 @@ impl Watch {
                     if !trusted() {
                         break;
                     }
+                    objc2::rc::autoreleasepool(|_| {
+                        if let Some(pid) = super::ax::frontmost_pid() {
+                            front.note(pid);
+                        }
+                    });
                     // In case the tap was turned off and the callback was not told.
                     if !CGEvent::tap_is_enabled(&port) {
                         thread_state.log.turned_off(|| turn_on(&port));
