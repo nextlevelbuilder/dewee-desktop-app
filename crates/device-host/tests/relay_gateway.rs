@@ -16,7 +16,6 @@ use dewee_desktop_control::{
     BackgroundReason, BackgroundSupport, Bounds, Clock, DesktopProvider, DisplayId, DisplayInfo,
     FakeProvider, Hook, LiveDisplays, LiveTakeover, TakeoverSupport,
 };
-use dewee_device_broker::StopLane;
 use dewee_device_broker::{LaneState, CONSENT_TTL_MS, MAX_CONSENTS};
 use dewee_device_host::broker::StopSwitch;
 use dewee_device_host::host::{run, spawn_reader, Event, Exit, HostOptions, ProviderSetup};
@@ -3486,6 +3485,8 @@ fn input_is_held_while_the_host_shows_another_brokers_prompt() {
 
 #[test]
 fn a_revoke_from_the_gateway_ends_the_command_that_is_running() {
+    use dewee_device_broker::StopLane;
+
     let lane: Arc<OnceLock<Arc<StopLane>>> = Arc::default();
     let interrupted = Arc::new(AtomicBool::new(false));
     let (running, started) = mpsc::channel::<()>();
