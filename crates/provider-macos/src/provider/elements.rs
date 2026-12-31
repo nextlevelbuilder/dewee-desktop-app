@@ -305,7 +305,7 @@ impl Children {
 /// itself with its own dialog, which no window shows and which blocks nothing but what
 /// shares its parent.
 struct Page {
-    /// Its dialogs that are, or may be, modal.
+    /// Its dialogs, and whatever else says it is modal.
     dialogs: Vec<AxNode>,
     /// It is still loading, or part of it was not read: that part may be such a dialog.
     unread: bool,
@@ -318,13 +318,14 @@ impl Page {
     }
 }
 
-/// A dialog that does not say it is not modal counts as modal.
+/// Every dialog of a page counts as modal, whatever its `AXModal` says: Chrome answers
+/// false for a dialog the page marks modal, and Safari does not say.
 fn may_be_modal(info: &AxInfo) -> bool {
-    let dialog = matches!(
-        info.subrole.as_str(),
-        "AXApplicationDialog" | "AXApplicationAlertDialog"
-    );
-    info.modal || (dialog && !info.nonmodal)
+    info.modal
+        || matches!(
+            info.subrole.as_str(),
+            "AXApplicationDialog" | "AXApplicationAlertDialog"
+        )
 }
 
 /// Reads all of the web content under `area`, until `deadline`.

@@ -193,7 +193,6 @@ fn info_of(element: &AXUIElement) -> Result<AxInfo, AxFault> {
         url_scheme,
         enabled: flag_of(enabled).unwrap_or(true),
         modal: flag_of(modal).unwrap_or(false),
-        nonmodal: flag_of(modal) == Some(false),
         busy: flag_of(busy).unwrap_or(false),
         protected: flag_of(protected).unwrap_or(false),
         frame: frame_of(position, size),

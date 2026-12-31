@@ -563,18 +563,18 @@ fn web_page() -> FakeTree {
 
 /// A dialog inside a wrapper of its own, the usual place a page puts one: it shares no
 /// parent with what it covers.
-fn dialog_in_a_wrapper(t: &mut FakeTree, subrole: &str, modal: bool, nonmodal: bool) {
+fn dialog_in_a_wrapper(t: &mut FakeTree, subrole: &str, modal: bool) {
     t.add(3, 7, info("AXGroup", "portal"));
     let dialog = t.add(7, 8, info("AXGroup", "Sure?"));
     dialog.info.subrole = subrole.into();
     dialog.info.modal = modal;
-    dialog.info.nonmodal = nonmodal;
     t.button(8, 9, "OK");
 }
 
 #[test]
 fn a_page_s_own_dialog_blocks_the_whole_page_and_only_the_page() {
-    // Modal as it says; or a dialog that does not say it is not.
+    // Modal as it says; or a dialog, whatever it says: a browser answers that one the
+    // page marks modal is not.
     for (subrole, modal) in [
         ("", true),
         ("AXApplicationDialog", false),
@@ -585,7 +585,7 @@ fn a_page_s_own_dialog_blocks_the_whole_page_and_only_the_page() {
         let (buy, note) = (named(&found, "Buy"), named(&found, "Note"));
         assert!(buy.enabled);
 
-        dialog_in_a_wrapper(tree(&mut p), subrole, modal, false);
+        dialog_in_a_wrapper(tree(&mut p), subrole, modal);
         let found = find(&mut p);
         assert!(!named(&found, "Buy").enabled, "{subrole}");
         assert!(named(&found, "OK").enabled, "{subrole}");
@@ -601,9 +601,9 @@ fn a_page_s_own_dialog_blocks_the_whole_page_and_only_the_page() {
         assert!(tree(&mut p).pressed.is_empty() && tree(&mut p).set.is_empty());
     }
 
-    // A dialog that says it is not modal, such as a notice beside the page, blocks nothing.
+    // Anything else in a wrapper of its own blocks nothing.
     let mut t = web_page();
-    dialog_in_a_wrapper(&mut t, "AXApplicationDialog", false, true);
+    dialog_in_a_wrapper(&mut t, "AXApplicationGroup", false);
     let mut p = provider(t);
     let buy = named(&find(&mut p), "Buy");
     p.press_element(&app(), &buy.handle).unwrap();

@@ -108,8 +108,8 @@ fn dialogs(app: &AppId) -> String {
         areas += usize::from(info.role == "AXWebArea");
         if info.modal || info.subrole.contains("Dialog") {
             found.push(format!(
-                "{}/{} modal={} says not modal={}",
-                info.role, info.subrole, info.modal, info.nonmodal
+                "{}/{} AXModal={}",
+                info.role, info.subrole, info.modal
             ));
         }
         let count = ax.child_count(node).unwrap_or(0).min(500);
@@ -172,7 +172,20 @@ fn nothing_over_it(e: &mut Elements) -> Result<String, String> {
     if !note.set_value {
         return Ok("pressed; the browser offers no way to set a field's text".into());
     }
-    e.quietly("elements.set_value", with_value(&note, VIETNAMESE_NFD))?;
+    if let Err(why) = e.quietly("elements.set_value", with_value(&note, VIETNAMESE_NFD)) {
+        // Told as not seen to have happened, which is what the provider answers for a
+        // field that does not then read as it was set.
+        want(why.ends_with("OutcomeUnknown"), why.clone())?;
+        let held = match e.quietly("elements.read", on(&note))? {
+            ActionOutput::Element(read) => read.value,
+            other => return Err(format!("unexpected {other:?}")),
+        };
+        return Ok(format!(
+            "pressed; a new field value was answered as an unknown outcome, the field then \
+             reading {held:?} ({} characters sent)",
+            VIETNAMESE_NFD.chars().count()
+        ));
+    }
     match e.quietly("elements.read", on(&note))? {
         ActionOutput::Element(read) => want(
             read.value.as_deref() == Some(VIETNAMESE_NFD),
