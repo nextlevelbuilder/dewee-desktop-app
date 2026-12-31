@@ -18,8 +18,9 @@
 .cu-access {
   flex: 1 1 100%;
   list-style: none;
-  margin: 0;
-  padding: 0;
+  /* Room for a button's focus ring, which a scrolling box would otherwise cut. */
+  margin: -4px;
+  padding: 4px;
   display: flex;
   flex-direction: column;
   gap: 6px;
