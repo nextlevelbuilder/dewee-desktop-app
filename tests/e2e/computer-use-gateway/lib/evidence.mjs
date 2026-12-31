@@ -19,6 +19,11 @@ export function removeSecrets(dir, secrets) {
 
 /** How many colours an 8-bit RGB or RGBA PNG shows, counted up to 16. */
 export function colours(png) {
+  return palette(png, 16).size;
+}
+
+/** The colours it shows, as 0xRRGGBB, reading no further row once it has `most`. */
+export function palette(png, most) {
   const width = png.readUInt32BE(16);
   const height = png.readUInt32BE(20);
   const [depth, type, , , interlace] = png.subarray(24, 29);
@@ -32,7 +37,7 @@ export function colours(png) {
   const stride = width * bytes;
   let above = Buffer.alloc(stride);
   const seen = new Set();
-  for (let y = 0; y < height && seen.size < 16; y++) {
+  for (let y = 0; y < height && seen.size < most; y++) {
     const filter = rows[y * (stride + 1)];
     const row = Buffer.from(rows.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1)));
     for (let i = 0; i < stride; i++) {
@@ -47,5 +52,5 @@ export function colours(png) {
     for (let i = 0; i < stride; i += bytes) seen.add(row.readUIntBE(i, 3));
     above = row;
   }
-  return seen.size;
+  return seen;
 }

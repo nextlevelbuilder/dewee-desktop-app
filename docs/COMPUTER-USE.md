@@ -192,6 +192,7 @@ Not part of this stage: a picture of a window on Wayland, pointer or keyboard in
 - **The broker never takes a screen region.** The picture is made from the window's own content, so whatever lies over the window is not in it. When a system cannot do that, the action is refused; nothing falls back to the screen.
 - **Bound to the window.** Before and after a picture the broker binds the window to its owning process, that process's start time and the window handle. A recycled process id or handle, a window that changed hands, or one that is no longer the application's is `target_unavailable`.
 - **Refused:** a minimised, hidden or hung window, one that renders as a single colour (a blank window is one), a locked screen, a permission prompt, Dewee's own windows and whatever application rules deny.
+- A picture holds whatever the window shows, as a screen capture does. The element actions' rule that a password field is never read does not reach pixels: a password the application shows in clear text is in the picture.
 - The picture is held in memory only, is not written to disk or a log, and is bounded like a capture (JPEG at lower quality, then narrower, when it is too large).
 - A Gateway from before `elements.capture` refuses a capability declaration that names it. The broker then declares again without it, and everything else works as before.
 
@@ -207,7 +208,7 @@ CI runs the privacy gate of each system: another process covers the window in a 
 
 ### What each provider implements next
 
-These methods are on `DesktopProvider` (`crates/desktop-control/src/provider.rs`) with defaults that offer nothing. The beta binary's Linux and Windows wrappers in `crates/device-host/src/main.rs` already pass them through.
+These methods are on `DesktopProvider` (`crates/desktop-control/src/provider.rs`) with defaults that offer nothing, except the two for pictures, which every provider and wrapper must write. The beta binary's Linux and Windows wrappers in `crates/device-host/src/main.rs` pass them all through.
 
 A web page can block itself with a dialog of its own, which no window shows. Inside a web area (in any application, not only a browser) the whole area is read before an element is acted on: a dialog, whether or not it says it is modal (Chrome answers that one the page marks modal is not, and Safari does not say), leaves only its own content enabled on that page, so a notice or chat window that is a dialog blocks the rest of the page until it is closed, and a page that is loading or cannot be read in full has nothing enabled. A page that covers itself with an overlay that is not marked as a dialog cannot be told from an ordinary one.
 
