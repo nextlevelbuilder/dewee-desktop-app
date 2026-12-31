@@ -174,6 +174,8 @@ Not part of this stage: a picture of the application's window, per-window, tab o
 
 All seven methods are on `DesktopProvider` (`crates/desktop-control/src/provider.rs`) with defaults that offer nothing. The beta binary's Linux and Windows wrappers in `crates/device-host/src/main.rs` already pass them through.
 
+A handle names one object, not a position in the tree: when the object is gone the provider answers `TargetGone`, never whatever took its place. An element behind a modal dialog or sheet is reported as not enabled and is not acted on, even where the accessibility interface would still reach it. A secure field's value is never read, in any method.
+
 | Method | Contract |
 |---|---|
 | `background_support()` | The actions that work on this system (`find` and `read` at least, or none with a reason), OS version and build, session and compositor. No effect and no permission prompt |

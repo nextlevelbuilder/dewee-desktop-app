@@ -899,6 +899,118 @@ fn waiting_background_commands_run_in_order_within_the_queue_bound_and_honour_a_
 }
 
 #[test]
+fn a_waiting_command_sent_again_after_its_cancel_still_does_not_run() {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (holding, is_holding) = std::sync::mpsc::channel::<()>();
+    let mut provider = FakeProvider::with_background();
+    // The second command is held in the provider with the third waiting behind it.
+    provider.element_preflights_before_hook = 1;
+    provider.during_element_preflight = Some(Hook(Box::new(move || {
+        let _ = holding.send(());
+        let _ = held.recv_timeout(WAIT);
+    })));
+    let (mut broker, _gateway, mut peer, _key) = attached(provider);
+    background_grant(&mut broker, &mut peer);
+    let find = |id: &str| element_command(id, FIXTURE_APP, "elements.find", json!({}));
+    for id in ["q-1", "q-2", "q-3"] {
+        peer.event("computer.command", find(id));
+    }
+    is_holding.recv_timeout(WAIT).expect("the second command");
+    peer.event(
+        "computer.command.cancel",
+        json!({"command_id": "q-3", "code": "cancelled"}),
+    );
+    peer.event("computer.command", find("q-3"));
+    // Both are with the broker before the held command goes on.
+    peer.pump(Duration::from_millis(300));
+    release.send(()).unwrap();
+    let mut results = Vec::new();
+    while results.len() < 3 {
+        let frame = peer.next_request();
+        peer.ok(&frame, json!({}));
+        if frame["method"] == "computer.command.result" {
+            let params = &frame["params"];
+            let code = params["outcome"]["code"].as_str().unwrap_or("succeeded");
+            results.push(format!("{} {code}", params["command_id"].as_str().unwrap()));
+        }
+    }
+    assert_eq!(results, ["q-1 succeeded", "q-2 succeeded", "q-3 cancelled"]);
+    peer.pump(Duration::from_millis(300));
+    assert!(
+        !peer
+            .requests
+            .iter()
+            .any(|r| r["method"] == "computer.command.result"),
+        "{:?}",
+        peer.requests
+    );
+    broker.finish();
+}
+
+#[test]
+fn the_workspace_policy_and_its_rules_reach_element_actions() {
+    let find = || element_command("c-find", FIXTURE_APP, "elements.find", json!({}));
+    let press = || {
+        element_command(
+            "c-press",
+            "window:fixture-1",
+            "elements.press",
+            json!({"window_id": "fixture-1", "element_id": "el-unknown"}),
+        )
+    };
+    // `input: ask` covers pressing and not looking; a rule on the granted application
+    // covers both.
+    let app_rule = json!([{"effect": "ask", "resource": "app:Dev.Dewee.Fixture"}]);
+    for (input, rules, found) in [
+        ("ask", None, "succeeded"),
+        ("allow", Some((EPOCH, app_rule)), "approval_required"),
+    ] {
+        let (mut broker, _gateway, mut peer, _key) =
+            attached_providing(FakeProvider::with_background(), effects(input), rules);
+        background_grant(&mut broker, &mut peer);
+        let outcome = run_command(&mut peer, find());
+        let code = outcome["code"].as_str().unwrap_or("succeeded");
+        assert_eq!(code, found, "{outcome}");
+        if input == "ask" {
+            let element = &outcome["output"]["elements"][0]["element_id"];
+            let mut cmd = press();
+            cmd["args"]["element_id"] = element.clone();
+            refused(&run_command(&mut peer, cmd), "approval_required");
+        }
+        broker.finish();
+    }
+}
+
+#[test]
+fn a_background_request_the_workspace_denies_is_never_shown() {
+    let screen_denied = json!({"screen": "deny", "input": "allow", "clipboard_read": "allow",
+                               "clipboard_write": "allow", "files_read": "allow",
+                               "files_write": "ask"});
+    for (policy, rules) in [
+        (effects("deny"), None),
+        (screen_denied, None),
+        (
+            effects("allow"),
+            Some((EPOCH, json!([{"effect": "deny", "resource": FIXTURE_APP}]))),
+        ),
+    ] {
+        let (mut broker, _gateway, mut peer, _key) =
+            attached_providing(FakeProvider::with_background(), policy, rules);
+        peer.event("computer.grant.request", background_request("req-denied"));
+        peer.event(
+            "computer.grant.request",
+            json!({"device_id": DEVICE, "request_id": "req-allowed", "agent_id": "agent-1",
+                   "agent_name": "Research assistant", "session_id": "sess-1",
+                   "mode": {"access": "control", "presence": "foreground"},
+                   "resource": "desktop:dev-1", "actions": ["clipboard.write"]}),
+        );
+        let prompt = broker.expect(&mut Some(&mut peer), |l| l["type"] == "consent_request");
+        assert_eq!(prompt["request_id"], "req-allowed");
+        broker.finish();
+    }
+}
+
+#[test]
 fn attach_heartbeat_consent_and_a_command_run_through_the_relay() {
     let (mut broker, _gateway, mut peer, _key) = attached(FakeProvider::default());
     // Heartbeats keep coming while attached.
@@ -2761,7 +2873,15 @@ fn attached_with_rules(
     policy: Value,
     rules: Option<(u64, Value)>,
 ) -> (Broker, Gateway, Peer, VerifyingKey) {
-    let mut broker = Broker::start(FakeProvider::default());
+    attached_providing(FakeProvider::default(), policy, rules)
+}
+
+fn attached_providing(
+    provider: FakeProvider,
+    policy: Value,
+    rules: Option<(u64, Value)>,
+) -> (Broker, Gateway, Peer, VerifyingKey) {
+    let mut broker = Broker::start(provider);
     let key = broker.public_key();
     let gateway = Gateway::new();
     broker.connect(&gateway.url());

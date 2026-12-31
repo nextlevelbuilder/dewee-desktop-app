@@ -185,6 +185,8 @@ pub struct FakeProvider {
     /// Run by the next `preflight_elements`, once: a test holds it to model a slow call
     /// into the OS.
     pub during_element_preflight: Option<Hook>,
+    /// How many `preflight_elements` calls pass before `during_element_preflight` runs.
+    pub element_preflights_before_hook: usize,
     /// Encoded size in bytes of a capture of `width` by `height` pixels in a format at a
     /// JPEG quality (100 for the first encoding); tests replace it to model large displays.
     pub encoded_size: fn(ImageFormat, u32, u32, u8) -> usize,
@@ -298,6 +300,7 @@ impl Default for FakeProvider {
             stop_during_preflight: None,
             stop_during_recapture: None,
             during_element_preflight: None,
+            element_preflights_before_hook: 0,
             encoded_size: |_, _, _, _| 64,
             recaptures: Vec::new(),
             background: BackgroundSupport::unsupported(BackgroundReason::NotImplemented),
@@ -751,8 +754,13 @@ impl DesktopProvider for FakeProvider {
     }
 
     fn preflight_elements(&mut self, _app: &AppId) -> Result<(), ProviderError> {
-        if let Some(Hook(during)) = self.during_element_preflight.take() {
-            during();
+        match self.element_preflights_before_hook.checked_sub(1) {
+            Some(left) => self.element_preflights_before_hook = left,
+            None => {
+                if let Some(Hook(during)) = self.during_element_preflight.take() {
+                    during();
+                }
+            }
         }
         if let Some(lane) = self.stop_during_preflight.take() {
             lane.stop();

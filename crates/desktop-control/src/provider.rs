@@ -507,6 +507,11 @@ pub trait DesktopProvider {
     /// Each refuses Dewee Desktop's own windows ([`ProviderError::OwnWindow`]), OS
     /// permission prompts and the lock screen, and acts only on elements of `app`. The
     /// session calls them only after its grant, policy and stop checks.
+    ///
+    /// An [`ElementHandle`] names one object, not a place: once that object is gone the
+    /// provider answers [`ProviderError::TargetGone`], never whatever took its position. An
+    /// element that a modal dialog or sheet blocks is reported as not enabled and is not
+    /// acted on, although the accessibility interface would still reach it.
     fn background_support(&self) -> BackgroundSupport {
         BackgroundSupport::unsupported(BackgroundReason::NotImplemented)
     }

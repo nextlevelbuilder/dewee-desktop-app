@@ -738,6 +738,16 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             Ok(Inbound::Repeat(message)) => relay.send(session, Outbound::Device(message)),
             Ok(Inbound::Fresh(pending)) => {
                 let cmd = pending.command();
+                // The same command sent again while it waits is acknowledged and runs only
+                // once. This comes before the cancel check, so a cancel stays with the
+                // waiting command instead of being spent on the second copy.
+                if self
+                    .queue
+                    .waits(|q| q.pending.command().command_id == cmd.command_id)
+                {
+                    relay.send(session, Outbound::Device(pending.ack().clone()));
+                    return Ok(());
+                }
                 if relay.take_cancelled(&cmd.command_id) {
                     let message = self.broker.cancel_command(pending);
                     relay.send(session, Outbound::Device(message));
@@ -746,13 +756,6 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 relay.send(session, Outbound::Device(pending.ack().clone()));
                 if !is_elements_command(cmd) {
                     return self.run_one(Queued { session, pending });
-                }
-                // The same command sent again while it waits still runs only once.
-                if self
-                    .queue
-                    .waits(|q| q.pending.command().command_id == cmd.command_id)
-                {
-                    return Ok(());
                 }
                 let control = action_access(cmd.action.as_str()) == Some(Access::Control);
                 let lock = Lock::application(&cmd.resource, control);
