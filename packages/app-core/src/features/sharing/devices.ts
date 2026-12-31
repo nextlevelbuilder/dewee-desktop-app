@@ -7,7 +7,8 @@ import { UnreadableReplyError } from "../../shared/read-failure";
  * broker_version, last_seen_at, state}]}`, the person's own active devices, newest first. The
  * served rows say nothing about OS permissions, desktop control or grant counts; those fields
  * and the camelCase spellings are read only for this client's labelled demo rows. A desktop row
- * of an online computer may also carry `background_actions` and `background_reason`. Fields are
+ * of an online computer may also carry `background_actions` and `background_reason`, whether it is
+ * paused or stopped (`control_state`) and counts of what is running and waiting there. Fields are
  * read defensively from `unknown`; a fact the payload does not state stays `undefined`
  * ("unknown") instead of being guessed, and an unrecognised envelope is an error, never
  * an empty list. The Gateway and the Device Broker stay authoritative.
@@ -36,8 +37,23 @@ export interface DeviceView {
   backgroundActions?: string[];
   /** Why it runs none, or "not_reported" when its app does not say. undefined: not reported. */
   backgroundReason?: string;
+  /** Paused or stopped by the person on that computer. undefined: running, or not reported. */
+  held?: "paused" | "stopped";
+  /** What the computer is doing and what waits there. Only counts above zero are kept. */
+  activity?: DeviceActivity;
   /** undefined: grant state not reported. */
   activeGrants?: number;
+}
+
+export interface DeviceActivity {
+  /** Actions running now. */
+  running?: number;
+  /** Actions waiting their turn. */
+  queued?: number;
+  /** Actions waiting for the person to approve them on that computer. */
+  approvals?: number;
+  /** Requests for access waiting for the person's answer on that computer. */
+  accessRequests?: number;
 }
 
 /** The server answered `browser.device.list`, but not in a shape this client understands. */
@@ -97,6 +113,22 @@ function toActiveGrants(raw: Record<string, unknown>): number | undefined {
   return states.filter((s) => s === "active").length;
 }
 
+const ACTIVITY_FIELDS: Record<keyof DeviceActivity, string> = {
+  running: "running_actions",
+  queued: "queued_actions",
+  approvals: "pending_approvals",
+  accessRequests: "pending_access_requests",
+};
+
+function toActivity(raw: Record<string, unknown>): DeviceActivity | undefined {
+  const activity: DeviceActivity = {};
+  for (const [key, field] of Object.entries(ACTIVITY_FIELDS) as [keyof DeviceActivity, string][]) {
+    const n = num(raw[field]);
+    if (n !== undefined && Number.isInteger(n) && n > 0) activity[key] = n;
+  }
+  return Object.keys(activity).length > 0 ? activity : undefined;
+}
+
 export function toDeviceView(raw: unknown): DeviceView | null {
   if (!isRecord(raw)) return null;
   const id = toId(raw.id);
@@ -105,6 +137,7 @@ export function toDeviceView(raw: unknown): DeviceView | null {
   const kind = raw.kind === "browser" || raw.kind === "desktop" ? raw.kind : undefined;
   const caps = isRecord(raw.capabilities) ? raw.capabilities : {};
   const perms = Array.isArray(raw.permissions) ? raw.permissions.filter((p): p is string => typeof p === "string" && p !== "") : [];
+  const activity = toActivity(raw);
   return {
     id,
     name,
@@ -120,6 +153,8 @@ export function toDeviceView(raw: unknown): DeviceView | null {
       ? { backgroundActions: raw.background_actions.filter((a): a is string => typeof a === "string" && a !== "") }
       : {}),
     ...(str(raw.background_reason) ? { backgroundReason: str(raw.background_reason) } : {}),
+    ...(raw.control_state === "paused" || raw.control_state === "stopped" ? { held: raw.control_state } : {}),
+    ...(activity ? { activity } : {}),
     activeGrants: toActiveGrants(raw),
   };
 }

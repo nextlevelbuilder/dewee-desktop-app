@@ -1,8 +1,19 @@
+import { RpcError } from "@dewee/core";
 import { onlineManager, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAvailability, useRuntime } from "../../runtime";
 import { readRequest, useReadRetry } from "../../shared/read-retry";
 import { useSession } from "../../shell/session";
-import { deviceRevokeAnswer, shouldLoadDevices, toDeviceList } from "./devices";
+import { type DeviceList, deviceRevokeAnswer, shouldLoadDevices, toDeviceList } from "./devices";
+
+/** How often an open list of devices is read again while one of its computers is online. */
+export const DEVICES_LIVE_RECHECK_MS = 15_000;
+
+/** Only an online computer reports what waits on it; a list without one is not polled. */
+function recheckOnlineComputers(query: { state: { data?: DeviceList; error: unknown } }): number | false {
+  if (!query.state.data?.devices.some((d) => d.kind === "desktop" && d.online === true)) return false;
+  const wait = query.state.error instanceof RpcError ? (query.state.error.retryAfterMs ?? 0) : 0;
+  return Math.max(DEVICES_LIVE_RECHECK_MS, wait);
+}
 
 /** The cache key of one scope's device list: connection kind, workspace and principal. */
 function devicesKey(kind: string, workspaceId: string | null, principalId: string | null) {
@@ -16,8 +27,11 @@ function devicesKey(kind: string, workspaceId: string | null, principalId: strin
  * (The runtime exposes no server identity yet; that is an integrator request.)
  * Retries follow the shared read rule (`useReadRetry`); an offline read fails with a retry
  * instead of waiting without a word.
+ *
+ * `live` is for the screen that shows what each computer is doing: the list is read again on a
+ * timer while the page is visible and an online computer is in it, and when the page is shown again.
  */
-export function useDevices() {
+export function useDevices({ live = false }: { live?: boolean } = {}) {
   const { transport, demo } = useRuntime();
   const availability = useAvailability("devices");
   const workspaceId = useSession((s) => s.workspace?.id ?? null);
@@ -30,6 +44,7 @@ export function useDevices() {
     enabled,
     networkMode: "always",
     refetchOnReconnect: true,
+    ...(live ? { refetchInterval: recheckOnlineComputers, refetchIntervalInBackground: false, refetchOnWindowFocus: true } : {}),
     ...useReadRetry(queryKey),
   });
   return { ...query, queryKey, enabled, allowed: shouldLoadDevices(availability, demo) };

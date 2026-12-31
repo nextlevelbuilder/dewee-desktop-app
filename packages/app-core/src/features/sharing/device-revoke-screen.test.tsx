@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 
 import { type CapabilityMap, type ClientMethod, type FixtureHandler, NoAnswerError, RpcError } from "@dewee/core";
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { lazy } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Gate } from "../../app";
 import Devices from "../../screens/devices";
 import { createDeviceHandlers } from "./demo";
 import { registerScreenTestEnv, setup } from "./screen-test-utils";
+import { DEVICES_LIVE_RECHECK_MS } from "./use-devices";
 
 registerScreenTestEnv();
 
@@ -110,6 +111,73 @@ describe("Why a computer lacks background actions", () => {
     const row = async (title: string) => (await screen.findByText(title)).closest("li")!;
     expect((await row("Tux · Linux")).textContent).toContain("no accessibility service running");
     expect((await row("Apple · macOS")).textContent).toContain("the accessibility permission is missing");
+  });
+});
+
+describe("What a computer is doing and what waits there", () => {
+  const computer = (name: string, extra: Record<string, unknown>) => ({
+    kind: "desktop",
+    id: `${name}-id`,
+    name,
+    platform: "macos",
+    broker_version: "0.4.1",
+    last_seen_at: null,
+    state: "online",
+    ...extra,
+  });
+  const row = async (name: string) => (await screen.findByText(`${name} · macOS`)).closest("li")!;
+  const busy = { running_actions: 1, queued_actions: 2, pending_approvals: 1, pending_access_requests: 2 };
+
+  it("says what waits for the person, what runs and what waits its turn, only for an online computer", async () => {
+    open(
+      {},
+      {
+        devices: [
+          computer("Busy", busy),
+          computer("Held", { control_state: "stopped" }),
+          computer("Quiet", { control_state: "running" }),
+          computer("Away", { state: "offline", control_state: "paused", ...busy }),
+        ],
+      },
+    );
+    const text = (await row("Busy")).textContent;
+    expect(text).toContain("2 requests for access are waiting for an answer on that computer.");
+    expect(text).toContain("1 action is waiting for approval on that computer.");
+    expect(text).toContain("An agent is doing something there now.");
+    expect(text).toContain("2 more actions are waiting their turn.");
+    expect((await row("Held")).textContent).toContain("Stopped on that computer.");
+    for (const name of ["Quiet", "Away"]) {
+      expect((await row(name)).textContent).not.toMatch(/waiting|Paused|Stopped|doing something/);
+    }
+  });
+
+  it("says it in Vietnamese", async () => {
+    open({}, { locale: "vi", devices: [computer("Cu", { control_state: "paused", pending_approvals: 2 })] });
+    expect(await screen.findByText("2 thao tác đang chờ được duyệt trên máy đó.")).toBeTruthy();
+    expect(screen.getByText(/^Đang tạm dừng trên máy đó/)).toBeTruthy();
+  });
+
+  it("reads the list again on a timer while a computer is online, and not otherwise", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let pending = 1;
+      const online = open({
+        "browser.device.list": () => ({ devices: [computer("Busy", pending ? { pending_approvals: pending } : {})] }),
+      });
+      expect(await screen.findByText("1 action is waiting for approval on that computer.")).toBeTruthy();
+      pending = 0;
+      await act(() => vi.advanceTimersByTimeAsync(DEVICES_LIVE_RECHECK_MS));
+      await waitFor(() => expect(screen.queryByText(/waiting for approval/)).toBeNull());
+      expect(calls(online.request, "browser.device.list")).toHaveLength(2);
+      cleanup();
+
+      const offline = open({}, { devices: [computer("Away", { state: "offline" })] });
+      expect(await screen.findByText("Away · macOS")).toBeTruthy();
+      await act(() => vi.advanceTimersByTimeAsync(DEVICES_LIVE_RECHECK_MS * 3));
+      expect(calls(offline.request, "browser.device.list")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

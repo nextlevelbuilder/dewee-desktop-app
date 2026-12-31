@@ -39,6 +39,26 @@ function detailLine(d: DeviceView, t: T, locale: Locale): string {
   return parts.join(" · ");
 }
 
+/**
+ * What the computer says it is doing and what waits there for its person, one sentence each.
+ * Only an online computer says so.
+ */
+function activityLines(d: DeviceView, t: T): { key: string; text: string; needsPerson: boolean }[] {
+  if (d.kind !== "desktop" || d.online !== true) return [];
+  const lines: { key: string; text: string; needsPerson: boolean }[] = [];
+  const add = (key: keyof typeof devicesMessages.en, needsPerson: boolean, count?: number) =>
+    lines.push({ key, text: t(key, count === undefined ? undefined : { count }), needsPerson });
+  const count = (one: keyof typeof devicesMessages.en, many: keyof typeof devicesMessages.en, n: number, needsPerson: boolean) =>
+    add(n === 1 ? one : many, needsPerson, n);
+  const { running, queued, approvals, accessRequests } = d.activity ?? {};
+  if (d.held) add(d.held === "paused" ? "heldPaused" : "heldStopped", true);
+  if (accessRequests) count("accessRequestsOne", "accessRequestsMany", accessRequests, true);
+  if (approvals) count("approvalsOne", "approvalsMany", approvals, true);
+  if (running) add("workingNow", false);
+  if (queued) count("actionsWaitingOne", "actionsWaitingMany", queued, false);
+  return lines;
+}
+
 function statusLabel(status: NonNullable<ReturnType<typeof deviceStatus>>, t: T): string {
   if (status.kind === "grants") return t(status.count === 1 ? "grantsOne" : "grantsMany", { count: status.count });
   return t(status.kind);
@@ -84,6 +104,11 @@ function DeviceRow({
           {os ? ` · ${os}` : ""}
         </b>
         <div className="small muted">{detailLine(device, t, locale)}</div>
+        {activityLines(device, t).map((line) => (
+          <div key={line.key} className={line.needsPerson ? "small" : "small muted"}>
+            {line.text}
+          </div>
+        ))}
         {gapMessage && <div className="small muted">{t(`background_${gapMessage}`)}</div>}
         {noGrants && (
           <div id={noGrantsId} className="small muted">
@@ -162,9 +187,10 @@ function DeviceRemove({
  */
 export function DeviceList({ reasonId }: { reasonId: string }) {
   const t = useT(devicesMessages);
-  const list = useDevices();
-  const grants = useDeviceGrants(list.data !== undefined);
   const [removing, setRemoving] = useState<DeviceView | null>(null);
+  // No timed re-read under an open dialog: its Try again follows the read its own answer asks for.
+  const list = useDevices({ live: removing === null });
+  const grants = useDeviceGrants(list.data !== undefined);
   // Stable, so the dialog keeps focus while it is open.
   const close = useRef(() => setRemoving(null)).current;
   const wasOpen = useRef(false);
