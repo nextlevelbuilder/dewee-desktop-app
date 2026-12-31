@@ -63,6 +63,15 @@ pub(super) struct TestBackend {
     pub(super) prompt: bool,
     /// After this many posted events, a permission prompt comes up.
     prompt_after: Option<usize>,
+    /// After this many posted events, the screen locks.
+    lock_after: Option<usize>,
+    /// After this many posted events, secure input comes on.
+    secure_after: Option<usize>,
+    /// A Tab or Return moves the focus into a password field, whose program turns secure
+    /// input on only this much waiting later.
+    password_field_lag_ms: Option<u64>,
+    /// How much must have been waited for that secure input to be on.
+    secure_from: Option<u64>,
     captures: Vec<CaptureRequest>,
     /// The cursor. Mouse events posted to the session move it.
     pub(super) cursor: Option<OsPoint>,
@@ -156,10 +165,10 @@ impl Backend for TestBackend {
         self.locked
     }
     fn secure_input(&self) -> bool {
-        self.secure
+        self.secure || self.secure_from.is_some_and(|at| self.slept >= at)
     }
     fn permission_prompt_on_screen(&self) -> bool {
-        self.prompt
+        self.prompt || self.tree.as_ref().is_some_and(|t| t.prompt_came.get())
     }
     fn displays(&self) -> Vec<DisplayInfo> {
         self.displays.clone()
@@ -305,6 +314,18 @@ impl Backend for TestBackend {
         }
         if self.prompt_after.is_some_and(|after| n >= after) {
             self.prompt = true;
+        }
+        if self.lock_after.is_some_and(|after| n >= after) {
+            self.locked = true;
+        }
+        if self.secure_after.is_some_and(|after| n >= after) {
+            self.secure = true;
+        }
+        if let InputEvent::KeyDown { code, .. } = event {
+            if *code == crate::keys::RETURN || *code == crate::keys::TAB {
+                let lag = self.password_field_lag_ms;
+                self.secure_from = lag.map(|lag| self.slept + lag);
+            }
         }
         if let Some((after, lane)) = self.stop_after.clone() {
             if n >= after {
@@ -703,6 +724,84 @@ fn a_prompt_during_a_drag_drops_back_where_it_started() {
         InputEvent::MouseDrag { at } if at == IN_FIXTURE
     ));
     assert_eq!(released_at(&p), IN_FIXTURE);
+}
+
+#[test]
+fn a_screen_that_locks_during_a_drag_drops_back_where_it_started() {
+    // After the move, and after the button is down.
+    for after in [1, 3] {
+        let mut p = provider();
+        p.backend.cursor = Some(OsPoint { x: 5.0, y: 5.0 });
+        p.backend.lock_after = Some(after);
+        let to = OsPoint { x: 300.0, y: 300.0 };
+        let r = p.perform(&drag_action(), &[IN_FIXTURE, to], &on_app(FIXTURE));
+        assert_eq!(r, Err(ProviderError::FailedAfterStart));
+        let dragged_to_the_end =
+            |e: &InputEvent| matches!(e, InputEvent::MouseDrag { at } if *at == to);
+        assert!(!p.backend.posted.iter().any(dragged_to_the_end));
+        let pressed = |e: &InputEvent| matches!(e, InputEvent::MouseDown { .. });
+        assert_eq!(p.backend.posted.iter().any(pressed), after > 1);
+        assert!(held_nothing(&p));
+    }
+}
+
+#[test]
+fn a_lock_a_prompt_or_secure_input_that_begins_while_typing_ends_it() {
+    let set: [fn(&mut TestBackend); 3] = [
+        |b| b.lock_after = Some(1),
+        |b| b.prompt_after = Some(1),
+        |b| b.secure_after = Some(1),
+    ];
+    for set in set {
+        let mut p = provider();
+        set(&mut p.backend);
+        let r = p.perform(&type_text(&"a".repeat(45)), &[], &FocusConstraint::Device);
+        assert_eq!(r, Err(ProviderError::FailedAfterStart));
+        assert_eq!(p.backend.posted.len(), 1, "{:?}", p.backend.posted);
+        assert!(held_nothing(&p));
+    }
+}
+
+#[test]
+fn text_after_a_tab_or_return_never_reaches_the_password_field_it_moved_to() {
+    for text in ["name\tsecret", "name\nsecret"] {
+        let mut p = provider();
+        p.backend.password_field_lag_ms = Some(100);
+        let r = p.perform(&type_text(text), &[], &on_app(FIXTURE));
+        assert_eq!(r, Err(ProviderError::FailedAfterStart), "{text:?}");
+        // The name and the key, nothing of what follows.
+        assert_eq!(p.backend.posted.len(), 3, "{:?}", p.backend.posted);
+        assert!(held_nothing(&p));
+    }
+}
+
+#[test]
+fn the_command_after_a_tab_or_return_sees_the_password_field_it_moved_to() {
+    let tab = DesktopAction::KeyPress {
+        combo: KeyCombo::parse(&["tab".to_owned()]).unwrap(),
+    };
+    for action in [tab, type_text("name\n")] {
+        let mut p = provider();
+        p.backend.password_field_lag_ms = Some(100);
+        p.perform(&action, &[], &on_app(FIXTURE)).unwrap();
+        assert_eq!(
+            p.preflight(&type_text("secret")),
+            Err(ProviderError::SecureInput),
+            "{action:?}"
+        );
+    }
+}
+
+#[test]
+fn a_prompt_opened_by_the_first_click_gets_no_second_one() {
+    let mut p = provider();
+    // The move and the first click.
+    p.backend.prompt_after = Some(3);
+    let double = click(Button::Left, 2, vec![]);
+    let r = p.perform(&double, &[IN_FIXTURE], &FocusConstraint::Device);
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    assert_eq!(p.backend.posted.len(), 3, "{:?}", p.backend.posted);
+    assert!(held_nothing(&p));
 }
 
 #[test]

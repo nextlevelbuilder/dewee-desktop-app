@@ -7,7 +7,7 @@ use dewee_desktop_control::{
     BackgroundReason, ElementHandle, ElementNode, ElementQuery, ElementRole,
 };
 use dewee_provider_shared::OsRect;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 const ES_MULTILINE: u32 = 0x0004;
 const ES_PASSWORD: u32 = 0x0020;
@@ -42,6 +42,17 @@ pub(super) struct Ui {
     pub(super) pressed: Vec<(u32, Press)>,
     pub(super) values: Vec<(u32, String)>,
     pub(super) texts_read: RefCell<Vec<u32>>,
+    /// What happens while an element is read, and whether it has.
+    pub(super) during_read: Option<DuringRead>,
+    pub(super) read_happened: Cell<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DuringRead {
+    /// The person starts using the application.
+    PersonArrives,
+    /// A credential prompt appears.
+    Prompt,
 }
 
 impl Ui {
@@ -384,6 +395,11 @@ fn the_app_coming_forward_under_the_persons_hand_is_theirs() {
             apps: Vec::new(),
             mouse: true,
         };
+        // Their pointer is away from the application, or it would be theirs to use.
+        b.ui.cursor = Some(OsPoint {
+            x: 1100.0,
+            y: 200.0,
+        });
     });
     let apply = handle(&mut p, "Apply");
     p.press_element(&app(), &apply).unwrap();
@@ -513,4 +529,21 @@ fn a_find_is_bounded_by_its_query_and_ends_on_a_stop() {
         Err(ProviderError::TargetGone)
     );
     assert!(p.backend.ui.pressed.is_empty());
+}
+
+#[test]
+fn what_happens_while_an_element_is_read_keeps_it_untouched() {
+    for (during, error) in [
+        (DuringRead::PersonArrives, ProviderError::OwnWindow),
+        (DuringRead::Prompt, ProviderError::PermissionPrompt),
+    ] {
+        let mut p = background(|_| {});
+        let apply = handle(&mut p, "Apply");
+        let name = handle(&mut p, "Name");
+        p.backend.ui.during_read = Some(during);
+        assert_eq!(p.press_element(&app(), &apply), Err(error.clone()));
+        p.backend.ui.read_happened.set(false);
+        assert_eq!(p.set_element_value(&app(), &name, "Grace"), Err(error));
+        assert!(p.backend.ui.pressed.is_empty() && p.backend.ui.values.is_empty());
+    }
 }
