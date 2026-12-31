@@ -314,3 +314,14 @@ Revoke while typing, through the broker's loop and relay with a stand-in Gateway
 - A revoke from the Gateway used to wait behind the running command. The relay now interrupts it; the relay test fails without that.
 - Self-test: 40 steps passed, among them CJK typing, right, middle and double click, pointer move, and the release of a held key and button after the process was killed, directly and through a job (2 to 19 ms after the kill). The real broker binary starts its guard, which ends after a shutdown and after a kill.
 - **NOT TESTED**: a physical computer, a real Gateway, the installed app's job around its broker, the guard with a real person's input held, lock screen, UAC and elevated windows.
+
+## Computer Use: a picture of one window under a background grant (CI/VM and Linux container only)
+
+Refs #17. 2026-12-31: **no physical computer**, and no gate or slice status above changes. `elements.capture` on macOS 14.2+, Windows and Linux X11; not built on Wayland. The contract fixtures are copied from the Gateway change that adds the action, which is not merged yet.
+
+- Linux x86_64 container, Xvfb and openbox: the window-picture gate (`DEWEE_SELFTEST_PICTURE=1`, `selftest-linux`) passed 13 of 13 steps without a compositor and 12 of 12 with picom (`--backend xrender`). Another process's orange window over the target filled 108000 of 108000 screen pixels and none of the picture; half covered, partly off the screen, a window that never repaints (refused without a compositor, no secret pixel with picom), another program's window inside it (black), another application (refused), minimised (refused), a grant without pictures (`action_not_granted`), and focus, active window, pointer and clipboard unchanged.
+- Negative controls in the same container, by temporary edits that were not committed: without the paint-over and the blanking of foreign windows the "another program's window inside it" step failed (10800 secret pixels); without the paint-over alone the step with a window that never repaints failed.
+- The element self-test still passed there, 25 of 25 (web page steps not run: no browser).
+- Windows and macOS: compiled and unit-tested by cross type-check and fake backends in the Linux container only. Their gates run in CI on the pull request.
+- **NOT TESTED**: a physical computer, a real desktop environment, the virtual screen, Wayland (nothing to test), a real Gateway with this action, inline system views of other processes on macOS, content another process composes into a window on Windows.
+

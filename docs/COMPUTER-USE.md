@@ -170,22 +170,44 @@ The first stage of collaborative mode: an agent works on the buttons and fields 
 | `elements.read` | observe | Reads one element again |
 | `elements.press` | control | Presses it through its accessibility action |
 | `elements.set_value` | control | Replaces its whole value, never by typing |
+| `elements.capture` | observe | [Pictures one window](#window-pictures) of the application, also a covered one |
 
 What the broker does:
 
 - After each attach, and again when it changes while attached (read every 5 s, so granting or removing the accessibility permission needs no restart and no reconnect), it sends `computer.device.capabilities`: OS, session, compositor, provider version and the element actions the provider supports, how many run at once (one, or none when it offers nothing) and a queue of 8 per session. A Gateway that does not know the method refuses it and nothing else changes.
-- A background grant names one application (`app:<id>`) and holds only element actions. The person consents in the same native dialog, which says what the agent may do in that application. Stop, pause, revoke, expiry, the policy epoch, the lease generation and the access indicator apply as to any grant.
+- A background grant names one application (`app:<id>`) and holds only these actions. The person consents in the same native dialog, which says what the agent may do in that application. Stop, pause, revoke, expiry, the policy epoch, the lease generation and the access indicator apply as to any grant.
 - Element ids (`el-` and 32 hex digits) are the broker's. They are bound to the application they were found in, expire after 15 minutes, and the provider's own handle never leaves the device. Before every read or effect the element is read again: gone, disabled or changed is `target_unavailable`, a secure field is `secure_input`.
 - A background control action on an application the person is using is refused `busy`.
 - Workspace policy applies through the `screen` (find, read) and `input` (press, set value) capabilities, and application rules apply to the granted application. An approval prompt names the application, and the element's role and name, which the broker reads from the element when the request arrives (`preflight_elements`, then `read_element`; no command is running then). The name is the application's own and is shown escaped, on one line, and said to be unchecked; a value is never shown, apart from the agent's new value as marked text. When the element is gone or changed, is a secure field, or cannot be read, no prompt opens and the Gateway's request expires unanswered. The Gateway still sends only the element id, so the wire contract is unchanged.
 - An element's approval prompt waits its turn: it is not put up while another consent or approval prompt is open, nor for up to 10 s after an input or element action was approved and its command has not arrived. macOS shows these prompts as system alerts, during which no element can be read, and a prompt put up first would refuse the command just approved. A request that waits is read and shown once that is over, until its own answer time ends.
 - Background commands are acknowledged and then queued (32 at most, 8 per agent session), run one at a time, after every event that was already waiting, so a stop, pause, revoke or cancel always comes first. Each takes a lock on its application under the desktop, shared to observe and exclusive to act (`crates/device-broker/src/locks.rs`). Foreground commands run as they arrive, as before.
 
-Not part of this stage: a picture of the application's window, per-window, tab or document locks, more than one background action at a time, and any choice of applications in the Desktop or web UI.
+Not part of this stage: a picture of a window on Wayland, pointer or keyboard input into a window, per-window, tab or document locks, more than one background action at a time, and any choice of applications in the Desktop or web UI.
+
+### Window pictures
+
+`elements.capture` is the fallback for what the element tree cannot say. It takes a `window_id` (and optionally `max_width` and `format`) and answers with the picture, its size and when it was taken. It has no `capture_id` and no transform, so nothing can point or click into it.
+
+- **Its own consent.** A grant holds the action only when the request named it, and the dialog then says the agent can take pictures of the application's windows, also covered ones. A grant made without it never gains it. The Gateway gates it with the `screen` capability.
+- **The broker never takes a screen region.** The picture is made from the window's own content, so whatever lies over the window is not in it. When a system cannot do that, the action is refused; nothing falls back to the screen.
+- **Bound to the window.** Before and after a picture the broker binds the window to its owning process, that process's start time and the window handle. A recycled process id or handle, a window that changed hands, or one that is no longer the application's is `target_unavailable`.
+- **Refused:** a minimised, hidden or hung window, one that renders as a single colour (a blank window is one), a locked screen, a permission prompt, Dewee's own windows and whatever application rules deny.
+- The picture is held in memory only, is not written to disk or a log, and is bounded like a capture (JPEG at lower quality, then narrower, when it is too large).
+- A Gateway from before `elements.capture` refuses a capability declaration that names it. The broker then declares again without it, and everything else works as before.
+
+| System | How | Limits |
+|---|---|---|
+| macOS 14.2 and later | ScreenCaptureKit with a desktop-independent window filter, without child windows or the shadow. Needs Screen Recording for this action and Accessibility as the other element actions do | Older systems do not offer it, since ScreenCaptureKit cannot leave child windows out there. Sheets and popovers, which are windows of their own, are not in the picture. What another process draws inside the window itself (an inline system panel or share view) is not known to be left out and has not been tried |
+| Windows | `PrintWindow` with full content. Child windows of other processes are made black | A window that keeps itself out of captures (`SetWindowDisplayAffinity`) is refused. An elevated broker offers no picture. Content another process composes into the window without a child window of its own is in the picture |
+| Linux X11 | The window's own backing pixmap through the Composite extension; the root window is never read. A window nothing else redirects is redirected for one picture: what was not on the screen is painted over and the application is asked to repaint it, and what it has not repainted is black. A window most of whose hidden part is not repainted is refused. Windows of other programs inside it are black | Refused without Composite. The application gets `Expose` events for the hidden part. Window ids from the accessibility tree are matched to the window of the same process with the same title, and refused when that is ambiguous |
+| Linux virtual screen | As X11, on that screen | No test runs it |
+| Linux Wayland | Not offered | The desktop portal lets the person pick any window and does not say which application it belongs to, so the broker cannot verify that the picture is of the granted application ([#17](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/17)) |
+
+CI runs the privacy gate of each system: another process covers the window in a colour of its own, and the picture must hold none of it while the person's foreground window is unchanged (`examples/parity/window-picture.rs` in `provider-linux`, `examples/selftest/picture.rs` in `provider-windows`, the `elements.capture` steps of `examples/parity/elements.rs` in `provider-macos`).
 
 ### What each provider implements next
 
-All seven methods are on `DesktopProvider` (`crates/desktop-control/src/provider.rs`) with defaults that offer nothing. The beta binary's Linux and Windows wrappers in `crates/device-host/src/main.rs` already pass them through.
+These methods are on `DesktopProvider` (`crates/desktop-control/src/provider.rs`) with defaults that offer nothing. The beta binary's Linux and Windows wrappers in `crates/device-host/src/main.rs` already pass them through.
 
 A web page can block itself with a dialog of its own, which no window shows. Inside a web area (in any application, not only a browser) the whole area is read before an element is acted on: a dialog, whether or not it says it is modal (Chrome answers that one the page marks modal is not, and Safari does not say), leaves only its own content enabled on that page, so a notice or chat window that is a dialog blocks the rest of the page until it is closed, and a page that is loading or cannot be read in full has nothing enabled. A page that covers itself with an overlay that is not marked as a dialog cannot be told from an ordinary one.
 
@@ -200,6 +222,8 @@ A handle names one object, not a position in the tree: when the object is gone t
 | `press_element(app, handle)` | Presses once; `FailedAfterStart` when it may have happened |
 | `set_element_value(app, handle, value)` | Replaces the value; `FailedAfterStart` when it may have changed |
 | `person_using(app)` | True when `app` is in front or had the person's pointer or keys in the last moments, and when the provider cannot tell |
+| `bind_window(app, window)` | The owning process, its start time and the handle of a window that can be pictured now. No effect and no prompt |
+| `picture_window(app, binding, …)` | The picture of that window's own content, never a screen region |
 
 Rules for all of them:
 
@@ -267,7 +291,7 @@ Limits, each of which refuses or lists nothing: items inside lists, trees, tab s
 - A cell with no name in a table without row objects (a GTK 3 tree view) is `target_unavailable` once anything named in that table changes.
 - A Flatpak application reaches the bus through a proxy, so it may not be matched to its app id and is then reported unsupported.
 
-CI runs `examples/selftest-linux.rs` with `DEWEE_SELFTEST_ELEMENTS=1` (workflow "Computer Use VM"): the four actions through the control session on a GTK 3 window under Xvfb and openbox, while another window is typed into, with the focus, active window, pointer and clipboard owner compared around every action, and stop latency while a long list is read. Not tested: a physical computer, Wayland, other toolkits.
+CI runs `examples/selftest-linux.rs` with `DEWEE_SELFTEST_ELEMENTS=1` (workflow "Computer Use VM"): the element actions through the control session on a GTK 3 window under Xvfb and openbox, while another window is typed into, with the focus, active window, pointer and clipboard owner compared around every action, and stop latency while a long list is read. Not tested: a physical computer, Wayland, other toolkits.
 
 ## Fully configurable governance
 
