@@ -206,3 +206,12 @@ Refs #17. 2026-12-31, Linux container: **no physical device**, and no gate or sl
 - Client: Vitest for the sharing and Computer Use features of `packages/app-core`, `tsc` and Biome.
 - The Devices screen needs the Gateway and control plane to send `background_actions` and `background_reason`; here they are fixtures.
 - **NOT TESTED**: the prompt on a real screen in any OS, the Devices screen in the desktop WebView or a browser, at the reference widths, keyboard-only or with a screen reader, and a real Gateway.
+
+## Computer Use: background element actions on Linux over AT-SPI (CI/VM and container only)
+
+Refs #17. 2026-12-31, hosted Linux VM and Linux container: **no physical device**, and no gate or slice status above changes. #17's acceptance criteria are not met: nothing was sampled on a person's computer, on Wayland, or on macOS and Windows.
+
+- `dewee-provider-linux` offers `elements.find`, `read`, `press` and `set_value`. The rules (handles, modal dialogs, password fields, person in the application, stop) are tested over an in-memory accessibility bus on every OS.
+- Self-test with `DEWEE_SELFTEST_ELEMENTS=1`, container: GTK 3.24 under Xvfb and openbox with a session bus, and again with an environment built from nothing as the virtual screen's. Focus, active window, pointer and clipboard owner were unchanged around every action, all keys typed into another window arrived, and stop during a long read returned within 250 ms at the 95th percentile, idle and under CPU load. The pull request's "Computer Use VM" run is the CI evidence.
+- Independent review fix, same day: a link is pressed only as a web address in a known browser's page; nothing inside a password field is read or listed, also once revealed; a combo box's arrow button, portal permission dialogs and the sandbox bus proxy are left alone; the person is asked about again immediately before a change; describing found elements is bounded in time. Tests over the in-memory bus (161 passed); the element self-test (25 steps) and the X11 parity self-test (43 steps, 8 trials) passed again in the container. The stop trial now waits 45 s for an action to start, longer than the provider's 30 s wait for the window manager.
+- **NOT TESTED**: a physical computer, Wayland (the CI runner has no portal session), the virtual screen as the keeper starts it, Qt, Chromium, Electron and Flatpak programs, and the real Gateway end to end.

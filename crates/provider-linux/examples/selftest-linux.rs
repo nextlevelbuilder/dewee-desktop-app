@@ -19,6 +19,11 @@
 //! GTK 3, through `python3-gi`), and the stop latency while typing and dragging, idle and
 //! under CPU load. It replaces the clipboard. `DEWEE_SELFTEST_REPORT` names a file for the
 //! markdown report, `DEWEE_SELFTEST_TRIALS` the stop trials per scenario (40).
+//!
+//! With `DEWEE_SELFTEST_ELEMENTS=1`, on X11, it runs the element actions' steps instead
+//! (`parity/elements.rs`): find, read, press and set_value on GTK 3 windows over the
+//! session's accessibility bus, while another window is typed into. It needs a session bus
+//! and `at-spi2-core`.
 
 #[cfg(not(target_os = "linux"))]
 fn main() {
@@ -36,6 +41,9 @@ fn main() -> std::process::ExitCode {
 #[cfg(target_os = "linux")]
 #[path = "parity/common.rs"]
 mod common;
+#[cfg(target_os = "linux")]
+#[path = "parity/elements.rs"]
+mod elements;
 #[cfg(target_os = "linux")]
 #[path = "parity/linux.rs"]
 mod parity;
@@ -1481,7 +1489,9 @@ mod linux {
             return ExitCode::SUCCESS;
         }
         let parity = std::env::var("DEWEE_SELFTEST_PARITY").as_deref() == Ok("1");
+        let elements = std::env::var("DEWEE_SELFTEST_ELEMENTS").as_deref() == Ok("1");
         match SessionKind::from_env() {
+            Some(SessionKind::X11) if elements => return crate::elements::run(),
             Some(SessionKind::X11) if parity => return crate::parity::run(),
             Some(SessionKind::X11) => {}
             Some(SessionKind::Wayland) => return report(&wayland_steps()),

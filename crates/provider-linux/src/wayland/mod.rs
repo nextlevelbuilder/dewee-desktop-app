@@ -22,6 +22,10 @@ mod transfer;
 #[cfg(target_os = "linux")]
 pub use dbus::{connect, ConnectError, DbusPortal, WaylandProvider, STOP_SHORTCUT_TRIGGER};
 
+#[cfg(target_os = "linux")]
+use crate::accessibility::Accessibility;
+#[cfg(target_os = "linux")]
+use crate::backend::DesktopFacts;
 use crate::backend::{
     Backend, CaptureRequest, CaptureSource, GrabOwner, Hit, InputEvent, KeyboardFocus, Keysym,
     MouseButton, OsRect, SessionKind,
@@ -34,6 +38,8 @@ use dewee_desktop_control::{
 };
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
+#[cfg(target_os = "linux")]
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The token with which the portal restores the person's earlier approval without asking
@@ -249,6 +255,9 @@ pub struct WaylandSystem<P: Portal> {
     cursor: Option<OsPoint>,
     /// Each stream's latest frame number when the last input was sent, and when that was.
     last_input: Option<(HashMap<u32, u64>, Instant)>,
+    /// The accessibility bus, for the background element actions.
+    #[cfg(target_os = "linux")]
+    atspi: crate::atspi::AtspiLink,
 }
 
 impl<P: Portal> WaylandSystem<P> {
@@ -262,6 +271,8 @@ impl<P: Portal> WaylandSystem<P> {
             buttons_down: BTreeSet::new(),
             cursor: None,
             last_input: None,
+            #[cfg(target_os = "linux")]
+            atspi: Default::default(),
         }
     }
 
@@ -616,6 +627,24 @@ impl<P: Portal> Backend for WaylandSystem<P> {
 
     fn sleep_ms(&mut self, ms: u64) {
         std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+
+    // AT-SPI does not go through the compositor, so it needs no portal.
+    #[cfg(target_os = "linux")]
+    fn accessibility(&self) -> Option<Arc<dyn Accessibility>> {
+        self.atspi.get()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn desktop_facts(&self) -> DesktopFacts {
+        let (os_version, os_build) = crate::identity::system();
+        DesktopFacts {
+            os_version,
+            os_build,
+            compositor: std::env::var("XDG_CURRENT_DESKTOP")
+                .ok()
+                .filter(|d| !d.is_empty()),
+        }
     }
 }
 

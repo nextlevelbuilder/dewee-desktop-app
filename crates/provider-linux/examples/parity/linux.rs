@@ -1291,6 +1291,11 @@ impl Scenario {
     }
 }
 
+/// How long a trial's action may take to send its first event. Longer than the 30 s the
+/// provider waits for a busy window manager before a button goes down: under load, one
+/// still working off the key map changes of the typing trials gets to the first drag late.
+const STARTS_WITHIN: Duration = Duration::from_secs(45);
+
 /// One trial: a new session, the action started, the hotkey pressed at a random moment
 /// while it runs. Adds to `run`, or says what was wrong.
 fn stop_trial(
@@ -1334,7 +1339,7 @@ fn stop_trial(
     }
     let hotkey = Arc::clone(presser);
     let pressing = std::thread::spawn(move || -> Result<(Instant, String), String> {
-        rx.recv_timeout(Duration::from_secs(10))
+        rx.recv_timeout(STARTS_WITHIN)
             .map_err(|e| format!("the action never started: {e}"))?;
         std::thread::sleep(Duration::from_millis(delay));
         let before = hotkey.seen()?;

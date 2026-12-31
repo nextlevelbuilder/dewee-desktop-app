@@ -2,11 +2,12 @@
 //! and which windows and displays there are. Only reads; nothing here changes the desktop.
 
 use super::Conn;
-use crate::backend::{GrabOwner, Hit, KeyboardFocus, StackedWindow};
-use crate::ids::{
-    linux_app_id, process_names, process_start_ticks, same_host, window_id, window_xid,
-};
-use crate::names::RunningApp;
+use crate::accessibility::Process;
+use crate::backend::{FocusedApp, GrabOwner, Hit, KeyboardFocus, StackedWindow};
+use crate::identity::identify;
+use crate::ids::{process_names, same_host, window_id, window_xid};
+use crate::names::{names_match, RunningApp};
+use crate::ModalWindows;
 use dewee_desktop_control::{
     AppId, Bounds, DisplayId, DisplayInfo, OsPoint, ProviderError, WindowId, WindowInfo,
 };
@@ -78,10 +79,6 @@ struct TopWindow {
     input_only: bool,
     /// Not managed by the window manager: a popup menu, tooltip or lock screen.
     override_redirect: bool,
-}
-
-fn read(path: String) -> Option<String> {
-    std::fs::read_to_string(path).ok()
 }
 
 impl Conn {
@@ -167,13 +164,7 @@ impl Conn {
             i32::try_from(pid).ok()
         };
         let pid = owner_pid(&self.hostname, machine.as_deref(), res, claimed)?;
-        let start = process_start_ticks(&read(format!("/proc/{pid}/stat"))?)?;
-        let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
-        let exe = std::fs::read_link(format!("/proc/{pid}/exe"))
-            .ok()
-            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-            .or_else(|| read(format!("/proc/{pid}/comm")).map(|c| c.trim().to_owned()));
-        let app = linux_app_id(&environ, exe.as_deref(), pid, || Some(start), boot)?;
+        let Process { start, app, .. } = identify(pid, boot)?;
         Some(Owner { pid, start, app })
     }
 
@@ -561,6 +552,59 @@ impl Conn {
             .any(|w| self.classes(w).iter().any(|c| names_match(names, c)))
     }
 
+    /// The modal windows of process `pid`, and those of other programs that stand over one
+    /// of its windows.
+    pub fn modal_windows(&self, pid: i32) -> ModalWindows {
+        let mut found = ModalWindows::default();
+        let modal = self.atoms._NET_WM_STATE_MODAL;
+        for client in self.clients() {
+            let states = self.property32(client, self.atoms._NET_WM_STATE);
+            if !states.is_some_and(|s| s.contains(&modal)) {
+                continue;
+            }
+            if self.owner(client).is_some_and(|o| o.pid == pid) {
+                found.own += 1;
+                continue;
+            }
+            let parent = self
+                .property32(client, u32::from(AtomEnum::WM_TRANSIENT_FOR))
+                .and_then(|w| w.first().copied());
+            if parent
+                .and_then(|w| self.owner(w))
+                .is_some_and(|o| o.pid == pid)
+            {
+                found.foreign += 1;
+            }
+        }
+        found
+    }
+
+    /// The window manager's name, as it says it.
+    pub fn window_manager(&self) -> Option<String> {
+        let check = *self
+            .property32(self.root, self.atoms._NET_SUPPORTING_WM_CHECK)?
+            .first()?;
+        Some(self.title(check)).filter(|name| !name.is_empty())
+    }
+
+    /// Which app's window has the keyboard focus.
+    pub fn focused_app(&self) -> FocusedApp {
+        let focus = self
+            .conn
+            .get_input_focus()
+            .ok()
+            .and_then(|c| c.reply().ok());
+        match focus.map(|f| f.focus) {
+            None => FocusedApp::Unknown,
+            // Keys then go to the window under the pointer, which is asked for apart.
+            Some(f) if f == NONE || f == POINTER_ROOT || f == self.root => FocusedApp::Nothing,
+            Some(_) => match self.keyboard_focus() {
+                Some(focus) => FocusedApp::App(focus.app),
+                None => FocusedApp::Unknown,
+            },
+        }
+    }
+
     /// The monitors, from RandR, each named by its name atom; the whole root window as one
     /// display without RandR 1.5.
     pub fn displays(&self) -> Vec<DisplayInfo> {
@@ -682,19 +726,6 @@ impl Conn {
     }
 }
 
-/// True when `name` is one of `names`, ignoring case; an entry ending in `*` matches every
-/// name it starts.
-pub fn names_match(names: &[String], name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    names.iter().any(|n| {
-        let n = n.to_ascii_lowercase();
-        match n.strip_suffix('*') {
-            Some(prefix) => name.starts_with(prefix),
-            None => name == n,
-        }
-    })
-}
-
 /// The display holding most of `bounds`, or the first one it touches.
 fn display_of(displays: &[DisplayInfo], bounds: Bounds) -> Option<DisplayId> {
     let overlap = |d: &DisplayInfo| {
@@ -713,18 +744,6 @@ fn display_of(displays: &[DisplayInfo], bounds: Bounds) -> Option<DisplayId> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn secure_names_match_ignoring_case_and_by_prefix() {
-        let names: Vec<String> = ["pinentry*", "slock"]
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect();
-        assert!(names_match(&names, "Pinentry-gtk-2"));
-        assert!(names_match(&names, "SLOCK"));
-        assert!(!names_match(&names, "slocker"));
-        assert!(!names_match(&names, "gedit"));
-    }
 
     #[test]
     fn only_a_window_whose_preferred_type_is_a_menu_counts_as_a_menu() {

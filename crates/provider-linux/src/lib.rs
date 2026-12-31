@@ -13,13 +13,22 @@
 //!   screens they shared ([`wayland`]), and listing or focusing windows and apps is
 //!   `unsupported_environment`. Captures read the shared screens' PipeWire streams
 //!   (the `wayland-capture` feature, on by default).
+//! - The background element actions work through the accessibility bus (AT-SPI2), on X11,
+//!   Wayland and the virtual screen alike, without the focus, the pointer, the keyboard or
+//!   the clipboard (`elements`).
 //! - Input needs the stop hotkey (Ctrl+Alt+Super+Period; on Wayland bound through the
 //!   GlobalShortcuts portal, and active there only while the compositor reports a
 //!   trigger for it): without it every input action is refused as
 //!   `unsupported_environment`, checked before every event; capture and observing still
 //!   work.
 
+pub mod accessibility;
+#[cfg(target_os = "linux")]
+mod atspi;
 mod backend;
+mod elements;
+#[cfg(target_os = "linux")]
+mod identity;
 mod ids;
 pub mod image;
 mod keys;
@@ -35,7 +44,9 @@ pub use backend::{
     Backend, CaptureRequest, CaptureSource, GrabOwner, Hit, InputEvent, KeyboardFocus, Keysym,
     MouseButton, OsRect, SessionKind, StackedWindow,
 };
+pub use backend::{DesktopFacts, FocusedApp};
 pub use dewee_provider_shared::OwnProcesses;
+pub use elements::ModalWindows;
 pub use ids::{
     boot_tag, linux_app_id, process_start_ticks, same_host, window_id, window_owner, window_xid,
     ProcessKey,

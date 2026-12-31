@@ -152,7 +152,7 @@ Start serialized; enable parallel control only after proof of provider/resource 
 
 ## Background element actions
 
-The first stage of collaborative mode: an agent works on the buttons and fields of one application through the platform's accessibility interface while the person keeps using the computer. The contract is ADR-039 §13 in the Gateway repository, copied here as fixtures. **Of the platform providers, the [macOS one](#macos-provider) and the [Windows one](#windows-provider) (classic Win32 controls only) offer it.** An installation without a provider that does declares nothing, the Gateway answers agents `unsupported_environment`, and nothing falls back to the pointer, the keyboard or the foreground.
+The first stage of collaborative mode: an agent works on the buttons and fields of one application through the platform's accessibility interface while the person keeps using the computer. The contract is ADR-039 §13 in the Gateway repository, copied here as fixtures. **The [macOS provider](#macos-provider), the [Windows one](#windows-provider) (classic Win32 controls only) and the [Linux one](#linux-at-spi) offer it**; they have run only in virtual machines and containers. Where a provider offers nothing, the installation declares nothing, the Gateway answers agents `unsupported_environment`, and nothing falls back to the pointer, the keyboard or the foreground.
 
 | Action | Access | What it does |
 |---|---|---|
@@ -198,7 +198,7 @@ Rules for all of them:
 | Platform | Interface to use | To settle on a real system |
 |---|---|---|
 | macOS | Accessibility (`AXUIElement`): `AXUIElementPerformAction` with `kAXPressAction`, setting `kAXValueAttribute` | Which applications come forward on their own when pressed; secure text fields; apps that expose a tree only while active |
-| Linux | AT-SPI2 over the accessibility bus: the `Action`, `EditableText` and `Value` interfaces | Toolkits without a tree or with the bus off; X11 and Wayland both, since AT-SPI does not use the display server for this |
+| Linux ([done](#linux-at-spi), VM only) | AT-SPI2 over the accessibility bus: the `Action`, `EditableText` and `Value` interfaces | Toolkits without a tree or with the bus off; X11 and Wayland both, since AT-SPI does not use the display server for this |
 | Windows | UI Automation to read, the controls' own messages to act ([why](#windows-provider)) | Which controls take the foreground when invoked; elevated windows; UWP and Chromium trees |
 
 ### macOS provider
@@ -236,6 +236,24 @@ A provider is done when, on a real machine, the foreground window, pointer posit
 UI Automation is not used to act. On a hosted Windows 11 runner `Invoke`, `Toggle`, `Select` and `SetValue` each brought the classic fixture to the front, the three tried with the foreground lock at its longest included: the pattern sets the focus on the element first. The P0 measurement behind ADR 0007 used a fixture created with `WS_EX_NOACTIVATE`, so it did not show this.
 
 Limits, each of which refuses or lists nothing: items inside lists, trees, tab strips and menus are positions, not objects, so they are not elements; rich edit values are read but not set; only windows `windows.list` reports; a button that acts on mouse input rather than `BN_CLICKED` does nothing when pressed; setting a value sends no typing, and a multi-line edit does not tell its application that it changed; an application's own code runs on a press and can still come forward once, or open a menu or window over the person's; one find walks for at most 3 seconds, so a window with many controls is listed in part and marked truncated (narrow it by window or role). Run on a hosted Windows virtual machine only (`examples/selftest-windows.rs`), not on a person's computer.
+
+### Linux (AT-SPI)
+
+`crates/provider-linux` offers the four actions on X11, on the virtual screen and, where the application is on the accessibility bus, on Wayland. It needs the accessibility bus (`at-spi2-core`, which desktop installs have) and never switches accessibility on for an application: one whose toolkit publishes no tree is `unsupported_environment`. GTK publishes one as it is; Qt, Chromium and Electron programs may do so only when accessibility is enabled for them.
+
+- Only shown elements are listed: not what is scrolled out of view, on a hidden tab or in a closed menu. A walk reads at most 4000 elements, 500 children of one element and takes at most 3 seconds, and says `truncated` beyond that.
+- No `press` on what opens a popup, which would take the person's keyboard and pointer: menu buttons, combo boxes (their arrow button too), menus and text fields. A link is pressed only as an `http`/`https` link in a web page of a known browser: any other would open another application in front, a web link in a mail or chat program included. A plain button whose program opens a menu or a window in response cannot be told apart in advance.
+- `set_value` replaces a text field's content and reads it back, or sets a slider or spin button within its limits.
+- A password field is one by role, by the input type a web engine reports, or by showing only dots, and stays one once seen, even when its text is revealed. Nothing inside it is read or listed. One already revealed when first read is not recognised unless its role says so.
+- Never acted on: desktop shells, lock screens and authentication prompts, the desktop portal's permission dialogs, and the sandbox bus proxy.
+- A modal dialog leaves only its own content enabled; two unrelated ones, or a modal window of the X server that the tree does not show, leave nothing enabled.
+- Window ids are `ax.…`, the accessibility bus's own, not the X window ids of `windows.list`.
+- "The person is using it" means, on X11, the keyboard focus, an open menu, or their pointer over it in the last 3 seconds. Wayland shows neither focus nor pointer: there it means one of the application's windows is the active one, or no window anywhere says it is; a pointer resting over an inactive window is not seen, and prompts the compositor draws cannot be detected.
+- The person is asked about again immediately before a change, since reading the tree can take seconds.
+- A cell with no name in a table without row objects (a GTK 3 tree view) is `target_unavailable` once anything named in that table changes.
+- A Flatpak application reaches the bus through a proxy, so it may not be matched to its app id and is then reported unsupported.
+
+CI runs `examples/selftest-linux.rs` with `DEWEE_SELFTEST_ELEMENTS=1` (workflow "Computer Use VM"): the four actions through the control session on a GTK 3 window under Xvfb and openbox, while another window is typed into, with the focus, active window, pointer and clipboard owner compared around every action, and stop latency while a long list is read. Not tested: a physical computer, Wayland, other toolkits.
 
 ## Fully configurable governance
 

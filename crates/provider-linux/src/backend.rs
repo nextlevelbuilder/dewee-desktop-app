@@ -4,11 +4,14 @@
 
 pub use dewee_provider_shared::{CaptureSource, KeyboardFocus, OsRect, StackedWindow};
 
-use crate::names::{DesktopEntry, RunningApp};
+use crate::accessibility::Accessibility;
+pub use crate::elements::ModalWindows;
+use crate::names::{DesktopEntry, RunningApp, SECURE_OWNERS};
 use dewee_desktop_control::{
     AppId, AppInfo, DisplayInfo, ImageFormat, OsPoint, ProviderError, TakeoverSupport, WindowId,
     WindowInfo,
 };
+use std::sync::Arc;
 
 /// The kind of graphical session the provider runs in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -250,6 +253,55 @@ pub trait Backend {
     fn raise_window(&mut self, window: &WindowInfo) -> Result<(), ProviderError>;
     /// Waits, with no effect.
     fn sleep_ms(&mut self, ms: u64);
+
+    /// The accessibility bus of this session, which the background element actions use;
+    /// `None` when it cannot be reached.
+    fn accessibility(&self) -> Option<Arc<dyn Accessibility>> {
+        None
+    }
+    /// Which app's window has the keyboard focus now.
+    fn focused_app(&self) -> FocusedApp {
+        match self.keyboard_focus() {
+            Some(focus) => FocusedApp::App(focus.app),
+            None => FocusedApp::Unknown,
+        }
+    }
+    /// The modal windows the display server reports for the application with process `pid`;
+    /// `None` where windows cannot be read.
+    fn modal_windows(&self, _pid: i32) -> Option<ModalWindows> {
+        None
+    }
+    /// The class, instance and app names of lock screens and authentication prompts, whose
+    /// elements are never acted on.
+    fn secure_owners(&self) -> Vec<String> {
+        SECURE_OWNERS.iter().map(|s| (*s).to_owned()).collect()
+    }
+    /// What the system is, as far as it can be told.
+    fn desktop_facts(&self) -> DesktopFacts {
+        DesktopFacts::default()
+    }
+}
+
+/// Where the keyboard focus is, as far as the backend can tell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FocusedApp {
+    /// No window has it.
+    Nothing,
+    /// A window of this app.
+    App(AppId),
+    /// It cannot be told whose window has it.
+    Unknown,
+}
+
+/// What a capability declaration says about the system.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DesktopFacts {
+    /// The distribution's version.
+    pub os_version: Option<String>,
+    /// The kernel release.
+    pub os_build: Option<String>,
+    /// The window manager or compositor.
+    pub compositor: Option<String>,
 }
 
 #[cfg(test)]

@@ -19,10 +19,14 @@ mod tree;
 pub use hotkey::{HotkeyError, StopHotkey, STOP_HOTKEY};
 pub use tree::Owner;
 
+use crate::accessibility::Accessibility;
+use crate::atspi::AtspiLink;
 use crate::backend::{
     Backend, CaptureRequest, GrabOwner, Hit, InputEvent, KeyboardFocus, Keysym, MouseButton,
     SessionKind,
 };
+use crate::backend::{DesktopFacts, FocusedApp, ModalWindows};
+pub use crate::names::SECURE_OWNERS;
 use crate::names::{DesktopEntry, RunningApp};
 use dewee_desktop_control::{
     AppId, AppInfo, DisplayInfo, OsPoint, ProviderError, TakeoverSupport, WindowInfo,
@@ -30,6 +34,7 @@ use dewee_desktop_control::{
 use dewee_provider_shared::Keeper;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::xproto::{ConnectionExt as _, Window};
 use x11rb::protocol::{res, screensaver, shape, xtest};
@@ -45,6 +50,8 @@ x11rb::atom_manager! {
         _NET_WM_NAME,
         _NET_WM_STATE,
         _NET_WM_STATE_HIDDEN,
+        _NET_WM_STATE_MODAL,
+        _NET_SUPPORTING_WM_CHECK,
         _NET_WM_WINDOW_TYPE,
         _NET_WM_WINDOW_TYPE_DROPDOWN_MENU,
         _NET_WM_WINDOW_TYPE_POPUP_MENU,
@@ -162,39 +169,6 @@ impl Conn {
     }
 }
 
-/// Lock screens and authentication or passphrase prompts, by window class or instance or
-/// by app id (an entry ending in `*` is a prefix). Input never goes to their windows, nor
-/// to a popup of theirs holding a grab, and input is refused while one of their managed
-/// windows is on screen. The list cannot name every locker or agent: add one with
-/// [`X11System::with_secure_owner`].
-pub const SECURE_OWNERS: &[&str] = &[
-    // Authentication agents and keyring prompts.
-    "polkit-gnome-authentication-agent-1",
-    "polkit-kde-authentication-agent-1",
-    "polkit-mate-authentication-agent-1",
-    "lxpolkit",
-    "lxqt-policykit-agent",
-    "xfce-polkit",
-    "gcr-prompter",
-    "pinentry*",
-    "ssh-askpass*",
-    "x11-ssh-askpass",
-    "ksshaskpass",
-    // Lock screens.
-    "i3lock*",
-    "slock",
-    "xsecurelock",
-    "xscreensaver*",
-    "light-locker",
-    "xlock*",
-    "physlock",
-    "gnome-screensaver*",
-    "cinnamon-screensaver*",
-    "mate-screensaver*",
-    "xfce4-screensaver*",
-    "kscreenlocker_greet",
-];
-
 /// The X11 backend. Build it with [`X11System::connect`], which also registers the stop
 /// hotkey and starts takeover detection.
 #[derive(Debug)]
@@ -212,6 +186,8 @@ pub struct X11System {
     barrier: Option<barrier::Barrier>,
     /// [`SECURE_OWNERS`] and those added.
     secure_owners: Vec<String>,
+    /// The accessibility bus, for the background element actions.
+    atspi: AtspiLink,
 }
 
 impl X11System {
@@ -234,6 +210,7 @@ impl X11System {
             typing: input::Typing::default(),
             barrier: barrier::Barrier::open(),
             secure_owners: SECURE_OWNERS.iter().map(|s| (*s).to_owned()).collect(),
+            atspi: AtspiLink::default(),
         })
     }
 
@@ -436,6 +413,31 @@ impl Backend for X11System {
 
     fn sleep_ms(&mut self, ms: u64) {
         std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+
+    fn accessibility(&self) -> Option<Arc<dyn Accessibility>> {
+        self.atspi.get()
+    }
+
+    fn focused_app(&self) -> FocusedApp {
+        self.conn.focused_app()
+    }
+
+    fn modal_windows(&self, pid: i32) -> Option<ModalWindows> {
+        Some(self.conn.modal_windows(pid))
+    }
+
+    fn secure_owners(&self) -> Vec<String> {
+        self.secure_owners.clone()
+    }
+
+    fn desktop_facts(&self) -> DesktopFacts {
+        let (os_version, os_build) = crate::identity::system();
+        DesktopFacts {
+            os_version,
+            os_build,
+            compositor: self.conn.window_manager(),
+        }
     }
 }
 
