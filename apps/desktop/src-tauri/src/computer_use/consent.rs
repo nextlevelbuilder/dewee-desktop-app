@@ -1612,7 +1612,10 @@ mod tests {
         assert!(en.contains("• take pictures of this app's windows"), "{en}");
         assert!(!en.contains("elements."), "{en}");
         let vi = prompt(&request, Locale::Vi, stop_keys(Os::Linux)).message;
-        assert!(vi.contains("• chụp ảnh các cửa sổ của ứng dụng này"), "{vi}");
+        assert!(
+            vi.contains("• chụp ảnh các cửa sổ của ứng dụng này"),
+            "{vi}"
+        );
         // A request without them says nothing of pictures.
         let without = ConsentRequest {
             actions: vec!["elements.find".into(), "elements.read".into()],
