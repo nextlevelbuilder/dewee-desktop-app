@@ -189,7 +189,10 @@ try {
 
   /**
    * Changes the workspace policy the way only a person may: as the owner signed in to the
-   * control plane does it, with their session. Answers the policy, or the refusal's status.
+   * control plane does it, with their session. The Gateway refuses a change while an agent
+   * can act on the writer's computer, so Computer Use is stopped there first, as the refusal
+   * asks, and resumed afterwards; a change starts a new policy epoch, so no grant would
+   * have outlived it anyway. Answers the policy, or the refusal's status.
    */
   async function policyWriter() {
     const minted = await gateway.provision("workspace-session-token", {
@@ -199,16 +202,31 @@ try {
     });
     assert(minted.status < 300 && minted.body?.token, `the owner's session answered ${minted.status}`);
     secrets.push(minted.body.token);
-    return async (change, { expect = 200 } = {}) => {
+    const put = async (change) => {
       const response = await fetch(`${gateway.url}/v1/computer/policy`, {
         method: "PUT",
         headers: { authorization: `Bearer ${minted.body.token}`, "content-type": "application/json" },
         body: JSON.stringify(change),
         signal: AbortSignal.timeout(30_000),
       });
-      const text = await response.text();
-      assert(response.status === expect, `policy write answered ${response.status}: ${text.slice(0, 300)}`);
-      return response.status === 200 ? JSON.parse(text) : undefined;
+      return { status: response.status, text: await response.text() };
+    };
+    return async (change, { expect = 200 } = {}) => {
+      const stopped = broker.mark();
+      broker.send({ type: "stop", scope: "all" });
+      await broker.next("the broker to stop", (m) => m.type === "state" && m.stopped, { from: stopped, timeoutMs: 5_000 });
+      // The Gateway learns of the stop a moment after the device applies it.
+      const deadline = Date.now() + 10_000;
+      let answer = await put(change);
+      while (answer.status === 409 && Date.now() < deadline) {
+        await sleep(100);
+        answer = await put(change);
+      }
+      const resumed = broker.mark();
+      broker.send({ type: "resume" });
+      await broker.next("the broker to resume", (m) => m.type === "state" && !m.stopped, { from: resumed });
+      assert(answer.status === expect, `policy write answered ${answer.status}: ${answer.text.slice(0, 300)}`);
+      return answer.status === 200 ? JSON.parse(answer.text) : undefined;
     };
   }
 
