@@ -171,14 +171,44 @@ struct Control {
     paused_by_person: bool,
     /// Pauses read from the host that the broker has yet to handle.
     pauses_ahead: usize,
-    /// The grant of the command running now.
-    running: Option<GrantId>,
-    /// Grants the person stopped that the store has not revoked yet.
+    /// What the command running now was issued under.
+    running: Option<Running>,
+    /// Grants the person stopped, or the Gateway revoked, that the store has not revoked yet.
     stopped_grants: Vec<GrantId>,
+    /// What the current relay's Gateway has ended.
+    ended: GatewayEnds,
     /// The pins the current relay connects under, and the flag that stops it.
     socket: Option<(Vec<CertificatePin>, Arc<AtomicBool>)>,
     /// The pins of the last `connect` or `pins` line read from the host.
     read_pins: Option<Vec<CertificatePin>>,
+}
+
+/// What a running command was issued under, so that its end can cut it short.
+struct Running {
+    grant_id: GrantId,
+    lease_generation: u64,
+    policy_epoch: u64,
+}
+
+/// The newest lease generation and policy epoch relay `link` announced. Anything issued under
+/// an earlier one has ended.
+#[derive(Default)]
+struct GatewayEnds {
+    link: u64,
+    lease_generation: u64,
+    policy_epoch: u64,
+}
+
+impl GatewayEnds {
+    fn code(&self, running: &Running) -> Option<FailureCode> {
+        if running.lease_generation < self.lease_generation {
+            Some(FailureCode::StaleGeneration)
+        } else if running.policy_epoch < self.policy_epoch {
+            Some(FailureCode::StalePolicyEpoch)
+        } else {
+            None
+        }
+    }
 }
 
 struct StopInner {
@@ -202,7 +232,8 @@ struct StopInner {
 /// releasing held input) before it handles anything else.
 ///
 /// The person's pause and the stop of one grant come through it too, so each takes effect
-/// while an action runs.
+/// while an action runs. So do the Gateway's revoke of a grant, its lease fence and its new
+/// policy epoch, which the relay's thread reports here as soon as it reads them.
 #[derive(Clone)]
 pub struct StopSwitch(Arc<StopInner>);
 
@@ -291,16 +322,80 @@ impl StopSwitch {
         if !control.stopped_grants.contains(grant_id) {
             control.stopped_grants.push(grant_id.clone());
         }
-        if control.running.as_ref() == Some(grant_id) {
+        if control
+            .running
+            .as_ref()
+            .is_some_and(|r| &r.grant_id == grant_id)
+        {
             self.0.interrupt.pause();
         }
     }
 
-    /// A command of `grant_id` is about to run. Returns the grants to revoke first; a
-    /// stop of its grant from now on ends it.
-    fn begin(&self, grant_id: &GrantId) -> Vec<GrantId> {
+    /// Relay `link` is about to start: what an earlier one's Gateway ended says nothing
+    /// about its commands.
+    pub(crate) fn relay_started(&self, link: u64) {
+        self.control().ended = GatewayEnds {
+            link,
+            ..GatewayEnds::default()
+        };
+    }
+
+    /// Relay `link` read that the lease is fenced at `generation`: every command issued
+    /// under an earlier one ends between two input events.
+    pub(crate) fn lease_fenced(&self, link: u64, generation: u64) {
+        self.end_under(link, |ended| {
+            ended.lease_generation = ended.lease_generation.max(generation);
+        });
+    }
+
+    /// Relay `link` read a new policy epoch: every command issued under an earlier one
+    /// ends between two input events.
+    pub(crate) fn policy_advanced(&self, link: u64, epoch: u64) {
+        self.end_under(link, |ended| {
+            ended.policy_epoch = ended.policy_epoch.max(epoch);
+        });
+    }
+
+    fn end_under(&self, link: u64, advance: impl FnOnce(&mut GatewayEnds)) {
         let mut control = self.control();
-        control.running = Some(grant_id.clone());
+        if control.ended.link != link {
+            return;
+        }
+        advance(&mut control.ended);
+        let ended = control.running.as_ref().and_then(|r| control.ended.code(r));
+        if ended.is_some() {
+            self.0.interrupt.pause();
+        }
+    }
+
+    /// Relay `link` attached and the Gateway says only the grants in `live` still
+    /// authorize: a running command of any other ends between two input events.
+    pub(crate) fn only_live(&self, link: u64, live: &[GrantId]) {
+        let running = {
+            let control = self.control();
+            (control.ended.link == link)
+                .then(|| control.running.as_ref().map(|r| r.grant_id.clone()))
+                .flatten()
+        };
+        if let Some(grant_id) = running.filter(|g| !live.contains(g)) {
+            self.stop_grant(&grant_id);
+        }
+    }
+
+    /// `cmd` is about to run: from now on the end of its grant, lease or policy epoch cuts
+    /// it short. A lease or epoch that ended before the broker's loop heard of it sends no
+    /// input. Returns the grants to revoke first.
+    fn begin(&self, cmd: &CommandEnvelope) -> Vec<GrantId> {
+        let mut control = self.control();
+        let running = Running {
+            grant_id: cmd.grant_id.clone(),
+            lease_generation: cmd.lease_generation,
+            policy_epoch: cmd.policy_epoch,
+        };
+        if control.ended.code(&running).is_some() {
+            self.0.interrupt.pause();
+        }
+        control.running = Some(running);
         std::mem::take(&mut control.stopped_grants)
     }
 
@@ -320,9 +415,9 @@ impl StopSwitch {
         self.control().paused_by_person
     }
 
-    /// What the person did about `grant_id` or the device that a result of its command must
-    /// not get past: the code to answer with instead. A takeover is not one: the action
-    /// reports that itself.
+    /// What the person or the Gateway did about the running command of `grant_id` or about
+    /// the device that its result must not get past: the code to answer with instead. A
+    /// takeover is not one: the action reports that itself.
     fn overruled(&self, grant_id: &GrantId) -> Option<FailureCode> {
         let control = self.control();
         if control.stopped_grants.contains(grant_id) {
@@ -331,7 +426,7 @@ impl StopSwitch {
         match self.device_lane().state() {
             LaneState::Stopped => Some(FailureCode::Stopped),
             LaneState::Paused if control.paused_by_person => Some(FailureCode::Paused),
-            _ => None,
+            _ => control.running.as_ref().and_then(|r| control.ended.code(r)),
         }
     }
 
@@ -766,7 +861,6 @@ impl<P: DesktopProvider> Broker<P> {
     /// The Gateway is told by the host, not from here.
     pub fn stop_grant(&mut self, grant_id: &GrantId) -> Vec<ApprovalId> {
         self.revoke_grant(grant_id);
-        self.switch.grant_revoked(grant_id);
         self.session.halt();
         self.given.retain(|g| &g.request.grant_id != grant_id);
         self.waiting.retain(|p| &p.request.grant_id != grant_id);
@@ -1631,6 +1725,7 @@ impl<P: DesktopProvider> Broker<P> {
 
     /// Revokes a grant, as the Gateway asked. Returns whether it was held.
     pub fn revoke_grant(&mut self, grant_id: &GrantId) -> bool {
+        self.switch.grant_revoked(grant_id);
         self.grants.retain(|g| &g.grant.grant_id != grant_id);
         self.store.revoke(grant_id)
     }
@@ -1697,9 +1792,9 @@ impl<P: DesktopProvider> Broker<P> {
         let PendingCommand {
             parsed, received, ..
         } = *pending;
-        // Grants the person stopped while this command waited are revoked before it runs,
-        // and a stop of its own from here on ends it between two input events.
-        for id in self.switch.begin(&parsed.command().grant_id) {
+        // Grants stopped or revoked while this command waited are revoked before it runs,
+        // and the end of its own from here on ends it between two input events.
+        for id in self.switch.begin(parsed.command()) {
             self.revoke_grant(&id);
         }
         let was_paused = self.is_paused();
