@@ -7,7 +7,9 @@
 use super::{press_stop, Fixture, HotkeySlot, Session, ANSWER_WITHIN};
 use crate::common::{ms, trials, Load, Outcome, Report, Rng, StopRun, EMOJI, VIETNAMESE_NFD};
 use crate::macos::describe;
-use dewee_desktop_control::{ActionOutput, AppId, DesktopProvider, ElementView, RunError};
+use dewee_desktop_control::{
+    ActionOutput, AppId, DesktopProvider, ElementRole, ElementView, RunError,
+};
 use dewee_device_broker::LaneState;
 use dewee_device_protocol::{FailureCode, Presence, ResourceRef};
 use dewee_provider_macos::mac::System;
@@ -444,48 +446,67 @@ fn look(system: &System, apps: &[AppId]) -> Seen {
     }
 }
 
-/// Samples every few milliseconds until it is stopped, keeping what differs from the start.
+enum Ask {
+    Start,
+    Stop,
+}
+
+/// One thread, with one [`System`] for the whole run: a `System` installs an event tap, and
+/// installing and removing taps while the person types would itself disturb their keys.
+/// Between a start and a stop it samples every few milliseconds, keeping what differs from
+/// the start.
 struct Sampler {
-    stop: Arc<AtomicBool>,
-    thread: std::thread::JoinHandle<(usize, Option<String>)>,
+    ask: mpsc::Sender<Ask>,
+    answer: mpsc::Receiver<(usize, Option<String>)>,
 }
 
 impl Sampler {
-    fn start(apps: Vec<AppId>) -> Result<Self, String> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let stopped = Arc::clone(&stop);
-        let (ready, started) = mpsc::channel();
-        let thread = std::thread::spawn(move || {
-            let Ok(system) = System::new() else {
-                return (0, Some("no system".into()));
-            };
-            let before = look(&system, &apps);
-            let _ = ready.send(());
-            let (mut samples, mut changed) = (0, None);
-            loop {
-                let last = stopped.load(Ordering::SeqCst);
-                let now = look(&system, &apps);
-                samples += 1;
-                if now != before && changed.is_none() {
-                    changed = Some(format!("was {before:?}, became {now:?}"));
+    fn new(apps: Vec<AppId>) -> Self {
+        let (ask, asked) = mpsc::channel();
+        let (answered, answer) = mpsc::channel();
+        std::thread::spawn(move || {
+            let system = System::new();
+            while let Ok(Ask::Start) = asked.recv() {
+                let Ok(system) = &system else {
+                    break;
+                };
+                let before = look(system, &apps);
+                let _ = answered.send((0, None));
+                let (mut samples, mut changed) = (0, None);
+                loop {
+                    let last = !matches!(asked.try_recv(), Err(mpsc::TryRecvError::Empty));
+                    let now = look(system, &apps);
+                    samples += 1;
+                    if now != before && changed.is_none() {
+                        changed = Some(format!("was {before:?}, became {now:?}"));
+                    }
+                    if last {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
                 }
-                if last {
-                    return (samples, changed);
-                }
-                std::thread::sleep(Duration::from_millis(5));
+                let _ = answered.send((samples, changed));
             }
         });
-        started
-            .recv_timeout(ANSWER_WITHIN)
-            .map_err(|e| e.to_string())?;
-        Ok(Self { stop, thread })
+        Self { ask, answer }
     }
 
-    fn finish(self) -> Result<usize, String> {
+    fn start(&self) -> Result<(), String> {
+        self.ask.send(Ask::Start).map_err(|e| e.to_string())?;
+        self.answer
+            .recv_timeout(ANSWER_WITHIN)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    fn finish(&self) -> Result<usize, String> {
         // What an action sets off may arrive a moment after it answers.
         std::thread::sleep(Duration::from_millis(300));
-        self.stop.store(true, Ordering::SeqCst);
-        let (samples, changed) = self.thread.join().map_err(|_| "the sampler panicked")?;
+        self.ask.send(Ask::Stop).map_err(|e| e.to_string())?;
+        let (samples, changed) = self
+            .answer
+            .recv_timeout(ANSWER_WITHIN)
+            .map_err(|e| e.to_string())?;
         match changed {
             None => Ok(samples),
             Some(changed) => Err(format!("the person's desktop changed: {changed}")),
@@ -499,8 +520,8 @@ struct Elements {
     s: Session,
     controls: Fixture,
     resource: ResourceRef,
-    /// The controls' and the person's applications, for sampling.
-    apps: Vec<AppId>,
+    /// Watches the controls' and the person's applications.
+    sampler: Sampler,
     samples: usize,
 }
 
@@ -523,17 +544,17 @@ impl Elements {
 
     /// Runs `action` while sampling the person's desktop.
     fn quietly(&mut self, action: &str, args: Value) -> Result<ActionOutput, String> {
-        let sampler = Sampler::start(self.apps.clone())?;
+        self.sampler.start()?;
         let out = self.run(action, args);
-        self.samples += sampler.finish()?;
+        self.samples += self.sampler.finish()?;
         out.map_err(|e| format!("{action} {}", describe(e)))
     }
 
     /// `action` refused as `code`, with the person's desktop unchanged.
     fn refused(&mut self, action: &str, args: Value, code: FailureCode) -> Result<(), String> {
-        let sampler = Sampler::start(self.apps.clone())?;
+        self.sampler.start()?;
         let out = self.run(action, args);
-        self.samples += sampler.finish()?;
+        self.samples += self.sampler.finish()?;
         match out {
             Err(RunError::Refused(got)) if got == code => Ok(()),
             other => Err(format!(
@@ -620,25 +641,26 @@ fn want(truth: bool, what: impl Into<String>) -> Result<(), String> {
 
 fn listed(e: &mut Elements) -> Result<String, String> {
     let found = e.find()?;
-    let expect = |name: &str, role: &str, press: bool, set: bool| {
+    let expect = |name: &str, role: ElementRole, press: bool, set: bool| {
         let element = pick(&found, name)?;
         want(
-            element.role.as_str() == role
+            element.role == role
                 && element.press == press
                 && element.set_value == set
                 && element.enabled,
             format!(
-                "{name} is not {role} press {press} set {set}: {}",
+                "{name} is not {} press {press} set {set}: {}",
+                role.as_str(),
                 listing(&found)
             ),
         )
     };
-    expect("Press me", "button", true, false)?;
-    expect("Wrap lines", "checkbox", true, false)?;
-    expect("Name field", "text_field", false, true)?;
-    expect("Notes area", "text_area", false, true)?;
+    expect("Press me", ElementRole::Button, true, false)?;
+    expect("Wrap lines", ElementRole::Checkbox, true, false)?;
+    expect("Name field", ElementRole::TextField, false, true)?;
+    expect("Notes area", ElementRole::TextArea, false, true)?;
     // A pop-up's menu would take the keyboard and pointer.
-    expect("Colour", "combobox", false, false)?;
+    expect("Colour", ElementRole::Combobox, false, false)?;
     want(
         pick(&found, "Name field")?.value.as_deref() == Some("before"),
         "the name field's value is not \"before\"",
@@ -823,8 +845,14 @@ fn while_typing(e: &mut Elements, person: &mut Fixture) -> Result<String, String
     let button = e.named("Press me")?;
     let name = e.named("Name field")?;
     let before = e.presses(PRESS_ME)?;
-    person.ask(json!({ "cmd": "clear" }))?;
     let text = TEXT.repeat(4);
+    // First with no agent at work, so a key lost by how the test types is told apart.
+    person.ask(json!({ "cmd": "clear" }))?;
+    type_as_the_person(&text)?;
+    std::thread::sleep(Duration::from_millis(500));
+    crate::common::same_text(&text, &person.text()?)
+        .map_err(|e| format!("with no agent at work, the person's own typing {e}"))?;
+    person.ask(json!({ "cmd": "clear" }))?;
     let typed = text.clone();
     let done = Arc::new(AtomicBool::new(false));
     let finished = Arc::clone(&done);
@@ -856,7 +884,7 @@ fn while_typing(e: &mut Elements, person: &mut Fixture) -> Result<String, String
     want(actions > 1, format!("only {actions} rounds ran"))?;
     Ok(format!(
         "{} presses and {actions} new values while {} characters were typed; all of them are in \
-         the person's window",
+         the person's window, as in the same typing with no agent at work",
         actions,
         text.chars().count()
     ))
@@ -905,7 +933,10 @@ fn in_use(e: &mut Elements, person: &str) -> Result<String, String> {
 fn stop_trials(report: &mut Report, e: &mut Elements, slot: &HotkeySlot) -> Result<(), String> {
     e.tell("bulk")?;
     let started = Instant::now();
-    let (found, truncated) = match e.quietly("elements.find", json!({ "role": "text_area" }))? {
+    let (found, truncated) = match e.quietly(
+        "elements.find",
+        json!({ "role": ElementRole::TextArea.as_str() }),
+    )? {
         ActionOutput::Elements {
             elements,
             truncated,
@@ -939,7 +970,10 @@ fn stop_trials(report: &mut Report, e: &mut Elements, slot: &HotkeySlot) -> Resu
                 press_stop().map(|()| at)
             });
             // A role nothing has, so the search visits everything.
-            let result = e.run("elements.find", json!({ "role": "tab" }));
+            let result = e.run(
+                "elements.find",
+                json!({ "role": ElementRole::Tab.as_str() }),
+            );
             let returned = Instant::now();
             let pressed = presser.join().map_err(|_| "the presser panicked")??;
             let deadline = Instant::now() + Duration::from_secs(2);
@@ -994,7 +1028,7 @@ pub(super) fn steps(
         s,
         controls,
         resource,
-        apps: vec![theirs.app.clone(), mine.app.clone()],
+        sampler: Sampler::new(vec![theirs.app.clone(), mine.app.clone()]),
         samples: 0,
     };
 
