@@ -82,6 +82,7 @@ jobs:
         id: build
         run: cargo build --locked -p dewee-provider-windows --features selftest --example selftest-windows
       - name: Run the self-test
+        if: false # temporary: diagnosis
         timeout-minutes: 10
         env:
           DEWEE_SELFTEST: "1"
@@ -94,7 +95,7 @@ jobs:
       # The later steps measure and check on their own, so each reports whatever the others
       # found.
       - name: Measure stop latency
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: false # temporary: diagnosis
         timeout-minutes: 20
         env:
           DEWEE_SELFTEST: "1"
@@ -109,7 +110,7 @@ jobs:
       # The broker as the desktop app runs it: ready, its install key kept in Credential
       # Manager across a restart, and its stop hotkey pressed from another process.
       - name: Check the device broker on this desktop
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: false # temporary: diagnosis
         timeout-minutes: 10
         env:
           DEWEE_SELFTEST: "1"

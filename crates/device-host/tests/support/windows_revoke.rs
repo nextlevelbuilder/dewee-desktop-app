@@ -158,6 +158,9 @@ impl Drive {
     fn trial(&mut self, path: Path, case: &mut Case) {
         self.trials += 1;
         let n = self.trials;
+        let t0 = Instant::now();
+        let at = |step: &str| println!("diag: trial {n} +{:?}: {step}", t0.elapsed());
+        at("grant");
         let grant_id = grant(
             &mut self.broker,
             &mut self.peer,
@@ -172,12 +175,15 @@ impl Drive {
             "windows.focus",
             json!({"window_id": self.window}),
         );
+        at("focus");
         // A window action names its window as its target too.
         focus["target_id"] = json!(format!("window:{}", self.window));
         let focused = run_command(&mut self.peer, focus);
         assert_eq!(focused["status"], "succeeded", "{focused}");
+        at("set_text");
         self.fixture.set_text("");
-        wait_idle();
+        at("wait_idle");
+        at(&format!("wait_idle: {}", wait_idle()));
         *lock(&self.sent) = Sent::default();
         let id = format!("type-{n}");
         let text = "dewee revoke ".repeat(700);
@@ -187,6 +193,7 @@ impl Drive {
         );
         let ack = self.peer.expect("computer.command.ack");
         self.peer.ok(&ack, json!({}));
+        at("acked");
         let started = Instant::now();
         while !lock(&self.sent).underway {
             assert!(started.elapsed() < WAIT, "trial {n}: nothing was typed");
@@ -195,6 +202,7 @@ impl Drive {
         let wait = Duration::from_millis(self.between(10, 500));
         self.peer.pump(wait);
 
+        at("revoke");
         let written = self.broker.out.lines().len();
         let revoked = Instant::now();
         match path {
@@ -223,6 +231,7 @@ impl Drive {
             case.to_answer.push(since(answered));
             case.to_last_text.push(last.map_or(0.0, since));
         }
+        at("answered");
         // The revoke is in force, also when the command finished before it was read.
         let until = Instant::now() + WAIT;
         while !self.broker.out.lines()[written..]
@@ -235,6 +244,7 @@ impl Drive {
             );
             self.peer.pump(Duration::from_millis(1));
         }
+        at("after");
         // Nothing runs under the revoked grant.
         let after = run_command(
             &mut self.peer,
@@ -246,6 +256,7 @@ impl Drive {
             ),
         );
         refused(&after, "grant_revoked");
+        at("done");
     }
 
     fn measure(mut self) {
