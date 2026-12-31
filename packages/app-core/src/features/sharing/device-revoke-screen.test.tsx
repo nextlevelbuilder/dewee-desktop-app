@@ -181,6 +181,62 @@ describe("What a computer is doing and what waits there", () => {
   });
 });
 
+describe("A timed read that fails", () => {
+  const busy = {
+    kind: "desktop",
+    id: "d1",
+    name: "Busy",
+    platform: "macos",
+    broker_version: "0.4.1",
+    last_seen_at: null,
+    state: "online",
+    pending_approvals: 1,
+  };
+
+  it("keeps the list and says it could not be refreshed, until a later read succeeds", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let down = false;
+      open({
+        "browser.device.list": () => {
+          if (down) throw new NoAnswerError();
+          return { devices: [busy] };
+        },
+      });
+      expect(await screen.findByText("Busy · macOS")).toBeTruthy();
+      down = true;
+      await act(() => vi.advanceTimersByTimeAsync(DEVICES_LIVE_RECHECK_MS));
+      expect(await screen.findByText("Couldn’t refresh just now. This shows what was last read.")).toBeTruthy();
+      expect(screen.getByText("Busy · macOS")).toBeTruthy();
+      expect(screen.queryByText("Couldn’t load your devices")).toBeNull();
+      down = false;
+      await act(() => vi.advanceTimersByTimeAsync(DEVICES_LIVE_RECHECK_MS));
+      await waitFor(() => expect(screen.queryByText(/Couldn’t refresh/)).toBeNull());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops showing the list once access is refused", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let refused = false;
+      open({
+        "browser.device.list": () => {
+          if (refused) throw new RpcError({ code: "PERMISSION_DENIED", message: "no" });
+          return { devices: [busy] };
+        },
+      });
+      expect(await screen.findByText("Busy · macOS")).toBeTruthy();
+      refused = true;
+      await act(() => vi.advanceTimersByTimeAsync(DEVICES_LIVE_RECHECK_MS));
+      await waitFor(() => expect(screen.queryByText("Busy · macOS")).toBeNull(), AFTER_RETRY);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("Removing a device", () => {
   it("shows the served rows and removes one after a named confirmation, under a key, then reads again", async () => {
     const { request } = open();

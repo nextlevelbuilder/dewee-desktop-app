@@ -294,6 +294,11 @@ function DeviceListBody({
     );
   return (
     <>
+      {list.stale && (
+        <div className="small muted" role="status">
+          {t("staleList")}
+        </div>
+      )}
       <ul className="col" style={{ listStyle: "none", margin: 0, padding: 0 }}>
         {devices.map((d) => (
           <DeviceRow

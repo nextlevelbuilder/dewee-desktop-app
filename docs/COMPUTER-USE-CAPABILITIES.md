@@ -34,7 +34,7 @@ Background element actions leave the pointer, keyboard, focus and clipboard alon
 
 | | macOS | Windows | Linux X11 | Linux Wayland | Linux virtual screen |
 |---|---|---|---|---|---|
-| Global stop shortcut (required for input) | ⌃⌥⌘. | Ctrl+Alt+Shift+. | Ctrl+Alt+Super+. | Bound through the portal; the person may pick another | The computer's own shortcut stops both |
+| Global stop shortcut | ⌃⌥⌘. Input still runs if it cannot be registered; Stop in Dewee still works | Ctrl+Alt+Shift+., required for input | Ctrl+Alt+Super+., required for input | Bound through the portal and required for input; the person may pick another | The computer's own shortcut stops both |
 | Pauses when the person uses mouse or keyboard | Yes while its event watch runs, otherwise best effort | Yes, low-level hooks | Yes with XInput 2, otherwise no | **No** | No person types on that screen |
 | Refuses while locked | Yes | Yes, also the secure desktop and screen saver | When the X screen saver reports it is on | Yes (logind); unknown counts as locked | Reads its own display, so locking the computer does not stop it |
 | Refuses system permission and sign-in prompts | Yes, and secure input | Yes, UAC and credential prompts | Authentication prompts it can identify | **No**: compositor prompts cannot be seen | Not applicable to the person's prompts |
