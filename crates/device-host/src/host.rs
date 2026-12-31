@@ -5,14 +5,15 @@
 //! Gateway relay posts what the Gateway sends into the same queue too ([`Event::Relay`]).
 
 use crate::broker::{
-    ApprovalAsk, Broker, Connection, ConsentAnswerError, Inbound, PendingCommand, StopSwitch,
-    MAX_PENDING_CONSENTS,
+    ApprovalAsk, Broker, CommandOutcome, Connection, ConsentAnswerError, Inbound, PendingCommand,
+    Started, StopSwitch, MAX_PENDING_CONSENTS,
 };
 use crate::install_key::{InstallKey, SecretStore};
 use crate::ipc::{
     parse_host_message, read_line, write_message, BrokerMessage, Connect, ErrorCode, GrantFailure,
     Hello, HostMessage, IpcError, PausedBy, RelayRefusal, RelayState, StateReport,
 };
+use crate::lanes::{LaneNote, LanePool, Running};
 use crate::relay::pin::CertificatePin;
 use crate::relay::wire::{capabilities, LaneReport, REASON_TAKEN_OVER};
 use crate::relay::{
@@ -21,10 +22,16 @@ use crate::relay::{
     WorkspacePolicy, COMMAND_INPUTS,
 };
 use dewee_desktop_control::{
-    action_access, is_elements_command, Clock, DesktopProvider, Enablement, GrantCreate,
+    action_access, is_elements_command, Clock, DesktopProvider, ElementOutcome, Enablement,
+    GrantCreate, RunError,
 };
-use dewee_device_broker::{CommandQueue, FileJournal, LoadOutcome, Lock, CONSENT_TTL_MS};
-use dewee_device_protocol::{Access, FailureCode, PrincipalId, RequestId, TenantId};
+use dewee_device_broker::{
+    CommandQueue, FileJournal, LoadOutcome, Lock, QueueTicket, TargetState, CONSENT_TTL_MS,
+    MAX_QUEUED_PER_SESSION,
+};
+use dewee_device_protocol::{
+    Access, FailureCode, OutgoingMessage, PrincipalId, RequestId, TenantId,
+};
 use dewee_relay_url::RelayUrl;
 use std::collections::VecDeque;
 use std::io::{self, BufRead, Write};
@@ -47,6 +54,9 @@ const WAITING_PROMPT_POLL: Duration = Duration::from_millis(500);
 /// which moves on while the computer sleeps or its clock is set, and a wait does not.
 const GRANT_POLL: Duration = Duration::from_secs(5);
 
+/// The longest the broker waits for its element lanes when it ends.
+const LANE_END_WAIT: Duration = Duration::from_secs(3);
+
 /// Something the broker's loop handles.
 #[derive(Debug)]
 pub enum Event {
@@ -58,6 +68,8 @@ pub enum Event {
     Stop,
     /// The Gateway relay.
     Relay(RelayNote),
+    /// An element lane.
+    Lane(LaneNote),
 }
 
 /// Reads host lines from `input` until it ends or a line is refused, sending each as an
@@ -223,8 +235,14 @@ pub struct Host<P: DesktopProvider, W: Write> {
     relay_refusal: Option<RelayRefusal>,
     /// The state the host was last told, or the one it starts from.
     reported_state: Option<StateReport>,
-    /// Background commands waiting for their turn, run one at a time between events.
+    /// Background commands waiting for their turn, started between events.
     queue: CommandQueue<Queued>,
+    /// The threads background commands run on, when the provider offers them; without,
+    /// they run one at a time on this thread.
+    lanes: Option<LanePool>,
+    /// Commands for this thread that wait until no lane runs one: they use the desktop as
+    /// a whole. While any waits, no lane starts another.
+    exclusive: VecDeque<Queued>,
 }
 
 /// An allowed consent whose `computer.grant.create` has no result yet.
@@ -334,6 +352,19 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 ));
             }
         };
+        let offered = broker.session().provider().element_lanes();
+        let lanes = match (offered, &options.relay) {
+            (Some(offered), Some(relay)) => {
+                match LanePool::start(offered, &relay.events, &stop_control) {
+                    Ok(lanes) => Some(lanes),
+                    Err(e) => {
+                        eprintln!("dewee-device-broker: element lanes: {e}");
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
         let mut host = Self {
             broker,
             switch: stop_control,
@@ -369,6 +400,8 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             relay_refusal: None,
             reported_state: None,
             queue: CommandQueue::default(),
+            lanes,
+            exclusive: VecDeque::new(),
         };
         host.reported_state = Some(host.state());
         let ready = BrokerMessage::Ready {
@@ -595,8 +628,10 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         }
         self.next_display_check = None;
         self.next_capability_check = None;
-        // Acknowledged commands not yet run never run: the Gateway settles them.
+        // Acknowledged commands not yet run never run: the Gateway settles them. One a lane
+        // is running does not reach its effect unless it already has.
         self.queue.clear();
+        self.exclusive.clear();
         self.broker.set_connection(None);
         for id in self.broker.close_approval_prompts() {
             self.send(&BrokerMessage::ApprovalClosed(id))?;
@@ -743,8 +778,10 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
 
     /// Takes one relayed command and acknowledges it. A background element command waits
     /// in the queue for [`Self::run_queued`], behind everything already waiting to be
-    /// handled; past the queue's bounds it is `busy`. Any other command runs at once. A
-    /// command the Gateway cancelled before it arrived is refused and does not run.
+    /// handled; past the queue's bounds it is `busy`. Any other command runs at once,
+    /// unless an element lane is running one: then it waits for every lane, ahead of the
+    /// queue. A command the Gateway cancelled before it arrived is refused and does not
+    /// run.
     fn command(&mut self, session: u64, bytes: &[u8]) -> io::Result<()> {
         let Some(relay) = &self.relay else {
             return Ok(());
@@ -756,12 +793,13 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             Ok(Inbound::Repeat(message)) => relay.send(session, Outbound::Device(message)),
             Ok(Inbound::Fresh(pending)) => {
                 let cmd = pending.command();
-                // The same command sent again while it waits is acknowledged and runs only
-                // once. This comes before the cancel check, so a cancel stays with the
-                // waiting command instead of being spent on the second copy.
-                if self
-                    .queue
-                    .waits(|q| q.pending.command().command_id == cmd.command_id)
+                // The same command sent again while it waits or runs on a lane is
+                // acknowledged and runs only once. This comes before the cancel check, so a
+                // cancel stays with the first one instead of being spent on the second copy.
+                let same = |q: &Queued| q.pending.command().command_id == cmd.command_id;
+                if self.queue.waits(same)
+                    || self.exclusive.iter().any(same)
+                    || self.lanes.as_ref().is_some_and(|l| l.runs(&cmd.command_id))
                 {
                     relay.send(session, Outbound::Device(pending.ack().clone()));
                     return Ok(());
@@ -773,10 +811,22 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 }
                 relay.send(session, Outbound::Device(pending.ack().clone()));
                 if !is_elements_command(cmd) {
-                    return self.run_one(Queued { session, pending });
+                    let lanes_busy = self.lanes.as_ref().is_some_and(LanePool::busy);
+                    if !lanes_busy && self.exclusive.is_empty() {
+                        return self.run_one(Queued { session, pending });
+                    }
+                    if self.exclusive.len() >= MAX_QUEUED_PER_SESSION {
+                        let message = self.broker.refuse_command(pending, FailureCode::Busy);
+                        relay.send(session, Outbound::Device(message));
+                        return Ok(());
+                    }
+                    self.exclusive.push_back(Queued { session, pending });
+                    return Ok(());
                 }
-                let control = action_access(cmd.action.as_str()) == Some(Access::Control);
-                let lock = Lock::application(&cmd.resource, control);
+                // Lanes run one command per application, looking included.
+                let exclusive = self.lanes.is_some()
+                    || action_access(cmd.action.as_str()) == Some(Access::Control);
+                let lock = Lock::application(&cmd.resource, exclusive);
                 let agent_session = cmd.session_id.as_str().to_owned();
                 if let Err(full) =
                     self.queue
@@ -790,39 +840,188 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         Ok(())
     }
 
-    /// True while a command waits for its turn.
+    /// True while a command waits and could start now.
     pub fn has_queued(&self) -> bool {
-        !self.queue.is_empty()
+        match &self.lanes {
+            None => !self.queue.is_empty(),
+            Some(lanes) if !self.exclusive.is_empty() => !lanes.busy(),
+            Some(lanes) => lanes.free().is_some() && self.queue.ready(),
+        }
     }
 
-    /// Runs the next queued background command and sends its result or `outcome_unknown`.
-    /// Call it only when no event is waiting, so a stop, a pause, a cancellation and
-    /// anything else the person or the Gateway sent comes before background work.
+    /// Starts the next waiting command: on a free element lane, or else runs it here and
+    /// sends its result or `outcome_unknown`. Call it only when no event is waiting, so a
+    /// stop, a pause, a cancellation and anything else the person or the Gateway sent comes
+    /// before background work.
     pub fn run_queued(&mut self) -> Flow {
-        let Some((ticket, queued)) = self.queue.take_next() else {
-            return Flow::Continue;
+        let sent = if !self.exclusive.is_empty() {
+            if self.lanes.as_ref().is_some_and(LanePool::busy) {
+                return Flow::Continue;
+            }
+            match self.exclusive.pop_front() {
+                Some(queued) => self.run_one(queued),
+                None => Ok(()),
+            }
+        } else {
+            let lane = match &self.lanes {
+                Some(lanes) => match lanes.free() {
+                    Some(lane) => Some(lane),
+                    None => return Flow::Continue,
+                },
+                None => None,
+            };
+            let Some((ticket, queued)) = self.queue.take_next() else {
+                return Flow::Continue;
+            };
+            match lane {
+                Some(lane) => self.start_on_lane(lane, ticket, queued),
+                None => {
+                    let sent = self.run_one(queued);
+                    self.queue.release(ticket);
+                    sent
+                }
+            }
         };
-        let sent = self.run_one(queued);
-        self.queue.release(ticket);
         if sent.is_err() {
             return Flow::Exit(Exit::Failed);
         }
         self.settle()
     }
 
+    /// The relay a command of socket session `session` is still to be run and answered on.
+    fn relay_of(&self, session: u64) -> Option<&Relay> {
+        let current = self.session.as_ref().is_some_and(|s| s.id == session);
+        self.relay.as_ref().filter(|r| current && !r.is_stopped())
+    }
+
     fn run_one(&mut self, queued: Queued) -> io::Result<()> {
         let Queued { session, pending } = queued;
-        let current = self.session.as_ref().is_some_and(|s| s.id == session);
-        let Some(relay) = self.relay.as_ref().filter(|r| current && !r.is_stopped()) else {
+        let Some(relay) = self.relay_of(session) else {
             return Ok(());
         };
         if relay.take_cancelled(&pending.command().command_id) {
             let message = self.broker.cancel_command(pending);
-            relay.send(session, Outbound::Device(message));
+            self.reply_to(session, message);
             return Ok(());
         }
         let outcome = self.broker.run_command(pending, COMMAND_INPUTS);
-        relay.send(session, Outbound::Device(outcome.message));
+        self.send_outcome(session, outcome)
+    }
+
+    /// Starts `queued` on the free lane `lane`, holding its application's lock until it
+    /// ends.
+    fn start_on_lane(
+        &mut self,
+        lane: usize,
+        ticket: QueueTicket,
+        queued: Queued,
+    ) -> io::Result<()> {
+        let Queued { session, pending } = queued;
+        let Some(relay) = self.relay_of(session) else {
+            self.queue.release(ticket);
+            return Ok(());
+        };
+        if relay.take_cancelled(&pending.command().command_id) {
+            self.queue.release(ticket);
+            let message = self.broker.cancel_command(pending);
+            self.reply_to(session, message);
+            return Ok(());
+        }
+        let (command, job) = match self
+            .broker
+            .start_element_command(lane, pending, COMMAND_INPUTS)
+        {
+            Started::Lane(command, job) => (command, job),
+            Started::Done(outcome) => {
+                self.queue.release(ticket);
+                return self.send_outcome(session, outcome);
+            }
+        };
+        let running = Running {
+            command: *command,
+            job,
+            ticket,
+            session,
+        };
+        let given = match &mut self.lanes {
+            Some(lanes) => lanes.give(lane, running),
+            None => Err(Box::new(running)),
+        };
+        match given {
+            Ok(()) => Ok(()),
+            Err(running) => {
+                let failed = Err(RunError::Refused(FailureCode::ProviderFailed));
+                self.end_on_lane(*running, failed)
+            }
+        }
+    }
+
+    /// Ends the command `running`, which a lane ran, and sends its result.
+    fn end_on_lane(
+        &mut self,
+        running: Running,
+        outcome: Result<ElementOutcome, RunError>,
+    ) -> io::Result<()> {
+        let Running {
+            command,
+            job,
+            ticket,
+            session,
+        } = running;
+        self.queue.release(ticket);
+        let outcome = self.broker.finish_element_command(command, &job, outcome);
+        self.send_outcome(session, outcome)
+    }
+
+    /// Handles what a lane asked or told.
+    fn lane_note(&mut self, note: LaneNote) -> io::Result<()> {
+        match note {
+            LaneNote::Gate {
+                lane,
+                target,
+                reply,
+            } => {
+                // A lane that gave up waiting has no use for the answer.
+                let _ = reply.send(self.gate_lane(lane, target));
+                Ok(())
+            }
+            LaneNote::Done { lane, outcome } => {
+                match self.lanes.as_mut().and_then(|l| l.take(lane)) {
+                    Some(running) => self.end_on_lane(running, outcome),
+                    None => Ok(()),
+                }
+            }
+        }
+    }
+
+    /// Whether the command lane `lane` runs may act on `target`: not after its socket
+    /// session ended or the Gateway cancelled it, and then as the broker answers.
+    fn gate_lane(&mut self, lane: usize, target: TargetState) -> Result<(), RunError> {
+        let gone = || RunError::Refused(FailureCode::Stopped);
+        let running = self.lanes.as_ref().and_then(|l| l.running(lane));
+        let running = running.ok_or_else(gone)?;
+        match self.relay_of(running.session) {
+            None => return Err(FailureCode::CapabilityOff.into()),
+            Some(relay) if relay.take_cancelled(&running.command.command().command_id) => {
+                return Err(FailureCode::Cancelled.into());
+            }
+            Some(_) => {}
+        }
+        let running = self.lanes.as_ref().and_then(|l| l.running(lane));
+        let running = running.ok_or_else(gone)?;
+        self.broker
+            .gate_element_command(&running.command, &running.job, target)
+    }
+
+    /// Sends `message` on the socket session `session`, if it is still the one attached.
+    fn reply_to(&mut self, session: u64, message: OutgoingMessage) {
+        if let Some(relay) = self.relay_of(session) {
+            relay.send(session, Outbound::Device(message));
+        }
+    }
+
+    fn send_outcome(&mut self, session: u64, outcome: CommandOutcome) -> io::Result<()> {
+        self.reply_to(session, outcome.message);
         match outcome.activity {
             Some(activity) => self.send(&BrokerMessage::Activity(activity)),
             None => Ok(()),
@@ -1032,6 +1231,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             provider.info().name,
             BROKER_VERSION,
             &provider.background_support(),
+            self.lanes.as_ref().map_or(1, LanePool::len),
         )
     }
 
@@ -1172,6 +1372,10 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             Event::End => return Flow::Exit(Exit::Clean),
             Event::Relay(note) => {
                 let result = self.relay_event(note);
+                return self.reply(result);
+            }
+            Event::Lane(note) => {
+                let result = self.lane_note(note);
                 return self.reply(result);
             }
             Event::Stop => {
@@ -1322,6 +1526,11 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
 
     /// Ends the broker: releases held input and records a clean shutdown.
     pub fn finish(mut self) {
+        if let Some(lanes) = &mut self.lanes {
+            // Nothing a lane still runs may act on once the broker is ending.
+            self.switch.hold();
+            lanes.close(LANE_END_WAIT);
+        }
         if let Err(e) = self.broker.shutdown() {
             eprintln!("dewee-device-broker: shutdown: {e}");
         }
@@ -1351,8 +1560,8 @@ pub fn run<P: DesktopProvider, W: Write>(
             Event::End => return Exit::Clean,
             // Nothing runs yet; the stop is kept by the switch's lanes.
             Event::Stop => {}
-            // No relay runs before the broker starts.
-            Event::Relay(_) => {}
+            // No relay or lane runs before the broker starts.
+            Event::Relay(_) | Event::Lane(_) => {}
         }
     };
     let mut host = match Host::start(hello, out, switch, options, make_provider) {

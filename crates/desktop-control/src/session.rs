@@ -550,11 +550,7 @@ impl<P: DesktopProvider> ControlSession<P> {
             return Err(FailureCode::UnsupportedEnvironment.into());
         }
         let control = match action.access() {
-            Access::Control => Some(
-                run.store
-                    .control_slot()
-                    .begin_background(&cmd.command_id)?,
-            ),
+            Access::Control => Some(run.store.control_slot().begin_background(&cmd.command_id)?),
             Access::Observe => None,
         };
         // An element this broker did not hand out under this application is refused before

@@ -113,7 +113,10 @@ mod tests {
         let slot = ControlSlot::default();
         let a = slot.begin_background(&id("a")).unwrap();
         let b = slot.begin_background(&id("b")).unwrap();
-        assert_eq!(slot.begin_background(&id("a")).unwrap_err(), FailureCode::Busy);
+        assert_eq!(
+            slot.begin_background(&id("a")).unwrap_err(),
+            FailureCode::Busy
+        );
         assert_eq!(slot.begin(&id("f")).unwrap_err(), FailureCode::Busy);
         drop(a);
         assert_eq!(slot.begin(&id("f")).unwrap_err(), FailureCode::Busy);

@@ -20,6 +20,7 @@ use dewee_device_broker::{
     GrantStore, Policy, PolicyRequest, ResolveTarget, Resolved, Risk, TargetState,
 };
 use dewee_device_protocol::{params_digest, CommandEnvelope, FailureCode, TargetId};
+use std::fmt;
 
 /// A background element command that passed the checks which need nothing from the
 /// application, ready to run on a lane. It holds the command's place in the control slot
@@ -43,6 +44,16 @@ pub struct ElementJob {
     /// When it was prepared.
     pub(crate) now_ms: u64,
     pub(crate) _control: Option<ControlTicket>,
+}
+
+impl fmt::Debug for ElementJob {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Not the arguments: a value to set is the person's.
+        f.debug_struct("ElementJob")
+            .field("command_id", &self.cmd.command_id)
+            .field("app", &self.app)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What an element command's effect returns, before the elements get the broker's ids.

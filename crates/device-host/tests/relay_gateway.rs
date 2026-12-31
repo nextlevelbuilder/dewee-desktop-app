@@ -13,8 +13,9 @@ mod windows_revoke;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use dewee_desktop_control::{
-    BackgroundReason, BackgroundSupport, Bounds, Clock, DesktopProvider, DisplayId, DisplayInfo,
-    FakeProvider, Hook, LiveDisplays, LiveTakeover, TakeoverSupport,
+    AppId, BackgroundReason, BackgroundSupport, Bounds, Clock, DesktopProvider, DisplayId,
+    DisplayInfo, ElementLanes, FakeProvider, Hook, LiveDisplays, LiveTakeover, ProviderError,
+    TakeoverSupport,
 };
 use dewee_device_broker::{LaneState, CONSENT_TTL_MS, MAX_CONSENTS};
 use dewee_device_host::broker::StopSwitch;
@@ -824,11 +825,24 @@ fn a_device_without_background_actions_says_so_and_asks_the_person_nothing() {
 /// The background grant `g-bg`, consented to in the host and created at the Gateway's
 /// generation.
 fn background_grant(broker: &mut Broker, peer: &mut Peer) {
-    peer.event("computer.grant.request", background_request("req-bg"));
+    background_grant_of(broker, peer, "req-bg", FIXTURE_APP, "g-bg");
+}
+
+/// As [`background_grant`], of the application `resource`, asked as `request_id`.
+fn background_grant_of(
+    broker: &mut Broker,
+    peer: &mut Peer,
+    request_id: &str,
+    resource: &str,
+    grant_id: &str,
+) {
+    let mut request = background_request(request_id);
+    request["resource"] = json!(resource);
+    peer.event("computer.grant.request", request);
     let prompt = broker.expect(&mut Some(&mut *peer), |l| l["type"] == "consent_request");
     assert_eq!(prompt["mode"]["presence"], "background");
     broker.host(
-        json!({"type": "consent", "request_id": "req-bg", "answer": "allow", "lifetime_s": 600}),
+        json!({"type": "consent", "request_id": request_id, "answer": "allow", "lifetime_s": 600}),
     );
     let create = peer.expect("computer.grant.create");
     let p = &create["params"];
@@ -837,8 +851,8 @@ fn background_grant(broker: &mut Broker, peer: &mut Peer) {
     peer.ok(
         &create,
         json!({"grant": {
-            "grant_id": "g-bg", "device_id": DEVICE, "agent_id": "agent-1",
-            "session_id": "sess-1", "mode": p["mode"], "resource": FIXTURE_APP,
+            "grant_id": grant_id, "device_id": DEVICE, "agent_id": "agent-1",
+            "session_id": "sess-1", "mode": p["mode"], "resource": resource,
             "actions": p["actions"], "consent_id": p["consent_id"], "policy_epoch": EPOCH,
             "lease_generation": GENERATION, "issued_at_ms": issued,
             "expires_at_ms": issued + 600_000,
@@ -1004,6 +1018,275 @@ fn a_waiting_command_sent_again_after_its_cancel_still_does_not_run() {
         "{:?}",
         peer.requests
     );
+    broker.finish();
+}
+
+const OTHER_APP: &str = "app:dev.dewee.other";
+
+/// A fake with background actions that lists the second application too.
+fn two_apps() -> FakeProvider {
+    let mut fake = FakeProvider::with_background();
+    let mut other = fake.apps[0].clone();
+    other.id = AppId::new("dev.dewee.other").unwrap();
+    other.running = true;
+    fake.apps.push(other);
+    fake
+}
+
+/// A provider whose element commands run on as many lanes as `lanes` holds providers,
+/// each lane taking the next one for its first command.
+fn with_lanes(lanes: Vec<FakeProvider>) -> FakeProvider {
+    let count = lanes.len();
+    let lanes = Mutex::new(VecDeque::from(lanes));
+    let mut provider = two_apps();
+    provider.element_lanes = Some(ElementLanes {
+        count,
+        factory: Arc::new(move |_interrupt| {
+            let next = lanes.lock().unwrap().pop_front();
+            match next {
+                Some(fake) => Ok(Box::new(fake) as Box<dyn DesktopProvider>),
+                None => Err(ProviderError::FailedAfterStart),
+            }
+        }),
+    });
+    provider
+}
+
+/// Holds the next element preflight of the fake it is given to: says when it is held, and
+/// goes on once told to.
+fn held() -> (Hook, mpsc::Receiver<()>, Sender<()>) {
+    let (release, held) = mpsc::channel::<()>();
+    let (holding, is_holding) = mpsc::channel::<()>();
+    let hook = Hook(Box::new(move || {
+        let _ = holding.send(());
+        let _ = held.recv_timeout(WAIT);
+    }));
+    (hook, is_holding, release)
+}
+
+fn find_in(id: &str, app: &str, grant_id: &str) -> Value {
+    let mut cmd = element_command(id, app, "elements.find", json!({}));
+    cmd["resource"] = json!(app);
+    cmd["grant_id"] = json!(grant_id);
+    cmd
+}
+
+/// The next `count` results, as `<command> <code>`, in the order they were sent.
+fn results(peer: &mut Peer, count: usize) -> Vec<String> {
+    let mut results = Vec::new();
+    while results.len() < count {
+        let frame = peer.next_request();
+        peer.ok(&frame, json!({}));
+        if frame["method"] == "computer.command.result" {
+            let params = &frame["params"];
+            let code = params["outcome"]["code"].as_str().unwrap_or("succeeded");
+            results.push(format!("{} {code}", params["command_id"].as_str().unwrap()));
+        }
+    }
+    results
+}
+
+/// Two lanes, each grant on its own application.
+fn two_lanes(first: FakeProvider, second: FakeProvider) -> (Broker, Gateway, Peer) {
+    let (mut broker, gateway, mut peer, _key) = attached(with_lanes(vec![first, second]));
+    background_grant(&mut broker, &mut peer);
+    background_grant_of(&mut broker, &mut peer, "req-other", OTHER_APP, "g-other");
+    (broker, gateway, peer)
+}
+
+#[test]
+fn a_held_application_holds_back_only_its_own_commands() {
+    let (hook, holding, release) = held();
+    let mut first = two_apps();
+    first.during_element_preflight = Some(hook);
+    let (broker, _gateway, mut peer) = two_lanes(first, two_apps());
+    assert_eq!(
+        peer.declared.as_ref().unwrap()["background"]["max_concurrent"],
+        2
+    );
+
+    peer.event("computer.command", find_in("a-1", FIXTURE_APP, "g-bg"));
+    holding.recv_timeout(WAIT).expect("the first command");
+    // The same application waits behind the held one; the other application does not.
+    peer.event("computer.command", find_in("a-2", FIXTURE_APP, "g-bg"));
+    peer.event("computer.command", find_in("b-1", OTHER_APP, "g-other"));
+    assert_eq!(results(&mut peer, 1), ["b-1 succeeded"]);
+    // Sent again while it runs, it is acknowledged and runs once.
+    peer.event("computer.command", find_in("a-1", FIXTURE_APP, "g-bg"));
+    peer.read_by_device();
+    release.send(()).unwrap();
+    assert_eq!(results(&mut peer, 2), ["a-1 succeeded", "a-2 succeeded"]);
+    broker.finish();
+}
+
+#[test]
+fn a_command_for_the_whole_desktop_waits_for_every_lane_and_holds_new_ones_back() {
+    let (hook, holding, release) = held();
+    let mut first = two_apps();
+    first.during_element_preflight = Some(hook);
+    let (broker, _gateway, mut peer) = two_lanes(first, two_apps());
+
+    peer.event("computer.command", find_in("a-1", FIXTURE_APP, "g-bg"));
+    holding.recv_timeout(WAIT).expect("the first command");
+    // A foreground command (refused: the grant is of one application) and then work for
+    // the other application, which a free lane could take.
+    peer.event(
+        "computer.command",
+        command(
+            "fg",
+            "g-bg",
+            "observe",
+            "screen.capture",
+            json!({"target": "screen"}),
+            EPOCH,
+            GENERATION,
+        ),
+    );
+    peer.event("computer.command", find_in("b-1", OTHER_APP, "g-other"));
+    peer.read_by_device();
+    peer.pump(Duration::from_millis(300));
+    assert!(
+        !peer
+            .requests
+            .iter()
+            .any(|r| r["method"] == "computer.command.result"),
+        "{:?}",
+        peer.requests
+    );
+    release.send(()).unwrap();
+    let answered = results(&mut peer, 3);
+    assert_eq!(answered[0], "a-1 succeeded");
+    assert!(answered[1].starts_with("fg "), "{answered:?}");
+    assert_eq!(answered[2], "b-1 succeeded");
+    broker.finish();
+}
+
+#[test]
+fn a_stop_ends_every_lane_before_its_effect() {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (hook_a, holding_a, release_a) = held();
+    let (hook_b, holding_b, release_b) = held();
+    let lane = |hook| {
+        let mut fake = two_apps();
+        fake.element_log = Some(Arc::clone(&log));
+        fake.during_element_preflight = Some(hook);
+        fake
+    };
+    let (mut broker, _gateway, mut peer) = two_lanes(lane(hook_a), lane(hook_b));
+
+    peer.event("computer.command", find_in("a-1", FIXTURE_APP, "g-bg"));
+    holding_a.recv_timeout(WAIT).expect("the first command");
+    peer.event("computer.command", find_in("b-1", OTHER_APP, "g-other"));
+    holding_b.recv_timeout(WAIT).expect("the second command");
+    broker.host(json!({"type": "stop", "scope": "all"}));
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "state" && l["stopped"] == true
+    });
+    release_a.send(()).unwrap();
+    release_b.send(()).unwrap();
+    let mut answered = results(&mut peer, 2);
+    answered.sort();
+    assert_eq!(answered, ["a-1 stopped", "b-1 stopped"]);
+    assert!(log.lock().unwrap().is_empty());
+    broker.finish();
+}
+
+#[test]
+fn a_grant_revoked_while_its_lane_is_held_presses_nothing() {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (hook, holding, release) = held();
+    let mut first = two_apps();
+    first.element_log = Some(Arc::clone(&log));
+    // The find passes; the press is held.
+    first.element_preflights_before_hook = 1;
+    first.during_element_preflight = Some(hook);
+    let (broker, _gateway, mut peer) = two_lanes(first, two_apps());
+
+    let found = run_command(
+        &mut peer,
+        element_command(
+            "c-find",
+            FIXTURE_APP,
+            "elements.find",
+            json!({"name": "Save"}),
+        ),
+    );
+    assert_eq!(found["status"], "succeeded", "{found}");
+    let press = element_command(
+        "c-press",
+        "window:fixture-1",
+        "elements.press",
+        json!({"window_id": "fixture-1",
+               "element_id": found["output"]["elements"][0]["element_id"]}),
+    );
+    peer.event("computer.command", press);
+    holding.recv_timeout(WAIT).expect("the press");
+    peer.event(
+        "computer.grant.revoked",
+        json!({"grant_id": "g-bg", "device_id": DEVICE, "reason": "grant_revoked"}),
+    );
+    peer.read_by_device();
+    release.send(()).unwrap();
+    assert_eq!(results(&mut peer, 1), ["c-press grant_revoked"]);
+    assert!(log.lock().unwrap().is_empty());
+    broker.finish();
+}
+
+#[test]
+fn a_command_whose_socket_ended_while_its_lane_was_held_does_not_act() {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (hook, holding, release) = held();
+    let mut first = two_apps();
+    first.element_log = Some(Arc::clone(&log));
+    first.element_preflights_before_hook = 1;
+    first.during_element_preflight = Some(hook);
+    let (mut broker, gateway, mut peer, key) = attached(with_lanes(vec![first, two_apps()]));
+    background_grant(&mut broker, &mut peer);
+    let found = run_command(
+        &mut peer,
+        element_command(
+            "c-find",
+            FIXTURE_APP,
+            "elements.find",
+            json!({"name": "Save"}),
+        ),
+    );
+    let press = element_command(
+        "c-press",
+        "window:fixture-1",
+        "elements.press",
+        json!({"window_id": "fixture-1",
+               "element_id": found["output"]["elements"][0]["element_id"]}),
+    );
+    peer.event("computer.command", press);
+    holding.recv_timeout(WAIT).expect("the press");
+    drop(peer);
+    // The relay has told the broker the socket ended by the time it connects again.
+    let mut peer = gateway.accept();
+    release.send(()).unwrap();
+    // The broker attaches again, with the grant still live at the Gateway.
+    peer.attach(&key, GENERATION, "running", json!(["g-bg"]));
+    broker.expect(&mut Some(&mut peer), is_state("attached"));
+    peer.pump(Duration::from_millis(300));
+    assert!(log.lock().unwrap().is_empty());
+    broker.finish();
+}
+
+#[test]
+fn a_lane_whose_provider_panics_answers_and_takes_the_next_command_with_a_new_one() {
+    let mut first = two_apps();
+    first.during_element_preflight = Some(Hook(Box::new(|| panic!("the provider failed"))));
+    // One lane: the second provider replaces the first.
+    let provider = {
+        let mut provider = with_lanes(vec![first, two_apps()]);
+        provider.element_lanes.as_mut().unwrap().count = 1;
+        provider
+    };
+    let (mut broker, _gateway, mut peer, _key) = attached(provider);
+    background_grant(&mut broker, &mut peer);
+    let find = |id: &str| find_in(id, FIXTURE_APP, "g-bg");
+    refused(&run_command(&mut peer, find("c-1")), "provider_failed");
+    assert_eq!(run_command(&mut peer, find("c-2"))["status"], "succeeded");
     broker.finish();
 }
 

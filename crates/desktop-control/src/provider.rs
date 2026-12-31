@@ -7,9 +7,10 @@ use crate::elements::{
     ElementView, FoundElements,
 };
 use crate::CaptureId;
-use dewee_device_broker::TargetState;
+use dewee_device_broker::{StopLane, TargetState};
 use dewee_device_protocol::{CommandEnvelope, FailureCode, TargetId};
 use std::fmt;
+use std::sync::Arc;
 
 /// Where one command's input may land, which the session derives from the command's
 /// granted resource and its target. A provider checks it immediately before every key
@@ -484,6 +485,33 @@ impl fmt::Debug for ActionOutput {
     }
 }
 
+/// The most element lanes one broker runs: the Gateway's bound on an installation's
+/// `max_concurrent`.
+pub const MAX_ELEMENT_LANES: usize = 8;
+
+/// Makes the provider one element lane works with. It is called on the lane's own thread,
+/// with the stop lane that ends that provider's actions between two input events.
+pub type ElementLaneFactory =
+    dyn Fn(Arc<StopLane>) -> Result<Box<dyn DesktopProvider>, ProviderError> + Send + Sync;
+
+/// How a provider runs element commands on threads of their own.
+#[derive(Clone)]
+pub struct ElementLanes {
+    /// How many commands, each on a different application, may run at once: 1 to
+    /// [`MAX_ELEMENT_LANES`].
+    pub count: usize,
+    /// Makes one lane's provider.
+    pub factory: Arc<ElementLaneFactory>,
+}
+
+impl fmt::Debug for ElementLanes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ElementLanes")
+            .field("count", &self.count)
+            .finish_non_exhaustive()
+    }
+}
+
 /// An OS provider. The broker owns every authority, scope and stop check; a provider only
 /// carries out an action it is handed, on the OS's public, consented APIs.
 ///
@@ -654,6 +682,15 @@ pub trait DesktopProvider {
     /// application has one id.
     fn app_aliases(&self, _apps: &[AppId]) -> Vec<Vec<AppId>> {
         Vec::new()
+    }
+
+    /// How element commands on different applications can run at the same time: each lane
+    /// gets a provider of its own, made on its own thread. `None`, the default, runs them
+    /// one at a time on the broker's thread. A provider returns lanes only where a slow or
+    /// hung application was shown not to hold the others back, and every one of its calls
+    /// into an application is bounded in time.
+    fn element_lanes(&self) -> Option<ElementLanes> {
+        None
     }
 }
 

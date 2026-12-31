@@ -1,8 +1,8 @@
 //! Hierarchical resource locks and the bounded, fair queue in front of them: which
 //! background commands of one installation may run at the same time, and in what order the
 //! rest wait. The broker is the final arbiter; the Gateway's own queue only spares it work.
-//! The broker runs one command at a time today, so the locks bound what a broker that runs
-//! several may do.
+//! The broker runs as many at once as the provider offers element lanes, one without, and
+//! the locks bound which of them may run together.
 //!
 //! A lock is a path from a root (the desktop) down to what is acted on (an application),
 //! taken shared or exclusive. Two locks conflict when one path holds the other,
@@ -125,7 +125,20 @@ impl<T> CommandQueue<T> {
     /// The oldest waiting item that can run now, its lock taken: no running command and no
     /// earlier waiting one conflicts with it.
     pub fn take_next(&mut self) -> Option<(QueueTicket, T)> {
-        let index = (0..self.waiting.len()).find(|&i| {
+        let index = self.next_index()?;
+        let waiting = self.waiting.remove(index)?;
+        self.next += 1;
+        self.held.push((self.next, waiting.lock));
+        Some((QueueTicket(self.next), waiting.item))
+    }
+
+    /// True when [`Self::take_next`] would return an item.
+    pub fn ready(&self) -> bool {
+        self.next_index().is_some()
+    }
+
+    fn next_index(&self) -> Option<usize> {
+        (0..self.waiting.len()).find(|&i| {
             let lock = &self.waiting[i].lock;
             !self.held.iter().any(|(_, held)| held.conflicts(lock))
                 && !self
@@ -133,11 +146,7 @@ impl<T> CommandQueue<T> {
                     .iter()
                     .take(i)
                     .any(|earlier| earlier.lock.conflicts(lock))
-        })?;
-        let waiting = self.waiting.remove(index)?;
-        self.next += 1;
-        self.held.push((self.next, waiting.lock));
-        Some((QueueTicket(self.next), waiting.item))
+        })
     }
 
     /// Gives back the lock of a command that finished.
@@ -212,6 +221,7 @@ mod tests {
         let (t1, first) = q.take_next().unwrap();
         assert_eq!(first, "a1");
         // The input waits for a1; b1 is free of a1 but must not overtake the input.
+        assert!(!q.ready() && !q.is_empty());
         assert!(q.take_next().is_none());
         q.release(t1);
         let (t2, second) = q.take_next().unwrap();
