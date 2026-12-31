@@ -10,6 +10,57 @@
 use crate::backend::{HeldInput, InputEvent, MouseButton};
 use dewee_desktop_control::OsPoint;
 use std::io::BufRead;
+#[cfg(any(windows, test))]
+use std::sync::mpsc::{channel, sync_channel, Sender, SyncSender};
+#[cfg(any(windows, test))]
+use std::time::Duration;
+
+/// Has the guard told what is held, from a thread of its own. A guard that stays alive and
+/// stops reading fills its pipe and blocks the write: neither the stop hotkey's release
+/// nor the lock it takes may wait for that.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone)]
+pub(crate) struct Teller(Sender<Option<SyncSender<()>>>);
+
+#[cfg(any(windows, test))]
+impl Teller {
+    /// Runs `write` with what `snapshot` reads each time it is told, until every clone is
+    /// dropped. `write` is dropped with the thread.
+    pub(crate) fn start(
+        snapshot: impl Fn() -> String + Send + 'static,
+        mut write: impl FnMut(&str) + Send + 'static,
+    ) -> std::io::Result<Self> {
+        let (tell, told) = channel::<Option<SyncSender<()>>>();
+        std::thread::Builder::new()
+            .name("held-input-guard".to_owned())
+            .spawn(move || {
+                while let Ok(first) = told.recv() {
+                    // One line answers all that was told so far: it names everything that
+                    // is held now.
+                    let waiting: Vec<_> = std::iter::once(first)
+                        .chain(told.try_iter())
+                        .flatten()
+                        .collect();
+                    write(&snapshot());
+                    for written in waiting {
+                        let _ = written.send(());
+                    }
+                }
+            })?;
+        Ok(Self(tell))
+    }
+
+    /// Has what is held now written, without waiting for it.
+    pub(crate) fn tell(&self) {
+        let _ = self.0.send(None);
+    }
+
+    /// Has what is held now written and waits that long for it. False when it was not.
+    pub(crate) fn tell_and_wait(&self, wait: Duration) -> bool {
+        let (written, done) = sync_channel(1);
+        self.0.send(Some(written)).is_ok() && done.recv_timeout(wait).is_ok()
+    }
+}
 
 /// Everything held, as one line without its end: `bl`, `br` and `bm` are the buttons, `k65`
 /// a key by its virtual-key code, `x37` an extended key. Empty when nothing is held.
@@ -83,6 +134,7 @@ pub fn releases_at_end(mut input: impl BufRead) -> Vec<InputEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
 
     const AT: OsPoint = OsPoint { x: 4.0, y: 5.0 };
 
@@ -111,6 +163,45 @@ mod tests {
         assert!(held("").is_empty());
         // What it does not know is left out, and the rest still counts.
         assert_eq!(held("?? k kx9 bm x37 k160 k70000"), holding());
+    }
+
+    #[test]
+    fn a_guard_that_stops_reading_blocks_no_one_who_tells_it() {
+        let held = Arc::new(Mutex::new(String::from("k65")));
+        let (lines, written) = channel::<String>();
+        // The write blocks until the test lets it through, as a full pipe does.
+        let (let_through, gate) = channel::<()>();
+        let state = Arc::clone(&held);
+        let teller = Teller::start(
+            move || state.lock().unwrap().clone(),
+            move |line| {
+                gate.recv().unwrap();
+                lines.send(line.to_owned()).unwrap();
+            },
+        )
+        .unwrap();
+
+        teller.tell();
+        assert!(!teller.tell_and_wait(Duration::from_millis(50)));
+        // Neither the one who tells nor the state it tells of waits for the write.
+        *held.try_lock().unwrap() = "bl".to_owned();
+        teller.tell();
+
+        let_through.send(()).unwrap();
+        let_through.send(()).unwrap();
+        let_through.send(()).unwrap();
+        assert!(teller.tell_and_wait(Duration::from_secs(5)));
+        // The last line names what is held, whatever was told meanwhile.
+        let mut last = String::new();
+        while let Ok(line) = written.try_recv() {
+            last = line;
+        }
+        assert_eq!(last, "bl");
+
+        // Dropped, the thread ends and lets go of the guard's input.
+        drop(teller);
+        drop(let_through);
+        assert!(written.recv_timeout(Duration::from_secs(5)).is_err());
     }
 
     #[test]

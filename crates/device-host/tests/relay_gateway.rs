@@ -17,7 +17,7 @@ use dewee_desktop_control::{
     DisplayInfo, ElementHandle, ElementLanes, FakeProvider, Hook, LiveDisplays, LiveTakeover,
     ProviderError, TakeoverSupport, WindowId,
 };
-use dewee_device_broker::{LaneState, CONSENT_TTL_MS, MAX_CONSENTS};
+use dewee_device_broker::{LaneState, StopLane, CONSENT_TTL_MS, MAX_CONSENTS};
 use dewee_device_host::broker::StopSwitch;
 use dewee_device_host::host::{run, spawn_reader, Event, Exit, HostOptions, ProviderSetup};
 use dewee_device_host::install_key::{SecretStore, SecretStoreError};
@@ -194,6 +194,30 @@ impl Broker {
     fn with_factory<P: DesktopProvider + 'static>(
         platform: &'static str,
         heartbeat: Duration,
+        backoff: (Duration, Duration),
+        clock: Clock,
+        base_verifier: Option<Arc<dyn ServerCertVerifier>>,
+        make_provider: impl FnOnce(ProviderSetup<'_>) -> Result<P, String> + Send + 'static,
+    ) -> Self {
+        let poll = Duration::from_millis(10);
+        Self::polled(
+            poll,
+            platform,
+            heartbeat,
+            backoff,
+            clock,
+            base_verifier,
+            make_provider,
+        )
+    }
+
+    /// Like [`Broker::with_factory`], with an idle relay that looks for queued messages
+    /// every `poll`.
+    #[allow(clippy::too_many_arguments)]
+    fn polled<P: DesktopProvider + 'static>(
+        poll: Duration,
+        platform: &'static str,
+        heartbeat: Duration,
         (backoff_min, backoff_max): (Duration, Duration),
         clock: Clock,
         base_verifier: Option<Arc<dyn ServerCertVerifier>>,
@@ -226,7 +250,8 @@ impl Broker {
                         backoff_min,
                         backoff_max,
                         io_timeout: Duration::from_secs(5),
-                        poll: Duration::from_millis(10),
+                        poll,
+                        poll_running: Duration::from_millis(5),
                         display_poll: DISPLAY_POLL,
                         capabilities_poll: DISPLAY_POLL,
                         displays_debounce: DEBOUNCE,
@@ -375,6 +400,8 @@ impl Gateway {
             match self.listener.accept() {
                 Ok((stream, _)) => {
                     stream.set_nonblocking(false).unwrap();
+                    // As the Gateway sends (Go turns Nagle's algorithm off).
+                    stream.set_nodelay(true).unwrap();
                     stream
                         .set_read_timeout(Some(Duration::from_secs(5)))
                         .unwrap();
@@ -1352,6 +1379,15 @@ fn a_grant_revoked_while_its_lane_is_held_presses_nothing() {
     broker.finish();
 }
 
+/// What an attach answers while the background grant `grant_id` still authorizes.
+fn live_background_grant(grant_id: &str) -> Value {
+    json!([{"grant_id": grant_id, "device_id": DEVICE, "agent_id": "agent-1",
+        "session_id": "sess-1", "mode": {"access": "control", "presence": "background"},
+        "resource": FIXTURE_APP, "actions": ["elements.find", "elements.press"],
+        "consent_id": "cns-x", "policy_epoch": EPOCH, "lease_generation": GENERATION,
+        "issued_at_ms": now(), "expires_at_ms": now() + 600_000}])
+}
+
 #[test]
 fn a_command_whose_socket_ended_while_its_lane_was_held_does_not_act() {
     let log = Arc::new(Mutex::new(Vec::new()));
@@ -1385,10 +1421,126 @@ fn a_command_whose_socket_ended_while_its_lane_was_held_does_not_act() {
     let mut peer = gateway.accept();
     release.send(()).unwrap();
     // The broker attaches again, with the grant still live at the Gateway.
-    peer.attach(&key, GENERATION, "running", json!(["g-bg"]));
+    peer.attach(&key, GENERATION, "running", live_background_grant("g-bg"));
     broker.expect(&mut Some(&mut peer), is_state("attached"));
     peer.pump(Duration::from_millis(300));
+    assert!(!peer.closed, "the attach was not taken");
     assert!(log.lock().unwrap().is_empty());
+    broker.finish();
+}
+
+#[test]
+fn a_command_sent_again_on_a_new_socket_while_its_lane_holds_it_is_answered_there() {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (hook, holding, release) = held();
+    let mut first = two_apps();
+    first.element_log = Some(Arc::clone(&log));
+    first.element_preflights_before_hook = 1;
+    first.during_element_preflight = Some(hook);
+    let (mut broker, gateway, mut peer, key) = attached(with_lanes(vec![first, two_apps()]));
+    background_grant(&mut broker, &mut peer);
+    let found = run_command(
+        &mut peer,
+        element_command(
+            "c-find",
+            FIXTURE_APP,
+            "elements.find",
+            json!({"name": "Save"}),
+        ),
+    );
+    let press = element_command(
+        "c-press",
+        "window:fixture-1",
+        "elements.press",
+        json!({"window_id": "fixture-1",
+               "element_id": found["output"]["elements"][0]["element_id"]}),
+    );
+    peer.event("computer.command", press.clone());
+    holding.recv_timeout(WAIT).expect("the press");
+    peer.expect("computer.command.ack");
+    drop(peer);
+    let mut peer = gateway.accept();
+    peer.attach(&key, GENERATION, "running", live_background_grant("g-bg"));
+    // The link reads the policy before it serves commands.
+    peer.pump(Duration::from_millis(200));
+    peer.event("computer.command", press);
+    peer.expect("computer.command.ack");
+    release.send(()).unwrap();
+    // One answer, on the socket that asked last, and nothing was pressed.
+    assert_eq!(results(&mut peer, 1), ["c-press capability_off"]);
+    assert!(log.lock().unwrap().is_empty());
+    broker.finish();
+}
+
+#[test]
+fn a_grant_that_expires_while_its_lane_acts_interrupts_that_lane() {
+    // The broker's clock, moved past the grant's end while the press is in the provider.
+    let ahead = Arc::new(AtomicU64::new(0));
+    let read = Arc::clone(&ahead);
+    let clock = Clock::new(move || now() + read.load(Ordering::SeqCst));
+    let lane: Arc<OnceLock<Arc<StopLane>>> = Arc::default();
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let (watched, seen) = (Arc::clone(&lane), Arc::clone(&interrupted));
+    let mut acting = two_apps();
+    acting.element_error = Some(ProviderError::TargetGone);
+    acting.during_element_effect = Some(Hook(Box::new(move || {
+        ahead.store(3_600_000, Ordering::SeqCst);
+        let until = Instant::now() + WAIT;
+        while watched.get().unwrap().state() == LaneState::Running && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        seen.store(
+            watched.get().unwrap().state() != LaneState::Running,
+            Ordering::SeqCst,
+        );
+    })));
+    let acting = Mutex::new(Some(acting));
+    let mut provider = two_apps();
+    provider.element_lanes = Some(ElementLanes {
+        count: 2,
+        factory: Arc::new(move |interrupt| {
+            // Only the lane that takes the first command acts.
+            let _ = lane.set(interrupt);
+            let fake = acting.lock().unwrap().take().unwrap_or_else(two_apps);
+            Ok(Box::new(fake) as Box<dyn DesktopProvider>)
+        }),
+    });
+    let mut broker = Broker::with_clock(
+        provider,
+        Duration::from_millis(50),
+        Duration::from_millis(200),
+        clock,
+    );
+    let key = broker.public_key();
+    let gateway = Gateway::new();
+    broker.connect(&gateway.url());
+    let mut peer = gateway.accept();
+    peer.attach(&key, GENERATION, "running", json!([]));
+    broker.expect(&mut Some(&mut peer), is_state("attached"));
+    background_grant(&mut broker, &mut peer);
+
+    let found = run_command(
+        &mut peer,
+        element_command(
+            "c-find",
+            FIXTURE_APP,
+            "elements.find",
+            json!({"name": "Save"}),
+        ),
+    );
+    let press = element_command(
+        "c-press",
+        "window:fixture-1",
+        "elements.press",
+        json!({"window_id": "fixture-1",
+               "element_id": found["output"]["elements"][0]["element_id"]}),
+    );
+    let outcome = run_command(&mut peer, press);
+    refused(&outcome, "grant_expired");
+    assert!(
+        interrupted.load(Ordering::SeqCst),
+        "the lane was not interrupted"
+    );
     broker.finish();
 }
 
@@ -4155,8 +4307,6 @@ fn input_is_held_while_the_host_shows_another_brokers_prompt() {
 
 #[test]
 fn a_revoke_from_the_gateway_ends_the_command_that_is_running() {
-    use dewee_device_broker::StopLane;
-
     let lane: Arc<OnceLock<Arc<StopLane>>> = Arc::default();
     let interrupted = Arc::new(AtomicBool::new(false));
     let (running, started) = mpsc::channel::<()>();
@@ -4211,5 +4361,281 @@ fn a_revoke_from_the_gateway_ends_the_command_that_is_running() {
         interrupted.load(Ordering::SeqCst),
         "the running command was not interrupted"
     );
+    broker.finish();
+}
+
+/// A provider whose next input waits, up to `WAIT`, for the lane that ends it, and then
+/// fails as a provider interrupted before its first event does; what it saw.
+fn waits_for_the_interrupt(
+    lane: &Arc<OnceLock<Arc<StopLane>>>,
+    before: impl FnOnce() + Send + 'static,
+) -> (FakeProvider, Arc<AtomicBool>) {
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let (watched, seen) = (Arc::clone(lane), Arc::clone(&interrupted));
+    let provider = FakeProvider {
+        input_error: Some(ProviderError::TargetGone),
+        during_input: Some(Hook(Box::new(move || {
+            before();
+            let until = Instant::now() + WAIT;
+            while watched.get().unwrap().state() == LaneState::Running && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            seen.store(
+                watched.get().unwrap().state() != LaneState::Running,
+                Ordering::SeqCst,
+            );
+        }))),
+        ..FakeProvider::default()
+    };
+    (provider, interrupted)
+}
+
+fn type_hi_command(grant_id: &str) -> Value {
+    command(
+        "cmd-1",
+        grant_id,
+        "control",
+        "keyboard.type",
+        json!({"text": "hi"}),
+        EPOCH,
+        GENERATION,
+    )
+}
+
+#[test]
+fn a_grant_that_expires_while_its_command_runs_ends_it() {
+    let lane: Arc<OnceLock<Arc<StopLane>>> = Arc::default();
+    // The broker's clock, moved past the grant's end while the command runs.
+    let ahead = Arc::new(AtomicU64::new(0));
+    let read = Arc::clone(&ahead);
+    let clock = Clock::new(move || now() + read.load(Ordering::SeqCst));
+    let jump = Arc::clone(&ahead);
+    let (provider, interrupted) =
+        waits_for_the_interrupt(&lane, move || jump.store(3_600_000, Ordering::SeqCst));
+    let mut broker = Broker::with_clock(
+        provider,
+        Duration::from_millis(50),
+        Duration::from_millis(200),
+        clock,
+    );
+    let _ = lane.set(broker.switch.interrupt_lane());
+    let key = broker.public_key();
+    let gateway = Gateway::new();
+    broker.connect(&gateway.url());
+    let mut peer = gateway.accept();
+    peer.attach(&key, GENERATION, "running", json!([]));
+    broker.expect(&mut Some(&mut peer), is_state("attached"));
+    let grant_id = grant(
+        &mut broker,
+        &mut peer,
+        1,
+        "control",
+        json!(["keyboard.type"]),
+        GENERATION,
+    );
+
+    let outcome = run_command(&mut peer, type_hi_command(&grant_id));
+    refused(&outcome, "grant_expired");
+    assert!(
+        interrupted.load(Ordering::SeqCst),
+        "the running command was not interrupted"
+    );
+    // The lane runs again for whatever comes next.
+    assert_eq!(broker.switch.interrupt_lane().state(), LaneState::Running);
+    broker.finish();
+}
+
+/// An attached broker running `keyboard.type`, held until the lane that ends it is paused.
+fn typing_until_interrupted() -> (Broker, Gateway, Peer, VerifyingKey, Arc<AtomicBool>) {
+    let lane: Arc<OnceLock<Arc<StopLane>>> = Arc::default();
+    let (started, running) = mpsc::channel::<()>();
+    let (provider, interrupted) = waits_for_the_interrupt(&lane, move || {
+        let _ = started.send(());
+    });
+    let (mut broker, gateway, mut peer, key) = attached(provider);
+    let _ = lane.set(broker.switch.interrupt_lane());
+    let grant_id = grant(
+        &mut broker,
+        &mut peer,
+        1,
+        "control",
+        json!(["keyboard.type"]),
+        GENERATION,
+    );
+    peer.event("computer.command", type_hi_command(&grant_id));
+    running.recv_timeout(WAIT).expect("the command runs");
+    (broker, gateway, peer, key, interrupted)
+}
+
+#[test]
+fn switching_computer_use_off_ends_the_running_command() {
+    // As the Gateway refuses the next attach: the methods are not mounted at all, or the
+    // hub answers `capability_off`.
+    for (method, code) in [
+        ("computer.device.challenge", "INVALID_REQUEST"),
+        ("computer.device.attach", "FAILED_PRECONDITION"),
+    ] {
+        let (broker, gateway, peer, key, interrupted) = typing_until_interrupted();
+        // The Gateway closes the socket; the broker opens another and hears why.
+        drop(peer);
+        let mut peer = gateway.accept();
+        let refused_step = if method == "computer.device.attach" {
+            peer.attach_request(&key)
+        } else {
+            let connect = peer.expect("connect");
+            peer.ok(
+                &connect,
+                json!({"protocol": 3, "role": "viewer", "user_id": MEMBER,
+                       "tenant_id": TENANT, "is_owner": false,
+                       "server": {"name": "dewee", "version": "test"}}),
+            );
+            peer.expect(method)
+        };
+        assert!(!interrupted.load(Ordering::SeqCst), "{method}");
+        peer.fail(&refused_step, code);
+        let until = Instant::now() + WAIT;
+        while !interrupted.load(Ordering::SeqCst) {
+            assert!(Instant::now() < until, "{method}: not interrupted");
+            peer.pump(Duration::from_millis(5));
+        }
+        broker.finish();
+    }
+}
+
+#[test]
+fn a_socket_that_drops_and_attaches_again_leaves_the_running_command_alone() {
+    let (started, running) = mpsc::channel::<()>();
+    let (go, wait) = mpsc::channel::<()>();
+    let provider = FakeProvider {
+        during_input: Some(Hook(Box::new(move || {
+            started.send(()).unwrap();
+            wait.recv_timeout(WAIT).unwrap();
+        }))),
+        ..FakeProvider::default()
+    };
+    let (mut broker, gateway, mut peer, key) = attached(provider);
+    let grant_id = grant(
+        &mut broker,
+        &mut peer,
+        1,
+        "control",
+        json!(["keyboard.type"]),
+        GENERATION,
+    );
+    peer.event("computer.command", type_hi_command(&grant_id));
+    running.recv_timeout(WAIT).expect("the command runs");
+    drop(peer);
+    let mut peer = gateway.accept();
+    peer.attach(
+        &key,
+        GENERATION,
+        "running",
+        attach_answer(&grant_id)["grants"].clone(),
+    );
+    peer.read_by_device();
+    assert!(
+        !interrupted_within(&broker, &mut peer, Duration::from_millis(300)),
+        "a lost socket alone ended the command"
+    );
+    go.send(()).unwrap();
+    broker.finish();
+}
+
+#[test]
+fn an_interrupted_press_or_new_value_says_why_it_was_not_done() {
+    // What the providers answer when the interrupt lands before they act.
+    let errors: [fn() -> ProviderError; 3] = [
+        || ProviderError::TargetGone,
+        || ProviderError::UnsupportedEnvironment,
+        || ProviderError::OwnWindow,
+    ];
+    for error in errors {
+        for (action, extra) in [
+            ("elements.press", None),
+            ("elements.set_value", Some("new")),
+        ] {
+            let (started, running) = mpsc::channel::<()>();
+            let (go, wait) = mpsc::channel::<()>();
+            let mut provider = FakeProvider::with_background();
+            provider.element_error = Some(error());
+            provider.during_element_effect = Some(Hook(Box::new(move || {
+                let _ = started.send(());
+                let _ = wait.recv_timeout(WAIT);
+            })));
+            let (mut broker, _gateway, mut peer, _key) =
+                attached_providing(provider, effects("allow"), None);
+            background_grant(&mut broker, &mut peer);
+            let found = run_command(
+                &mut peer,
+                element_command("c-find", FIXTURE_APP, "elements.find", json!({})),
+            );
+            let elements = found["output"]["elements"].as_array().unwrap();
+            let wanted = if extra.is_some() {
+                "set_value"
+            } else {
+                "press"
+            };
+            let element = elements
+                .iter()
+                .find(|e| e["actions"] == json!([wanted]))
+                .unwrap_or_else(|| panic!("an element that takes {wanted}: {found}"));
+            let window = element["window_id"].as_str().unwrap().to_owned();
+            let mut args = json!({"window_id": window, "element_id": element["element_id"]});
+            if let Some(value) = extra {
+                args["value"] = json!(value);
+            }
+            peer.event(
+                "computer.command",
+                element_command("c-act", &format!("window:{window}"), action, args),
+            );
+            running.recv_timeout(WAIT).expect("the effect runs");
+            peer.event(
+                "computer.grant.revoked",
+                json!({"grant_id": "g-bg", "device_id": DEVICE, "reason": "grant_revoked"}),
+            );
+            assert!(interrupted_within(
+                &broker,
+                &mut peer,
+                Duration::from_secs(5)
+            ));
+            go.send(()).unwrap();
+            let outcome = held_result(&mut peer);
+            refused(&outcome, "grant_revoked");
+            broker.finish();
+        }
+    }
+}
+
+#[test]
+fn a_commands_answer_does_not_wait_for_the_idle_poll() {
+    let idle = Duration::from_secs(2);
+    let mut broker = Broker::polled(
+        idle,
+        "linux",
+        Duration::from_secs(20),
+        (Duration::from_millis(50), Duration::from_millis(200)),
+        Clock::system(),
+        None,
+        |_| Ok(FakeProvider::default()),
+    );
+    let key = broker.public_key();
+    let gateway = Gateway::new();
+    broker.connect(&gateway.url());
+    let mut peer = gateway.accept();
+    peer.attach(&key, GENERATION, "running", json!([]));
+    broker.expect(&mut Some(&mut peer), is_state("attached"));
+    let grant_id = grant(
+        &mut broker,
+        &mut peer,
+        1,
+        "control",
+        json!(["keyboard.type"]),
+        GENERATION,
+    );
+    let sent = Instant::now();
+    let outcome = run_command(&mut peer, type_hi_command(&grant_id));
+    assert_eq!(outcome["status"], "succeeded", "{outcome}");
+    // The ACK and the result each would wait out the idle poll.
+    assert!(sent.elapsed() < idle / 2, "{:?}", sent.elapsed());
     broker.finish();
 }

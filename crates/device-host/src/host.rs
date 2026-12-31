@@ -822,7 +822,10 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 let same = |q: &Queued| q.pending.command().command_id == cmd.command_id;
                 if self.queue.waits(same)
                     || self.exclusive.iter().any(same)
-                    || self.lanes.as_ref().is_some_and(|l| l.runs(&cmd.command_id))
+                    || self
+                        .lanes
+                        .as_mut()
+                        .is_some_and(|l| l.answer_on(&cmd.command_id, session))
                 {
                     relay.send(session, Outbound::Device(pending.ack().clone()));
                     return Ok(());
