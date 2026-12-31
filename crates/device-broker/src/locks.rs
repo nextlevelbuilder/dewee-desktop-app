@@ -5,8 +5,10 @@
 //! the locks bound which of them may run together.
 //!
 //! A lock is a path from a root (the desktop) down to what is acted on (an application),
-//! taken shared or exclusive. Two locks conflict when one path holds the other,
-//! or they are equal, and either is exclusive. So work on two applications runs side by
+//! taken shared or exclusive. Each step of a path is the set of keys that name one thing:
+//! an application goes by its ids and by the processes that run it. Two locks conflict when
+//! one path holds the other, or they are equal, and either is exclusive, a step of one
+//! being the same as a step of the other when they share any key. So work on two applications runs side by
 //! side, while anything exclusive on the whole desktop, such as pointer and keyboard input,
 //! waits for both. A command takes all its locks at once or none, so no two can wait for
 //! each other.
@@ -18,7 +20,7 @@
 //! person's stop or pause is not queued: the host acts on it before the next one starts.
 
 use dewee_device_protocol::ResourceRef;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 /// The most commands waiting on one installation.
 pub const MAX_QUEUED_COMMANDS: usize = 32;
@@ -41,7 +43,7 @@ pub enum LockMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lock {
     /// From the root down.
-    path: Vec<String>,
+    path: Vec<BTreeSet<String>>,
     mode: LockMode,
 }
 
@@ -49,7 +51,10 @@ impl Lock {
     /// A lock on `path`, from the root down.
     pub fn new<S: Into<String>>(path: impl IntoIterator<Item = S>, mode: LockMode) -> Self {
         Self {
-            path: path.into_iter().map(Into::into).collect(),
+            path: path
+                .into_iter()
+                .map(|step| BTreeSet::from([step.into()]))
+                .collect(),
             mode,
         }
     }
@@ -70,9 +75,32 @@ impl Lock {
         )
     }
 
+    /// The lock a command takes on the one application that goes by every one of `keys`
+    /// (its ids and its processes, as the OS names them), alone: it conflicts with any lock
+    /// on an application sharing one of them, and with anything exclusive on the desktop.
+    pub fn application_keys(keys: impl IntoIterator<Item = String>) -> Self {
+        Self {
+            path: vec![
+                BTreeSet::from([DESKTOP.to_owned()]),
+                keys.into_iter().map(|k| k.to_ascii_lowercase()).collect(),
+            ],
+            mode: LockMode::Exclusive,
+        }
+    }
+
+    /// The whole desktop, alone: for work that must not run beside anything, such as a
+    /// command whose application cannot be told apart from the others.
+    pub fn desktop() -> Self {
+        Self::new([DESKTOP], LockMode::Exclusive)
+    }
+
     /// True when the two cannot be held at once.
     pub fn conflicts(&self, other: &Lock) -> bool {
-        let overlap = self.path.iter().zip(&other.path).all(|(a, b)| a == b);
+        let overlap = self
+            .path
+            .iter()
+            .zip(&other.path)
+            .all(|(a, b)| !a.is_disjoint(b));
         overlap && (self.mode == LockMode::Exclusive || other.mode == LockMode::Exclusive)
     }
 }
@@ -130,6 +158,14 @@ impl<T> CommandQueue<T> {
         self.next += 1;
         self.held.push((self.next, waiting.lock));
         Some((QueueTicket(self.next), waiting.item))
+    }
+
+    /// Takes each waiting item's lock anew from `lock`, for what a lock names can change
+    /// while its command waits: an application may have started another process.
+    pub fn relock(&mut self, mut lock: impl FnMut(&T) -> Lock) {
+        for waiting in &mut self.waiting {
+            waiting.lock = lock(&waiting.item);
+        }
     }
 
     /// True when [`Self::take_next`] would return an item.
@@ -207,6 +243,31 @@ mod tests {
         assert!(!app("app:org.editor", false).conflicts(&app("app:org.editor", false)));
         assert!(!app("app:org.editor", true).conflicts(&app("app:org.mail", true)));
         assert!(app("app:org.editor", false).conflicts(&lock(&["desktop"], Exclusive)));
+    }
+
+    #[test]
+    fn applications_that_share_an_id_or_a_process_are_one() {
+        let keys = |k: &[&str]| Lock::application_keys(k.iter().map(|k| (*k).to_owned()));
+        let editor = keys(&["app:Org.Editor", "pid:40"]);
+        assert!(editor.conflicts(&keys(&["app:org.editor", "pid:41"])));
+        assert!(editor.conflicts(&keys(&["app:another.name", "pid:40"])));
+        assert!(!editor.conflicts(&keys(&["app:org.mail", "pid:41"])));
+        assert!(editor.conflicts(&Lock::desktop()) && Lock::desktop().conflicts(&editor));
+    }
+
+    #[test]
+    fn a_waiting_command_is_judged_by_its_lock_as_it_is_now() {
+        let keys = |k: &[&str]| Lock::application_keys(k.iter().map(|k| (*k).to_owned()));
+        let mut q = CommandQueue::default();
+        q.push("s", keys(&["app:a", "pid:1"]), "a").unwrap();
+        q.push("s", keys(&["app:b", "pid:2"]), "b").unwrap();
+        let (first, _) = q.take_next().unwrap();
+        assert!(q.ready());
+        // The second application turns out to run in the first one's process.
+        q.relock(|_| keys(&["app:b", "pid:1"]));
+        assert!(!q.ready());
+        q.release(first);
+        assert_eq!(q.take_next().map(|(_, item)| item), Some("b"));
     }
 
     #[test]

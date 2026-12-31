@@ -17,11 +17,11 @@ use crate::relay::pin::CertificatePin;
 use crate::relay::wire::{ApprovalResolve, Decision};
 use dewee_desktop_control::{
     action_access, is_high_risk, parse_approval_cancelled, parse_approval_request,
-    parse_grant_request, ActionOutput, ApprovalPreview, ApprovalRequest, Clock, ControlSession,
-    DesktopAction, DesktopProvider, ElementAction, ElementJob, ElementOutcome, Enablement,
-    FilesAction, FolderProvider, GrantCreate, GrantRequest, Received, Request, RunError,
-    TakeoverSupport, MAX_CONTROL_GRANT_TTL_SECONDS, MAX_ELEMENT_LANES, MAX_GRANT_TTL_SECONDS,
-    MIN_GRANT_TTL_SECONDS,
+    parse_grant_request, ActionOutput, AppId, ApprovalPreview, ApprovalRequest, Clock,
+    ControlSession, DesktopAction, DesktopProvider, ElementAction, ElementJob, ElementOutcome,
+    Enablement, FilesAction, FolderProvider, GrantCreate, GrantRequest, Received, Request,
+    RunError, TakeoverSupport, MAX_CONTROL_GRANT_TTL_SECONDS, MAX_ELEMENT_LANES,
+    MAX_GRANT_TTL_SECONDS, MIN_GRANT_TTL_SECONDS,
 };
 use dewee_device_broker::{
     Approval, ApproverKind, AuthorityContext, ConsentError, ConsentScope, ConsentWindow, FolderId,
@@ -884,6 +884,14 @@ impl<P: DesktopProvider> Broker<P> {
             no_target,
         };
         Ok((broker, outcome))
+    }
+
+    /// Every key the application the resource `resource` names goes by now; `None` when
+    /// it is no application or cannot be told apart. No call reaches the application.
+    pub(crate) fn application_keys(&self, resource: &ResourceRef) -> Option<Vec<String>> {
+        let app = resource.as_str().strip_prefix("app:")?;
+        let app = AppId::new(app).ok()?;
+        self.session.provider().app_identity(&app)
     }
 
     /// Gives the control session folder access. The host does this only in a build that

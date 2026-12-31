@@ -684,6 +684,15 @@ pub trait DesktopProvider {
         Vec::new()
     }
 
+    /// Every key the application `app` goes by now, so that two commands which would reach
+    /// the same application never run at once: `app:<id>` for each id it appears under and
+    /// `pid:<n>` for each of its processes and theirs that could be acted on by another
+    /// name. Read without a call into the application. `None`, the default, when it cannot
+    /// be told: its command then runs alone.
+    fn app_identity(&self, _app: &AppId) -> Option<Vec<String>> {
+        None
+    }
+
     /// How element commands on different applications can run at the same time: each lane
     /// gets a provider of its own, made on its own thread. `None`, the default, runs them
     /// one at a time on the broker's thread. A provider returns lanes only where a slow or
