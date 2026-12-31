@@ -22,7 +22,7 @@ mod shell;
 
 pub use credential::keep_credential_on_this_computer;
 #[cfg(feature = "selftest")]
-pub use fixture::{act_as_person, close_window, key_is_down, run_until, FixtureWindow};
+pub use fixture::{act_as_person, close_window, key_is_down, run_until, wait_idle, FixtureWindow};
 pub use hotkey::{HotkeyError, StopHotkey, STOP_HOTKEY};
 
 use crate::backend::{Backend, CaptureRequest, Desktop, HeldInput, InputEvent, Target};

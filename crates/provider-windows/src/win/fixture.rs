@@ -6,8 +6,8 @@
 use super::{dpi_aware, input};
 use crate::backend::InputEvent;
 use dewee_desktop_control::{OsPoint, ProviderError};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -236,6 +236,24 @@ impl FixtureWindow {
     }
 }
 
+/// How often [`run_until`] has found nothing left to do.
+static IDLE: AtomicU64 = AtomicU64::new(0);
+
+/// Waits until this process's windows have handled the input that was waiting for them: a
+/// message asking for a window's text is answered before queued input is, so reading at
+/// once can see only part of what was typed. False when they did not come to rest.
+pub fn wait_idle() -> bool {
+    let from = IDLE.load(Ordering::SeqCst);
+    let started = Instant::now();
+    while IDLE.load(Ordering::SeqCst) < from + 3 {
+        if started.elapsed() > Duration::from_secs(10) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    true
+}
+
 /// Runs the calling thread's windows until `done` is set.
 pub fn run_until(done: &AtomicBool) {
     let mut message = MSG::default();
@@ -247,6 +265,7 @@ pub fn run_until(done: &AtomicBool) {
                 DispatchMessageW(&message);
             }
         }
+        IDLE.fetch_add(1, Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(2));
     }
 }

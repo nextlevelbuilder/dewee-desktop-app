@@ -44,7 +44,8 @@ mod selftest {
         PROTOCOL_VERSION,
     };
     use dewee_provider_windows::win::{
-        act_as_person, close_window, key_is_down, run_until, FixtureWindow, System, STOP_HOTKEY,
+        act_as_person, close_window, key_is_down, run_until, wait_idle, FixtureWindow, System,
+        STOP_HOTKEY,
     };
     use dewee_provider_windows::{Backend, InputEvent, OwnProcesses, WinProvider};
     use serde_json::{json, Value};
@@ -102,6 +103,20 @@ mod selftest {
         Mode {
             access: Access::Control,
             presence: Presence::Foreground,
+        }
+    }
+
+    /// Waits, at most ten seconds, for what input should have brought about.
+    fn eventually(mut done: impl FnMut() -> bool) -> bool {
+        let started = Instant::now();
+        loop {
+            if done() {
+                return true;
+            }
+            if started.elapsed() > Duration::from_secs(10) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(25));
         }
     }
 
@@ -298,9 +313,11 @@ mod selftest {
                 .map(|_| ())
         }
 
-        /// The fixture window's thread takes a moment to act on input.
+        /// The fixture window's thread takes a moment to act on input. A read of its text is
+        /// answered ahead of input still queued, so this waits until nothing is.
         fn settle() {
             std::thread::sleep(Duration::from_millis(250));
+            wait_idle();
         }
 
         /// After a takeover: the person hands control back.
@@ -343,8 +360,10 @@ mod selftest {
             self.fixture.set_text("");
             self.type_text(TYPED).map_err(describe)?;
             Self::settle();
-            let text = self.fixture.text();
             let expected = TYPED.replace('\n', "\r\n");
+            let fixture = self.fixture;
+            eventually(|| fixture.text() == expected);
+            let text = fixture.text();
             check(
                 text == expected,
                 format!(
@@ -359,6 +378,11 @@ mod selftest {
             self.run("keyboard.key", json!({ "keys": ["shift", "home"] }))
                 .map_err(describe)?;
             Self::settle();
+            let fixture = self.fixture;
+            eventually(|| {
+                let (start, end) = fixture.selection();
+                end.saturating_sub(start) == 6 && !key_is_down(SHIFT)
+            });
             let (start, end) = self.fixture.selection();
             check(
                 end.saturating_sub(start) == 6 && !key_is_down(SHIFT),
@@ -390,6 +414,11 @@ mod selftest {
             )
             .map_err(describe)?;
             Self::settle();
+            let fixture = self.fixture;
+            eventually(|| {
+                let (start, end) = fixture.selection();
+                end > start
+            });
             let (start, end) = self.fixture.selection();
             check(
                 end > start,
@@ -411,7 +440,9 @@ mod selftest {
             )
             .map_err(describe)?;
             Self::settle();
-            let after = self.fixture.first_visible_line();
+            let fixture = self.fixture;
+            eventually(|| fixture.first_visible_line() > before);
+            let after = fixture.first_visible_line();
             check(
                 after > before,
                 format!("scrolling down moved the first shown line from {before} to {after}"),
@@ -657,6 +688,13 @@ mod selftest {
 
         /// A user name, then Tab into the password field.
         fn tab_into_password(&mut self, scope: &Scope) -> Step {
+            // Until a browser has described its page, typing is refused as if into a
+            // password field, which is right and is what the first step on a page checks.
+            // This step is about Tab, so it starts once the field with focus is known.
+            let session = &self.session;
+            if !eventually(|| session.provider().backend().password_focused() == Some(false)) {
+                return Err("the browser never said that its first field takes no password".into());
+            }
             let both = self.type_on(scope, "name\tsecret");
             Self::settle();
             let again = self.type_on(scope, "secret");
