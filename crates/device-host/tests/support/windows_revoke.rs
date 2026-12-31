@@ -1,0 +1,350 @@
+//! How soon a revoke stops real input on a Windows desktop: the broker with the Windows
+//! provider types into a window of this test, and the grant is revoked while it types, by
+//! the Gateway (`computer.grant.revoked`) or by the person in the app (the host's `stop`
+//! line for one grant), with the processors idle and busy. Measured to the last text sent
+//! and to the Gateway having the command's answer, and held to the stop's limit of 250 ms at
+//! the 95th percentile.
+//!
+//! It types on this computer's desktop and takes its stop hotkey, so it runs only with
+//! `DEWEE_SELFTEST=1`, on a desktop nobody is using. `DEWEE_SELFTEST_TRIALS` sets the trials
+//! of each case (40) and `DEWEE_SELFTEST_REPORT` a file for the table.
+
+use super::*;
+use dewee_provider_windows::win::{run_until, wait_idle, FixtureWindow, System};
+use dewee_provider_windows::{Backend, InputEvent, OwnProcesses, WinProvider};
+use std::fmt::Write as _;
+
+const LIMIT_MS: f64 = 250.0;
+
+/// What the provider has sent in the trial now running.
+#[derive(Default)]
+struct Sent {
+    last_text: Option<Instant>,
+    underway: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Path {
+    Gateway,
+    App,
+}
+
+impl Path {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Gateway => "Gateway revoke",
+            Self::App => "stop of the grant in the app",
+        }
+    }
+}
+
+#[derive(Default)]
+struct Case {
+    finished_first: usize,
+    to_last_text: Vec<f64>,
+    to_answer: Vec<f64>,
+}
+
+/// The nearest-rank percentile `p` of `samples`.
+fn percentile(samples: &[f64], p: f64) -> Option<f64> {
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let rank = ((p / 100.0) * sorted.len() as f64).ceil() as usize;
+    sorted.get(rank.saturating_sub(1)).copied()
+}
+
+fn cells(samples: &[f64]) -> String {
+    let cell = |p| percentile(samples, p).map_or("-".into(), |v| format!("{v:.1}"));
+    format!("{} / {} / {}", cell(50.0), cell(95.0), cell(100.0))
+}
+
+/// Threads spinning on every processor, two each, until dropped.
+struct Load {
+    over: Arc<AtomicBool>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl Load {
+    fn start() -> Self {
+        let over = Arc::new(AtomicBool::new(false));
+        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+        let threads = (0..cores * 2)
+            .map(|_| {
+                let over = Arc::clone(&over);
+                std::thread::spawn(move || {
+                    let mut x = 0u64;
+                    while !over.load(Ordering::Relaxed) {
+                        x = std::hint::black_box(x.wrapping_mul(31).wrapping_add(1));
+                    }
+                })
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(500));
+        Self { over, threads }
+    }
+}
+
+impl Drop for Load {
+    fn drop(&mut self) {
+        self.over.store(true, Ordering::Relaxed);
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn lock(sent: &Mutex<Sent>) -> std::sync::MutexGuard<'_, Sent> {
+    sent.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The broker as the binary builds it on Windows, telling `sent` of the text it sends.
+fn broker(sent: Arc<Mutex<Sent>>) -> Broker {
+    Broker::with_factory(
+        "windows",
+        (Duration::from_millis(50), Duration::from_millis(200)),
+        Clock::system(),
+        None,
+        move |setup| {
+            let mut system = System::new();
+            system.observe_sends(move |event| {
+                if matches!(event, InputEvent::Unicode { .. }) {
+                    let mut sent = lock(&sent);
+                    sent.last_text = Some(Instant::now());
+                    sent.underway = true;
+                }
+            });
+            let switch = setup.switch.clone();
+            let hotkey = system
+                .register_stop_hotkey(move || switch.trip())
+                .map_err(|e| e.to_string())?;
+            // Registered for as long as this test process runs.
+            std::mem::forget(hotkey);
+            // The window it types into is this process's own, and it is not the broker.
+            Ok(WinProvider::new(system)
+                .own_processes(OwnProcesses::new(&[]))
+                .interrupt_on(setup.switch.interrupt_lane()))
+        },
+    )
+}
+
+/// The Gateway's side and the host's, on a thread of their own.
+struct Drive {
+    broker: Broker,
+    peer: Peer,
+    host: Sender<Value>,
+    sent: Arc<Mutex<Sent>>,
+    fixture: FixtureWindow,
+    window: String,
+    trials: u32,
+    /// Spreads the revokes over the action.
+    seed: u64,
+}
+
+impl Drive {
+    fn between(&mut self, from: u64, to: u64) -> u64 {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 7;
+        self.seed ^= self.seed << 17;
+        from + self.seed % (to - from + 1)
+    }
+
+    fn command(id: &str, grant_id: &str, action: &str, args: Value) -> Value {
+        command(id, grant_id, "control", action, args, EPOCH, GENERATION)
+    }
+
+    /// A new grant, the window focused, a long text being typed, and the grant revoked at a
+    /// random moment of it.
+    fn trial(&mut self, path: Path, case: &mut Case) {
+        self.trials += 1;
+        let n = self.trials;
+        let grant_id = grant(
+            &mut self.broker,
+            &mut self.peer,
+            n,
+            "control",
+            json!(["windows.focus", "keyboard.type"]),
+            GENERATION,
+        );
+        let focused = run_command(
+            &mut self.peer,
+            Self::command(
+                &format!("focus-{n}"),
+                &grant_id,
+                "windows.focus",
+                json!({"window_id": self.window}),
+            ),
+        );
+        assert_eq!(focused["status"], "succeeded", "{focused}");
+        self.fixture.set_text("");
+        wait_idle();
+        *lock(&self.sent) = Sent::default();
+        let id = format!("type-{n}");
+        let text = "dewee revoke ".repeat(700);
+        self.peer.event(
+            "computer.command",
+            Self::command(&id, &grant_id, "keyboard.type", json!({ "text": text })),
+        );
+        let ack = self.peer.expect("computer.command.ack");
+        self.peer.ok(&ack, json!({}));
+        let started = Instant::now();
+        while !lock(&self.sent).underway {
+            assert!(started.elapsed() < WAIT, "trial {n}: nothing was typed");
+            self.peer.pump(Duration::from_millis(1));
+        }
+        let wait = Duration::from_millis(self.between(10, 500));
+        self.peer.pump(wait);
+
+        let revoked = Instant::now();
+        match path {
+            Path::Gateway => self.peer.event(
+                "computer.grant.revoked",
+                json!({"grant_id": grant_id, "device_id": DEVICE, "reason": "grant_revoked"}),
+            ),
+            Path::App => self
+                .host
+                .send(json!({"type": "stop", "scope": "grant", "grant_id": grant_id}))
+                .unwrap(),
+        }
+        let (answer, answered) = loop {
+            let request = self.peer.next_request();
+            let answered = Instant::now();
+            self.peer.ok(&request, json!({}));
+            if request["params"]["command_id"] == id.as_str() {
+                break (request, answered);
+            }
+        };
+        if answer["params"]["outcome"]["status"] == "succeeded" {
+            case.finished_first += 1;
+        } else {
+            let last = lock(&self.sent).last_text;
+            let since = |at: Instant| at.saturating_duration_since(revoked).as_secs_f64() * 1e3;
+            case.to_answer.push(since(answered));
+            case.to_last_text.push(last.map_or(0.0, since));
+        }
+        // Nothing runs under the revoked grant.
+        let after = run_command(
+            &mut self.peer,
+            Self::command(
+                &format!("after-{n}"),
+                &grant_id,
+                "keyboard.type",
+                json!({"text": "after"}),
+            ),
+        );
+        refused(&after, "grant_revoked");
+    }
+
+    fn measure(mut self) {
+        let trials: usize = std::env::var("DEWEE_SELFTEST_TRIALS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or(40);
+        let cores = std::thread::available_parallelism().map_or(0, |n| n.get());
+        let mut table = format!(
+            "## Windows revoke latency (VM evidence, not a physical machine)\n\n{cores} logical \
+             processors. Milliseconds, p50 / p95 / max; limit: p95 <= {LIMIT_MS}.\n\n\
+             | Revoke | Load | Mid-action / trials | Revoke to last text sent | Revoke to \
+             answer at the Gateway | Result |\n|---|---|---|---|---|---|\n"
+        );
+        let mut failed = Vec::new();
+        for loaded in [false, true] {
+            let load = loaded.then(Load::start);
+            let load_name = load.as_ref().map_or_else(
+                || "idle".to_owned(),
+                |l| format!("{} busy threads", l.threads.len()),
+            );
+            for path in [Path::Gateway, Path::App] {
+                let mut case = Case::default();
+                for _ in 0..trials {
+                    self.trial(path, &mut case);
+                }
+                // At least half must have been revoked mid-action to judge.
+                let within =
+                    |samples: &[f64]| percentile(samples, 95.0).is_some_and(|p95| p95 <= LIMIT_MS);
+                let pass = case.to_answer.len() * 2 >= trials
+                    && within(&case.to_answer)
+                    && within(&case.to_last_text);
+                let row = format!(
+                    "| {} | {load_name} | {} / {trials} | {} | {} | {} |",
+                    path.name(),
+                    case.to_answer.len(),
+                    cells(&case.to_last_text),
+                    cells(&case.to_answer),
+                    if pass { "PASS" } else { "FAIL" }
+                );
+                println!("revoke: {row} finished first: {}", case.finished_first);
+                let _ = writeln!(table, "{row}");
+                if !pass {
+                    failed.push(format!("{} ({load_name})", path.name()));
+                }
+            }
+        }
+        println!("\n{table}");
+        if let Ok(file) = std::env::var("DEWEE_SELFTEST_REPORT") {
+            std::fs::write(file, &table).expect("the report is written");
+        }
+        self.broker.finish();
+        assert!(failed.is_empty(), "over the limit: {failed:?}");
+    }
+}
+
+#[test]
+fn a_revoke_stops_typing_within_the_limit() {
+    if std::env::var("DEWEE_SELFTEST").as_deref() != Ok("1") {
+        println!("skipped: set DEWEE_SELFTEST=1 on a desktop nobody is using");
+        return;
+    }
+    // This thread runs the window; another drives the broker.
+    let fixture = FixtureWindow::create().expect("the test window");
+    let done = Arc::new(AtomicBool::new(false));
+    let finished = Arc::clone(&done);
+    let worker = std::thread::spawn(move || {
+        // Let the window show before it is listed.
+        std::thread::sleep(Duration::from_secs(1));
+        let system = System::new();
+        let displays = system.displays();
+        let window = system
+            .windows()
+            .into_iter()
+            .find(|w| w.id.as_str().starts_with(&format!("{}-", fixture.handle())))
+            .expect("windows.list shows the test window")
+            .id;
+        drop(system);
+
+        let sent = Arc::new(Mutex::new(Sent::default()));
+        let mut broker = broker(Arc::clone(&sent));
+        let key = broker.public_key();
+        let gateway = Gateway::new();
+        broker.connect(&gateway.url());
+        let mut peer = gateway.accept();
+        peer.platform = "windows";
+        peer.displays = reported(&displays);
+        peer.attach(&key, GENERATION, "running", json!([]));
+        broker.expect(&mut Some(&mut peer), is_state("attached"));
+        let host = broker.read_by_reader();
+        // The broker's watch counts its own start as the person's input for a second.
+        std::thread::sleep(Duration::from_millis(1_100));
+        Drive {
+            broker,
+            peer,
+            host,
+            sent,
+            fixture,
+            window: window.as_str().to_owned(),
+            trials: 0,
+            seed: now() | 1,
+        }
+        .measure();
+    });
+    let watcher = std::thread::spawn(move || {
+        let outcome = worker.join();
+        finished.store(true, Ordering::SeqCst);
+        outcome
+    });
+    run_until(&done);
+    if let Err(panic) = watcher.join().expect("the watcher ends") {
+        std::panic::resume_unwind(panic);
+    }
+}

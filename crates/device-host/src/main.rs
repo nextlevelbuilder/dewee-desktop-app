@@ -26,14 +26,22 @@ mod common {
 
     /// The event queue, fed by a stdin reader; the stop switch that wakes it; and a sender
     /// for the Gateway relay.
+    #[cfg(not(windows))]
     pub fn events() -> io::Result<(Receiver<Event>, StopSwitch, Sender<Event>)> {
+        events_from(io::stdin())
+    }
+
+    /// [`events`] with the host's lines read from `input`.
+    pub fn events_from(
+        input: impl io::Read + Send + 'static,
+    ) -> io::Result<(Receiver<Event>, StopSwitch, Sender<Event>)> {
         let (tx, rx) = mpsc::channel();
         let stop = tx.clone();
         let switch = StopSwitch::new(move || {
             let _ = stop.send(Event::Stop);
         });
         let relay = tx.clone();
-        spawn_reader(io::BufReader::new(io::stdin()), tx, switch.clone())?;
+        spawn_reader(io::BufReader::new(input), tx, switch.clone())?;
         Ok((rx, switch, relay))
     }
 
@@ -465,7 +473,7 @@ mod platform {
 
 #[cfg(windows)]
 mod platform {
-    use super::common::{code, events, options};
+    use super::common::{code, events_from, options};
     use dewee_desktop_control::{
         ActionOutput, AppId, BackgroundSupport, DesktopAction, DesktopProvider, DisplayInfo,
         ElementHandle, ElementNode, ElementQuery, FocusConstraint, FoundElements, Frame, OsPoint,
@@ -478,6 +486,7 @@ mod platform {
     use dewee_provider_windows::{win, SystemProvider, WinProvider};
     use std::io;
     use std::process::ExitCode;
+    use std::time::Duration;
     use zeroize::Zeroizing;
 
     /// The Credential Manager, with every entry kept on this computer: the library writes
@@ -620,6 +629,18 @@ mod platform {
     /// only while Computer Use is on.
     fn provider(setup: ProviderSetup<'_>) -> Result<WindowsDesktop, String> {
         let system = win::System::new();
+        // Releases what is held if this process is killed. Without it the broker still
+        // works; a key or button down at that moment then stays down.
+        let guard = std::env::current_exe().and_then(|broker| {
+            system.guard_held_input(move || {
+                let mut command = std::process::Command::new(&broker);
+                command.arg(RELEASE_HELD_FLAG);
+                command
+            })
+        });
+        if let Err(e) = guard {
+            eprintln!("dewee-device-broker: held input guard: {e}");
+        }
         let switch = setup.switch.clone();
         let hotkey = match system.register_stop_hotkey(move || switch.trip()) {
             Ok(hotkey) => Some(hotkey),
@@ -636,8 +657,42 @@ mod platform {
         })
     }
 
+    /// The broker's own guard: see `win::release_held_on_eof`.
+    const RELEASE_HELD_FLAG: &str = "--release-held";
+
+    /// How long the broker may take to end once the host's input has.
+    const END_WITHIN: Duration = Duration::from_secs(5);
+
+    /// The host's lines. The host keeps the broker in a job that ends every process in it
+    /// once nothing holds the job, and gives the broker a handle to it so that it can end
+    /// cleanly when the host is gone. A broker that does not end would keep that job alive,
+    /// so it is ended when its input has been over for [`END_WITHIN`].
+    struct HostInput(io::Stdin);
+
+    impl io::Read for HostInput {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let read = self.0.read(buf);
+            let over = match &read {
+                Ok(n) => *n == 0 && !buf.is_empty(),
+                Err(e) => e.kind() != io::ErrorKind::Interrupted,
+            };
+            if over {
+                std::thread::spawn(|| {
+                    std::thread::sleep(END_WITHIN);
+                    eprintln!("dewee-device-broker: did not end after its input ended");
+                    std::process::exit(1);
+                });
+            }
+            read
+        }
+    }
+
     pub fn main() -> ExitCode {
-        let (events, switch, relay) = match events() {
+        if std::env::args().nth(1).as_deref() == Some(RELEASE_HELD_FLAG) {
+            win::release_held_on_eof();
+            return ExitCode::SUCCESS;
+        }
+        let (events, switch, relay) = match events_from(HostInput(io::stdin())) {
             Ok(started) => started,
             Err(e) => {
                 eprintln!("dewee-device-broker: stdin reader: {e}");

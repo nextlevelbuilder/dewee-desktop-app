@@ -3,12 +3,16 @@ name: Computer Use on Windows
 # Runs the Windows provider's self-test (crates/provider-windows/examples/selftest-windows.rs)
 # on a real Windows desktop, that of the hosted runner: it opens its own window and drives it
 # through the control session with real SendInput, captures, the clipboard and the stop
-# hotkey, and runs the background element actions on a second window of its own, Character Map
-# and Edge. The captured images and the log are kept as artifacts. Then it starts the device
-# broker itself, as the desktop app does (crates/device-host/tests/windows_broker.rs). This is
-# evidence from a CI virtual machine, not from a person's computer: lock screen, UAC and
-# elevated-window refusals are not exercised here. It runs when the provider, the broker or
-# what they are built from changes. It is not a required check. workflow_dispatch works once this file is on the
+# hotkey, runs the background element actions on a second window of its own, Character Map
+# and Edge, and kills a process holding a key and a button down to see them released. The
+# captured images and the log are kept as artifacts. It then measures stop latency, idle and
+# with every processor busy, starts the device broker itself, as the desktop app does
+# (crates/device-host/tests/windows_broker.rs), and measures how long a revoked grant's
+# typing takes to stop (crates/device-host/tests/support/windows_revoke.rs). Both
+# measurements fail over 250 ms at the 95th percentile. This is evidence from a CI virtual
+# machine, not from a person's computer: lock screen, UAC and elevated-window refusals are
+# not exercised here. It runs when the provider, the broker or what they are built from
+# changes. It is not a required check. workflow_dispatch works once this file is on the
 # default branch.
 on:
   pull_request:
@@ -17,6 +21,7 @@ on:
       - "crates/provider-windows/**"
       - "crates/provider-shared/**"
       - "crates/provider-files/**"
+      - "crates/provider-linux/examples/parity/common.rs"
       - "crates/device-host/**"
       - "crates/relay-url/**"
       - "crates/desktop-control/**"
@@ -31,6 +36,7 @@ on:
       - "crates/provider-windows/**"
       - "crates/provider-shared/**"
       - "crates/provider-files/**"
+      - "crates/provider-linux/examples/parity/common.rs"
       - "crates/device-host/**"
       - "crates/relay-url/**"
       - "crates/desktop-control/**"
@@ -51,7 +57,7 @@ concurrency:
 jobs:
   selftest:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -71,9 +77,10 @@ jobs:
           key: computer-use-windows
           save-if: ${{ github.ref == 'refs/heads/dev' }}
       - name: Build the self-test
+        id: build
         run: cargo build --locked -p dewee-provider-windows --features selftest --example selftest-windows
       - name: Run the self-test
-        timeout-minutes: 5
+        timeout-minutes: 10
         env:
           DEWEE_SELFTEST: "1"
           DEWEE_SELFTEST_OUT: ${{ runner.temp }}/computer-use-windows
@@ -82,9 +89,25 @@ jobs:
           mkdir -p "$DEWEE_SELFTEST_OUT"
           cargo run --locked -p dewee-provider-windows --features selftest --example selftest-windows \
             2>&1 | tee "$DEWEE_SELFTEST_OUT/selftest.log"
+      # The later steps measure and check on their own, so each reports whatever the others
+      # found.
+      - name: Measure stop latency
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 20
+        env:
+          DEWEE_SELFTEST: "1"
+          DEWEE_SELFTEST_STOP_LATENCY: "1"
+          DEWEE_SELFTEST_OUT: ${{ runner.temp }}/computer-use-windows
+          DEWEE_SELFTEST_REPORT: ${{ runner.temp }}/computer-use-windows/stop-latency.md
+        run: |
+          set -o pipefail
+          mkdir -p "$DEWEE_SELFTEST_OUT"
+          cargo run --locked -p dewee-provider-windows --features selftest --example selftest-windows \
+            2>&1 | tee "$DEWEE_SELFTEST_OUT/stop-latency.log"
       # The broker as the desktop app runs it: ready, its install key kept in Credential
       # Manager across a restart, and its stop hotkey pressed from another process.
       - name: Check the device broker on this desktop
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 10
         env:
           DEWEE_SELFTEST: "1"
@@ -94,6 +117,20 @@ jobs:
           cargo test --locked -p dewee-device-host --features staging-build --test windows_broker \
             -- --nocapture 2>&1 | tee "$DEWEE_SELFTEST_OUT/broker.log"
           grep -q 'test result: ok\. 1 passed' "$DEWEE_SELFTEST_OUT/broker.log"
+      - name: Measure how long a revoke takes to stop typing
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          DEWEE_SELFTEST: "1"
+          DEWEE_SELFTEST_OUT: ${{ runner.temp }}/computer-use-windows
+          DEWEE_SELFTEST_REPORT: ${{ runner.temp }}/computer-use-windows/revoke-latency.md
+        run: |
+          set -o pipefail
+          mkdir -p "$DEWEE_SELFTEST_OUT"
+          cargo test --locked -p dewee-device-host --features staging-build --test relay_gateway \
+            -- --exact windows_revoke::a_revoke_stops_typing_within_the_limit --nocapture \
+            2>&1 | tee "$DEWEE_SELFTEST_OUT/revoke-latency.log"
+          grep -q 'test result: ok\. 1 passed' "$DEWEE_SELFTEST_OUT/revoke-latency.log"
       - name: Keep the evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

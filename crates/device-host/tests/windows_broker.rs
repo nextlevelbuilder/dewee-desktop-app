@@ -1,5 +1,6 @@
 //! The real broker binary on a Windows desktop: the Windows provider behind `hello`, the
-//! install key in the Credential Manager, and the global stop hotkey.
+//! install key in the Credential Manager, the global stop hotkey, and the guard that
+//! releases held input.
 //!
 //! It registers that hotkey, presses it, and writes a credential (removed again), so it runs
 //! only with `DEWEE_SELFTEST=1`, on a desktop nobody is using. It needs no Gateway.
@@ -9,7 +10,7 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const BROKER: &str = env!("CARGO_BIN_EXE_dewee-device-broker");
 const BUILD: &str = "app.dewee.desktop.ci-broker-check";
@@ -91,6 +92,37 @@ impl Drop for Broker {
     }
 }
 
+/// The processes `filter` picks, one "id command line" each.
+fn processes(filter: &str) -> Vec<(u32, String)> {
+    let script = format!(
+        "Get-CimInstance Win32_Process -Filter '{filter}' | \
+         ForEach-Object {{ \"$($_.ProcessId) $($_.CommandLine)\" }}"
+    );
+    let listed = Command::new("powershell")
+        .args(["-NoProfile", "-Command", &script])
+        .output()
+        .expect("powershell runs");
+    assert!(listed.status.success(), "{listed:?}");
+    String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .filter_map(|line| {
+            let (id, command) = line.trim().split_once(' ')?;
+            Some((id.parse().ok()?, command.to_owned()))
+        })
+        .collect()
+}
+
+/// The broker's guard for held input, a process of its own.
+fn guard_of(broker: &Broker) -> u32 {
+    let started = processes(&format!("ParentProcessId={}", broker.child.id()));
+    println!("the broker started: {started:?}");
+    started
+        .into_iter()
+        .find(|(_, command)| command.contains("--release-held"))
+        .expect("the held input guard is running")
+        .0
+}
+
 /// The Credential Manager's name for the entry: the user, then the service.
 fn credential_name() -> String {
     format!("computer-use-install-key.{BUILD}")
@@ -102,6 +134,15 @@ fn forget_install_key() {
         .arg(format!("/delete:{target}"))
         .stdout(Stdio::null())
         .status();
+}
+
+/// Waits for the process `id` to end.
+fn ends(id: u32) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !processes(&format!("ProcessId={id}")).is_empty() {
+        assert!(Instant::now() < deadline, "process {id} is still running");
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 #[test]
@@ -128,6 +169,8 @@ fn the_broker_is_ready_keeps_its_key_and_stops_on_the_hotkey() {
     }
     let key = broker.public_key();
     assert!(key.starts_with("ed25519:"), "{key}");
+    // Its guard starts with the provider, before anything can be held.
+    let guard = guard_of(&broker);
 
     // The key stays on this computer: it does not follow a roaming profile.
     let listed = Command::new("cmdkey")
@@ -153,6 +196,7 @@ fn the_broker_is_ready_keeps_its_key_and_stops_on_the_hotkey() {
     assert_eq!(state["type"], "state", "{state}");
     assert_eq!(state["stopped"], true, "{state}");
     broker.shutdown();
+    ends(guard);
 
     // A later start of this build is still stopped, says so at once, and reads the same key
     // back.
@@ -163,6 +207,10 @@ fn the_broker_is_ready_keeps_its_key_and_stops_on_the_hotkey() {
     assert_eq!(state["type"], "state", "{state}");
     assert_eq!(state["stopped"], true, "{state}");
     assert_eq!(again.public_key(), key);
-    again.shutdown();
+    // Killed outright, the broker leaves its guard to run, release and end.
+    let guard = guard_of(&again);
+    again.child.kill().expect("the broker is killed");
+    again.child.wait().expect("the broker ends");
+    ends(guard);
     forget_install_key();
 }

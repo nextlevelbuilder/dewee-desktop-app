@@ -10,6 +10,7 @@ use super::{
     Attached, CancelledCommands, CapabilitiesSnapshot, DisplaySnapshot, Outbound, Queued,
     RelayEvent, RelayNote, RelayOptions, WorkspacePolicy, MAX_EARLY_EVENTS,
 };
+use crate::broker::StopSwitch;
 use crate::host::Event;
 use crate::install_key::InstallKey;
 use crate::ipc::RelayKey;
@@ -381,6 +382,8 @@ pub(super) struct Link {
     pub cancelled: Arc<CancelledCommands>,
     /// The server's pins; empty when it has none.
     pub pins: Vec<CertificatePin>,
+    /// The broker's stop control: see [`super::RelayParams::switch`].
+    pub switch: StopSwitch,
     /// Set when the last handshake was refused for the pins.
     pub pin_refused: Arc<AtomicBool>,
 }
@@ -1275,6 +1278,9 @@ impl Link {
             }
             Some(names::GRANT_REVOKED) => match wire::body::<wire::GrantRevokedEvent>(payload) {
                 Some(e) if ours(&e.device_id) => {
+                    // Here, at once: the broker's thread may be running that grant's
+                    // command, and hears of this only after it.
+                    self.switch.stop_grant(&e.grant_id);
                     self.post(session, RelayEvent::GrantRevoked(e.grant_id))
                 }
                 _ => true,

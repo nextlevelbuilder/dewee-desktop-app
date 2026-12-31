@@ -14,6 +14,7 @@ mod desktop;
 mod elements;
 #[cfg(feature = "selftest")]
 mod fixture;
+mod guard;
 mod hooks;
 mod hotkey;
 mod input;
@@ -26,8 +27,9 @@ pub use credential::keep_credential_on_this_computer;
 pub use fixture::{
     act_as_person, background, close_window, control_checked, control_text, desktop_sample,
     foreground_lock_timeout, key_is_down, post, run_background_fixture, run_until,
-    set_foreground_lock_timeout, wait_idle, DesktopSample, FixtureWindow,
+    set_foreground_lock_timeout, wait_idle, DesktopSample, FixtureWindow, KillJob, PadCounts,
 };
+pub use guard::release_held_on_eof;
 pub use hotkey::{HotkeyError, StopHotkey, STOP_HOTKEY};
 
 use crate::backend::{
@@ -144,11 +146,34 @@ fn displays() -> Vec<DisplayInfo> {
     handles.into_iter().filter_map(monitor).collect()
 }
 
+/// For the self-test: told of each event sent.
+#[cfg(feature = "selftest")]
+type Observer = Box<dyn Fn(&InputEvent) + Send>;
+
+/// What this backend has down, and the guard told of it.
+#[derive(Default)]
+struct Held {
+    input: HeldInput,
+    guard: Option<guard::Guard>,
+}
+
+impl Held {
+    fn lock(held: &Mutex<Self>) -> std::sync::MutexGuard<'_, Self> {
+        held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn tell_guard(&mut self) {
+        if let Some(guard) = &mut self.guard {
+            guard.tell(&crate::guard::snapshot(&self.input));
+        }
+    }
+}
+
 /// Releases what a [`System`] holds, from any thread, without waiting for the thread that
 /// runs the provider: the stop hotkey uses it.
 #[derive(Clone)]
 pub struct Releaser {
-    held: Arc<Mutex<HeldInput>>,
+    held: Arc<Mutex<Held>>,
     tag: usize,
 }
 
@@ -161,15 +186,13 @@ impl fmt::Debug for Releaser {
 impl Releaser {
     /// Releases every key and button the backend has down.
     pub fn release(&self) {
-        let events = self
-            .held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .release_events();
+        let events = Held::lock(&self.held).input.release_events();
         for event in events {
             // Best effort: one failure must not keep the rest held.
             let _ = input::send(&event, self.tag);
         }
+        // Only now: a process killed in between leaves the guard to release them.
+        Held::lock(&self.held).tell_guard();
     }
 }
 
@@ -181,12 +204,15 @@ pub struct System {
     marks: Arc<AtomicU64>,
     /// Which application was in front when the person used the mouse or keyboard lately.
     activity: Arc<Mutex<Activity>>,
-    held: Arc<Mutex<HeldInput>>,
+    held: Arc<Mutex<Held>>,
     hotkeys: Arc<AtomicUsize>,
     tag: usize,
     own: Vec<i32>,
     integrity: Option<u32>,
     elevated_by_uac: bool,
+    /// For the self-test's measurements: told of each event sent.
+    #[cfg(feature = "selftest")]
+    observer: Option<Observer>,
 }
 
 impl fmt::Debug for System {
@@ -220,7 +246,30 @@ impl System {
             own: own.into_iter().flatten().collect(),
             integrity: process::own_integrity(),
             elevated_by_uac: process::elevated_by_uac(),
+            #[cfg(feature = "selftest")]
+            observer: None,
         }
+    }
+
+    /// Starts the guard process `command` names, which runs [`release_held_on_eof`], and
+    /// keeps it told of what is held, so a key or button down when this process is killed is
+    /// still released. A guard that ends is started again at the next event it is told of.
+    pub fn guard_held_input(
+        &self,
+        command: impl Fn() -> std::process::Command + Send + 'static,
+    ) -> std::io::Result<()> {
+        let guard = guard::Guard::start(Box::new(command))?;
+        let mut held = Held::lock(&self.held);
+        held.guard = Some(guard);
+        held.tell_guard();
+        Ok(())
+    }
+
+    /// For the self-test: calls `observer` after each event the backend sent, its releases on
+    /// the stop hotkey aside.
+    #[cfg(feature = "selftest")]
+    pub fn observe_sends(&mut self, observer: impl Fn(&InputEvent) + Send + 'static) {
+        self.observer = Some(Box::new(observer));
     }
 
     /// Registers the global stop hotkey ([`STOP_HOTKEY`]) on a thread of its own. On each
@@ -384,11 +433,14 @@ impl Backend for System {
             event,
             InputEvent::KeyDown { .. } | InputEvent::MouseDown { .. }
         );
+        // And the guard told first, so it cannot either if this process is killed.
         let note = || {
-            self.held
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .note(event);
+            let mut held = Held::lock(&self.held);
+            let before = held.input.clone();
+            held.input.note(event);
+            if held.input != before {
+                held.tell_guard();
+            }
         };
         if press {
             note();
@@ -396,6 +448,10 @@ impl Backend for System {
         input::send(event, self.tag)?;
         if !press {
             note();
+        }
+        #[cfg(feature = "selftest")]
+        if let Some(observer) = &self.observer {
+            observer(event);
         }
         Ok(())
     }

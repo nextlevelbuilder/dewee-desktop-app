@@ -18,6 +18,8 @@ mod consent;
 mod enrolments;
 pub(crate) mod gateway;
 mod indicator;
+#[cfg(windows)]
+mod job_windows;
 mod keep_awake;
 mod native_indicator;
 mod native_prompt;
