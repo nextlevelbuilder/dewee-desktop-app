@@ -3,6 +3,9 @@
 //! naming one of them has to reach the others too. Only the desktop entries are read from
 //! disk; every rule is tested on every OS.
 
+// Only the X11 backend, built on Linux alone, reads entries and process names.
+#![cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+
 use dewee_desktop_control::AppId;
 use std::path::PathBuf;
 

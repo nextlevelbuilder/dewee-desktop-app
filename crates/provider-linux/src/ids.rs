@@ -89,6 +89,7 @@ fn launched_entry(environ: &[u8], pid: i32) -> Option<&str> {
 /// Every name a process gives its app, whichever of them its id was made from: its Flatpak
 /// id, the desktop entry it was launched from, and its executable, or the script when that
 /// is an interpreter. `cmdline` is NUL separated, as `/proc/<pid>/cmdline`.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 pub(crate) fn process_names(
     environ: &[u8],
     exe: Option<&str>,
