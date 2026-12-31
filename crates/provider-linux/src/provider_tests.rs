@@ -77,6 +77,8 @@ pub(crate) struct TestBackend {
     press_not_ready: usize,
     /// The person uses the mouse while a button is asked for.
     person_while_asked: bool,
+    /// This lane stops while the focused application is asked for.
+    pub(crate) stop_on_focus: Option<Arc<StopLane>>,
     pub(crate) cursor: Option<OsPoint>,
     pub(crate) clipboard: Option<String>,
     pub(crate) activated: Vec<AppId>,
@@ -179,6 +181,7 @@ impl TestBackend {
             unconfirmed: false,
             press_not_ready: 0,
             person_while_asked: false,
+            stop_on_focus: None,
             cursor: None,
             clipboard: None,
             activated: Vec::new(),
@@ -397,6 +400,9 @@ impl Backend for TestBackend {
     }
 
     fn focused_app(&self) -> crate::backend::FocusedApp {
+        if let Some(lane) = &self.stop_on_focus {
+            lane.stop();
+        }
         self.focused
             .clone()
             .unwrap_or(crate::backend::FocusedApp::Unknown)

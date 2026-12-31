@@ -15,6 +15,7 @@ use dewee_device_broker::{LaneState, Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
 use dewee_provider_shared::{cursor_pixel, plan_capture, Drag, OwnProcesses};
 use std::collections::hash_map::DefaultHasher;
+use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -81,6 +82,8 @@ pub struct WinProvider<B: Backend> {
     own: OwnProcesses,
     /// Controls that brought their application to the front when acted on.
     activating: Vec<elements::Activates>,
+    /// Password fields seen so far: one whose text is later revealed stays one.
+    secure: VecDeque<ElementHandle>,
 }
 
 /// Where an action stands: before any input was sent, a refusal means nothing happened.
@@ -100,6 +103,7 @@ impl<B: Backend> WinProvider<B> {
             interrupt: None,
             own,
             activating: Vec::new(),
+            secure: VecDeque::new(),
         }
     }
 

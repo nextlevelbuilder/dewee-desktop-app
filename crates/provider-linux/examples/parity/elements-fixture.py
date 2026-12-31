@@ -105,6 +105,8 @@ def app():
         row.add(line)
         rows.add(row)
     box.add(rows)
+    # Its role is a push button's; pressing it would open the person's browser.
+    box.add(Gtk.LinkButton(uri="https://example.invalid/help", label="Help online"))
     window.add(box)
 
 

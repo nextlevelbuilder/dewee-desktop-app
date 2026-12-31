@@ -143,13 +143,15 @@ impl<B: Backend> LinuxProvider<B> {
         }
     }
 
-    /// Asked again immediately before a change, as reading the tree can take seconds.
+    /// Asked again immediately before a change, as reading the tree can take seconds: the
+    /// person, then what [`Self::may_change`] asks. Looking for the person can take as long
+    /// on Wayland, so a stop that lands meanwhile still counts.
     /// [`ProviderError::OwnWindow`] is the refusal answered `busy`: nothing was sent.
-    fn still_free(&self, app: &AppId) -> Result<(), ProviderError> {
+    fn may_act_on(&self, app: &AppId) -> Result<(), ProviderError> {
         if self.person_on(app) {
             return Err(ProviderError::OwnWindow);
         }
-        Ok(())
+        self.may_change()
     }
 
     pub(super) fn support(&self) -> BackgroundSupport {
@@ -246,8 +248,7 @@ impl<B: Backend> LinuxProvider<B> {
         let found = self.locate(app, handle)?;
         let a11y = self.accessibility()?;
         elements::press(a11y.as_ref(), &found.tree, found.index, &found.node, || {
-            self.may_change()?;
-            self.still_free(app)
+            self.may_act_on(app)
         })
     }
 
@@ -266,10 +267,7 @@ impl<B: Backend> LinuxProvider<B> {
             found.index,
             &found.node,
             value,
-            || {
-                self.may_change()?;
-                self.still_free(app)
-            },
+            || self.may_act_on(app),
         )
     }
 

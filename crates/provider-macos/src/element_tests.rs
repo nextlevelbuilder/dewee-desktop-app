@@ -50,6 +50,8 @@ pub(super) struct FakeTree {
     /// After this many elements are read, this lane stops.
     stops_after: Option<(u32, Arc<StopLane>)>,
     infos_read: u32,
+    /// This lane stops while the application in front is asked for.
+    stops_on_front: Option<Arc<StopLane>>,
 }
 
 fn info(role: &str, title: &str) -> AxInfo {
@@ -145,6 +147,9 @@ impl AxTree for FakeTree {
         }
     }
     fn front_pids(&self) -> Vec<i32> {
+        if let Some(lane) = &self.stops_on_front {
+            lane.stop();
+        }
         self.front.clone()
     }
     fn front_within(&self, pid: i32, _within: Duration) -> bool {
@@ -855,4 +860,35 @@ fn the_person_arriving_while_the_element_is_read_keeps_it_untouched() {
         Err(ProviderError::OwnWindow)
     );
     assert!(tree(&mut p).pressed.is_empty() && tree(&mut p).set.is_empty());
+}
+
+#[test]
+fn a_stop_while_the_person_is_looked_for_keeps_the_element_untouched() {
+    let mut t = FakeTree::new();
+    t.button(1, 2, "Save");
+    t.field(1, 3, "Title", "Draft");
+    let lane = Arc::new(StopLane::new());
+    let mut p = provider(t).interrupt_on(Arc::clone(&lane));
+    let found = find(&mut p);
+    tree(&mut p).stops_on_front = Some(Arc::clone(&lane));
+    assert_eq!(
+        p.press_element(&app(), &named(&found, "Save").handle),
+        Err(ProviderError::TargetGone)
+    );
+    assert!(tree(&mut p).pressed.is_empty() && tree(&mut p).set.is_empty());
+}
+
+#[test]
+fn a_stop_while_the_person_is_looked_for_keeps_the_value() {
+    let mut t = FakeTree::new();
+    t.field(1, 2, "Title", "Draft");
+    let lane = Arc::new(StopLane::new());
+    let mut p = provider(t).interrupt_on(Arc::clone(&lane));
+    let found = find(&mut p);
+    tree(&mut p).stops_on_front = Some(lane);
+    assert_eq!(
+        p.set_element_value(&app(), &named(&found, "Title").handle, "x"),
+        Err(ProviderError::TargetGone)
+    );
+    assert!(tree(&mut p).set.is_empty());
 }

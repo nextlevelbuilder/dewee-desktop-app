@@ -772,11 +772,15 @@ impl<B: Backend> MacProvider<B> {
         Ok((node, element))
     }
 
-    /// Asked again immediately before a change, as reading the element can take a while.
+    /// Asked again immediately before a change, as reading the element can take a while:
+    /// the person, then the stop, which may land while the application is being asked.
     /// [`ProviderError::OwnWindow`] is the refusal answered `busy`: nothing was sent.
-    fn still_free(&mut self, app: &AppId) -> Result<(), ProviderError> {
+    fn may_act_on(&mut self, app: &AppId) -> Result<(), ProviderError> {
         if self.person_is_using(app) {
             return Err(ProviderError::OwnWindow);
+        }
+        if self.interrupted() {
+            return Err(ProviderError::TargetGone);
         }
         Ok(())
     }
@@ -791,13 +795,13 @@ impl<B: Backend> MacProvider<B> {
         if node.secure {
             return Err(ProviderError::SecureInput);
         }
-        if !node.enabled || self.interrupted() {
+        if !node.enabled {
             return Err(ProviderError::TargetGone);
         }
         if !node.press {
             return Err(ProviderError::UnsupportedAction);
         }
-        self.still_free(app)?;
+        self.may_act_on(app)?;
         let ax = self
             .backend
             .accessibility()
@@ -815,13 +819,13 @@ impl<B: Backend> MacProvider<B> {
         if node.secure {
             return Err(ProviderError::SecureInput);
         }
-        if !node.enabled || self.interrupted() {
+        if !node.enabled {
             return Err(ProviderError::TargetGone);
         }
         if !node.set_value {
             return Err(ProviderError::UnsupportedAction);
         }
-        self.still_free(app)?;
+        self.may_act_on(app)?;
         let ax = self
             .backend
             .accessibility()
