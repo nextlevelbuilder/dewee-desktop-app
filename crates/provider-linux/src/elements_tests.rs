@@ -30,6 +30,7 @@ struct Object {
     text: String,
     number: Option<Numeric>,
     input_type: Option<&'static str>,
+    uri: Option<&'static str>,
 }
 
 #[derive(Debug, Default)]
@@ -197,6 +198,10 @@ impl Accessibility for FakeBus {
         self.object(at).ok()?.input_type.map(str::to_owned)
     }
 
+    fn link_uri(&self, at: &ObjectRef) -> Option<String> {
+        self.object(at).ok()?.uri.map(str::to_owned)
+    }
+
     fn actions(&self, at: &ObjectRef) -> Result<Vec<String>, A11yError> {
         let o = self.object(at)?;
         Ok(o.actions.iter().map(|a| (*a).to_owned()).collect())
@@ -329,6 +334,11 @@ impl Fixture {
         let mut backend = TestBackend::new(session);
         backend.a11y = Some(Arc::clone(&self.bus) as Arc<dyn Accessibility>);
         backend.focused = Some(FocusedApp::App(app(OTHER)));
+        // Their pointer is on no window.
+        backend.cursor = Some(OsPoint {
+            x: 3_000.0,
+            y: 900.0,
+        });
         LinuxProvider::new(backend)
     }
 
@@ -823,4 +833,120 @@ fn on_wayland_the_active_window_tells_where_the_person_is() {
     f.bus.state_on(&f.window, state::ACTIVE);
     assert!(p.person_using(&fixture_app));
     untouched(&p);
+}
+
+#[test]
+fn a_link_is_pressed_only_as_a_web_address_in_a_browser() {
+    let f = fixture();
+    let link = |parent: &ObjectRef, path: &str, uri: Option<&'static str>| {
+        let link = f.bus.button(parent, path, path);
+        f.bus.change(&link, |o| {
+            o.info.role = role::LINK;
+            o.actions = vec!["jump"];
+            o.uri = uri;
+        });
+    };
+    f.bus.process_of(OTHER_PID, "firefox", 1);
+    let root = f.bus.application(":1.2", OTHER_PID);
+    let window = f.bus.add(&root, "/fw", role::FRAME, "Browser");
+    let page = f.bus.add(&window, "/page", role::DOCUMENT_WEB, "");
+    link(&page, "/https", Some("https://example.com/"));
+    link(&page, "/mailto", Some("mailto:someone@example.com"));
+    link(&page, "/nowhere", None);
+    link(&window, "/chrome-ui", Some("https://example.com/"));
+    // The same link in an application that is no browser.
+    let mail = f.bus.add(&f.window, "/message", role::DOCUMENT_WEB, "");
+    link(&mail, "/in-mail", Some("https://example.com/"));
+    let mut p = f.provider();
+    let elements = p.find_elements(&app("firefox"), &query()).unwrap().elements;
+    let pressable: Vec<&str> = elements
+        .iter()
+        .filter(|e| e.press)
+        .map(|e| e.name.as_str())
+        .collect();
+    assert_eq!(pressable, ["/https"]);
+    assert!(!named(&find(&mut p), "/in-mail").press);
+}
+
+#[test]
+fn nothing_inside_a_password_field_is_listed_even_once_its_text_is_revealed() {
+    let f = fixture();
+    let mut p = f.provider();
+    find(&mut p);
+    // Shown as plain text, with the text inside published as a child's name.
+    f.bus.change(&f.password, |o| o.info.role = role::ENTRY);
+    f.bus
+        .add(&f.password, "/password/t", role::STATIC, "hunter2");
+    let elements = find(&mut p);
+    assert!(!elements.iter().any(|e| e.name == "hunter2"));
+    assert!(named(&elements, "Password").secure);
+    // The same for a web engine's password input seen for the first time.
+    let web = f.bus.field(&f.body, "/web", "Web", "s3cret");
+    f.bus.change(&web, |o| o.input_type = Some("password"));
+    f.bus.add(&web, "/web/t", role::STATIC, "s3cret");
+    assert!(!find(&mut p).iter().any(|e| e.name == "s3cret"));
+    assert!(!f.bus.state().text_reads.contains(&"/web".to_owned()));
+}
+
+#[test]
+fn the_button_of_a_combo_box_and_a_portal_dialog_are_left_alone() {
+    let f = fixture();
+    let combo = f.bus.add(&f.body, "/family", role::COMBO_BOX, "Family");
+    f.bus.button(&combo, "/family/open", "Open list");
+    let mut p = f.provider();
+    assert!(!named(&find(&mut p), "Open list").press);
+    for id in [
+        "xdg-desktop-portal-gtk",
+        "org.freedesktop.impl.portal.desktop.kde",
+        "xdg-dbus-proxy",
+    ] {
+        assert_eq!(
+            p.preflight_elements(&app(id)),
+            Err(ProviderError::PermissionPrompt),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn a_nameless_table_cell_is_gone_once_the_table_holds_something_else() {
+    let f = fixture();
+    let table = f.bus.add(&f.body, "/files", role::TABLE, "");
+    let name = f
+        .bus
+        .add(&table, "/files/0", role::TABLE_CELL, "report.txt");
+    let toggle = f.bus.button(&table, "/files/1", "");
+    f.bus.change(&toggle, |o| {
+        o.info.role = role::TABLE_CELL;
+        o.actions = vec!["toggle"];
+    });
+    let mut p = f.provider();
+    let cell = find(&mut p)
+        .into_iter()
+        .find(|e| e.role == ElementRole::ListItem && e.name.is_empty() && e.press)
+        .unwrap();
+    // The view now shows another file in the same cells.
+    f.bus.change(&name, |o| o.info.name = "thesis.txt".into());
+    assert_eq!(
+        p.press_element(&app(FIXTURE), &cell.handle),
+        Err(ProviderError::TargetGone)
+    );
+    assert!(f.changes().is_empty());
+}
+
+#[test]
+fn the_person_arriving_while_the_element_is_read_keeps_it_untouched() {
+    let f = fixture();
+    let mut p = f.provider();
+    let elements = find(&mut p);
+    p.backend_mut().focused = Some(FocusedApp::App(app(FIXTURE)));
+    assert_eq!(
+        p.press_element(&app(FIXTURE), &named(&elements, "Save").handle),
+        Err(ProviderError::OwnWindow)
+    );
+    assert_eq!(
+        p.set_element_value(&app(FIXTURE), &named(&elements, "Title").handle, "x"),
+        Err(ProviderError::OwnWindow)
+    );
+    assert!(f.changes().is_empty());
 }

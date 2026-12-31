@@ -11,7 +11,7 @@ use dewee_desktop_control::{
 };
 use dewee_provider_shared::OwnProcesses;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
@@ -27,6 +27,41 @@ const WALK_TIME: Duration = Duration::from_secs(3);
 const MAX_REMEMBERED_SECURE: usize = 512;
 /// The longest value read, one more than a result shows, so a cut one says so.
 const MAX_VALUE_READ: usize = dewee_device_protocol::MAX_ELEMENT_VALUE_CHARS + 1;
+/// Web browsers, by the ids their processes get. Only there is a web link pressed: in any
+/// other application a link opens the default browser in front of the person, with their
+/// signed-in sessions.
+const BROWSERS: [&str; 30] = [
+    "firefox",
+    "firefox-bin",
+    "firefox-esr",
+    "firefox_firefox",
+    "org.mozilla.firefox",
+    "librewolf",
+    "io.gitlab.librewolf-community",
+    "chrome",
+    "google-chrome",
+    "google-chrome-stable",
+    "com.google.Chrome",
+    "chromium",
+    "chromium-browser",
+    "chromium_chromium",
+    "org.chromium.Chromium",
+    "brave",
+    "brave-browser",
+    "com.brave.Browser",
+    "msedge",
+    "microsoft-edge",
+    "com.microsoft.Edge",
+    "vivaldi",
+    "vivaldi-bin",
+    "vivaldi-stable",
+    "opera",
+    "com.opera.Opera",
+    "epiphany",
+    "org.gnome.Epiphany",
+    "falkon",
+    "org.kde.falkon",
+];
 /// Actions that press an element. Others (focus, show a menu, expand, edit) are not used.
 const PRESS_ACTIONS: [&str; 5] = ["click", "press", "activate", "toggle", "jump"];
 
@@ -219,6 +254,10 @@ fn pressable(info: &NodeInfo) -> bool {
         && !has(info, state::HAS_POPUP)
 }
 
+fn is_field(role: ElementRole) -> bool {
+    matches!(role, ElementRole::TextField | ElementRole::TextArea)
+}
+
 /// True when `text` is only the marks a password field shows in place of its characters.
 fn masked(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| matches!(c, '●' | '•' | '∙'))
@@ -253,6 +292,8 @@ struct Walked {
     app: usize,
     /// Activating it would open a menu.
     opens_menu: bool,
+    /// A password field: nothing below it is read.
+    secure: bool,
 }
 
 /// An application's objects, in the order a person would read them.
@@ -338,7 +379,7 @@ impl Target<'_> {
 
     /// Reads the windows of `apps` and what is in them. An object that is not shown is left
     /// out with everything below it.
-    pub fn walk(&self, apps: Vec<AppRoot>) -> Result<Tree, ProviderError> {
+    pub fn walk(&self, apps: Vec<AppRoot>, secure: &mut Secure) -> Result<Tree, ProviderError> {
         let started = Instant::now();
         let mut tree = Tree {
             apps,
@@ -356,9 +397,12 @@ impl Target<'_> {
             // Modal windows are read first, so that a walk cut short cannot miss the
             // dialog that blocks what it did read. The queue is taken from its end.
             queue.sort_by_cached_key(|(at, ..)| {
-                self.a11y
-                    .node(at)
-                    .is_ok_and(|n| has(&n, state::MODAL) && has(&n, state::SHOWING))
+                !(self.stopped)()
+                    && started.elapsed() <= WALK_TIME
+                    && self
+                        .a11y
+                        .node(at)
+                        .is_ok_and(|n| has(&n, state::MODAL) && has(&n, state::SHOWING))
             });
             while let Some((at, parent, depth)) = queue.pop() {
                 if (self.stopped)() {
@@ -395,7 +439,14 @@ impl Target<'_> {
                     continue;
                 }
                 let index = tree.nodes.len();
-                let secure = info.role == role::PASSWORD_TEXT;
+                // Told before its children are read: a web engine publishes a revealed
+                // password again as the names of the text inside the field.
+                let password = info.role == role::PASSWORD_TEXT
+                    || secure.holds(&at)
+                    || (is_field(element_role(&info)) && self.typed_password(&at));
+                if password {
+                    secure.remember(&at);
+                }
                 tree.nodes.push(Walked {
                     at: at.clone(),
                     info,
@@ -404,9 +455,10 @@ impl Target<'_> {
                     top: parent.map_or(index, |p| tree.nodes[p].top),
                     app,
                     opens_menu: false,
+                    secure: password,
                 });
                 // What a password field holds inside is part of it.
-                if secure {
+                if password {
                     continue;
                 }
                 if depth >= MAX_DEPTH {
@@ -423,6 +475,13 @@ impl Target<'_> {
             }
         }
         Ok(tree)
+    }
+
+    /// True when a web engine says the field takes a password.
+    fn typed_password(&self, at: &ObjectRef) -> bool {
+        self.a11y
+            .input_type(at)
+            .is_some_and(|t| t.eq_ignore_ascii_case("password"))
     }
 
     fn push_children(
@@ -489,16 +548,40 @@ impl Tree {
         }
     }
 
+    /// Node `i`, then each object holding it.
+    fn lineage(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
+        std::iter::successors(Some(i), |n| self.nodes[*n].parent)
+    }
+
+    /// True when node `i` lies inside a password field.
+    fn inside_secure(&self, i: usize, secure: &Secure) -> bool {
+        self.lineage(i)
+            .skip(1)
+            .any(|n| self.nodes[n].secure || secure.holds(&self.nodes[n].at))
+    }
+
     /// What names the list item or table row holding node `i`: the names of everything in
     /// it that is not a field. A list reuses its widgets for other items, so a button that
     /// is "the same object" may now delete something else.
     fn row_mark(&self, i: usize) -> u64 {
-        let row = std::iter::successors(Some(i), |n| self.nodes[*n].parent).find(|n| {
-            matches!(
-                self.nodes[*n].info.role,
-                role::LIST_ITEM | role::TABLE_ROW | role::TREE_ITEM
-            )
-        });
+        let row = self
+            .lineage(i)
+            .find(|n| {
+                matches!(
+                    self.nodes[*n].info.role,
+                    role::LIST_ITEM | role::TABLE_ROW | role::TREE_ITEM
+                )
+            })
+            // A table without row objects, as GTK 3 publishes its tree views: a cell with
+            // no name of its own is told apart only by what the table holds.
+            .or_else(|| {
+                self.lineage(i)
+                    .find(|n| {
+                        let info = &self.nodes[*n].info;
+                        info.role == role::TABLE_CELL && info.name.is_empty()
+                    })
+                    .and_then(|cell| self.nodes[cell].parent)
+            });
         let Some(row) = row else {
             return 0;
         };
@@ -573,16 +656,29 @@ pub(crate) fn window_app(a11y: &dyn Accessibility, id: &str) -> Option<AppId> {
     (process.start == start).then_some(process.app)
 }
 
-/// Password fields seen so far: one whose text is later revealed stays one.
+/// Password fields seen so far: one whose text is later revealed stays one. The oldest
+/// is forgotten past [`MAX_REMEMBERED_SECURE`].
 #[derive(Debug, Default)]
-pub(crate) struct Secure(HashSet<ObjectRef>);
+pub(crate) struct Secure {
+    known: HashSet<ObjectRef>,
+    order: VecDeque<ObjectRef>,
+}
 
 impl Secure {
+    fn holds(&self, at: &ObjectRef) -> bool {
+        self.known.contains(at)
+    }
+
     fn remember(&mut self, at: &ObjectRef) {
-        if self.0.len() >= MAX_REMEMBERED_SECURE {
-            self.0.clear();
+        if !self.known.insert(at.clone()) {
+            return;
         }
-        self.0.insert(at.clone());
+        self.order.push_back(at.clone());
+        if self.order.len() > MAX_REMEMBERED_SECURE {
+            if let Some(oldest) = self.order.pop_front() {
+                self.known.remove(&oldest);
+            }
+        }
     }
 }
 
@@ -603,15 +699,13 @@ pub(crate) fn describe(
     let interfaces = a11y.interfaces(at).map_err(gone)?;
     let has_interface = |name: &str| interfaces.iter().any(|i| i == name);
     let role = element_role(info);
-    let field = matches!(role, ElementRole::TextField | ElementRole::TextArea);
+    let field = is_field(role);
+    if tree.inside_secure(i, secure) {
+        return Err(ProviderError::TargetGone);
+    }
 
     // Decided before any text is read.
-    let mut hidden = info.role == role::PASSWORD_TEXT
-        || secure.0.contains(at)
-        || (field
-            && a11y
-                .input_type(at)
-                .is_some_and(|t| t.eq_ignore_ascii_case("password")));
+    let mut hidden = node.secure || secure.holds(at);
     let mut value = None;
     if !hidden && has_interface("Text") && (field || info.name.is_empty()) {
         let text = a11y.text(at, MAX_VALUE_READ).map_err(gone)?;
@@ -646,6 +740,11 @@ pub(crate) fn describe(
     let press = !hidden
         && !node.opens_menu
         && pressable(info)
+        // The button of a combo box opens its popup.
+        && !tree
+            .lineage(i)
+            .any(|n| tree.nodes[n].info.role == role::COMBO_BOX)
+        && (info.role != role::LINK || web_link(target, tree, i))
         && has_interface("Action")
         && press_index(a11y, at).map_err(gone)?.is_some();
     let writable = !hidden && !has(info, state::READ_ONLY);
@@ -665,6 +764,21 @@ pub(crate) fn describe(
         set_value,
         secure: hidden,
     })
+}
+
+/// True when node `i` is a web address in a page a browser shows, which the browser opens
+/// itself.
+fn web_link(target: &Target<'_>, tree: &Tree, i: usize) -> bool {
+    BROWSERS
+        .iter()
+        .any(|b| b.eq_ignore_ascii_case(target.app.as_str()))
+        && tree
+            .lineage(i)
+            .any(|n| tree.nodes[n].info.role == role::DOCUMENT_WEB)
+        && target.a11y.link_uri(&tree.nodes[i].at).is_some_and(|uri| {
+            let uri = uri.to_ascii_lowercase();
+            uri.starts_with("http://") || uri.starts_with("https://")
+        })
 }
 
 fn press_index(a11y: &dyn Accessibility, at: &ObjectRef) -> Result<Option<usize>, A11yError> {
@@ -690,6 +804,7 @@ pub(crate) fn find(
     let wanted = query.name.as_ref().map(|n| n.to_lowercase());
     let mut elements = Vec::new();
     let mut truncated = tree.truncated;
+    let started = Instant::now();
     for i in 0..tree.nodes.len() {
         let info = &tree.nodes[i].info;
         if query.role.is_some_and(|r| r != element_role(info))
@@ -705,6 +820,14 @@ pub(crate) fn find(
         }
         if (target.stopped)() {
             return Err(ProviderError::TargetGone);
+        }
+        if tree.inside_secure(i, secure) {
+            continue;
+        }
+        // Each description is several questions to the application.
+        if started.elapsed() > WALK_TIME {
+            truncated = true;
+            break;
         }
         // An element that went away while it was described is not listed.
         let Ok(node) = describe(target, tree, i, modal, secure) else {

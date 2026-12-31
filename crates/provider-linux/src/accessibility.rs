@@ -100,6 +100,9 @@ pub trait Accessibility: Send + Sync + fmt::Debug {
     /// The input type a web engine reports for it, such as `password`.
     fn input_type(&self, at: &ObjectRef) -> Option<String>;
 
+    /// The address a link leads to, when the object says.
+    fn link_uri(&self, at: &ObjectRef) -> Option<String>;
+
     /// The names of its actions, in the order `do_action` numbers them.
     fn actions(&self, at: &ObjectRef) -> Result<Vec<String>, A11yError>;
 

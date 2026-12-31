@@ -4,7 +4,7 @@
 use super::LinuxProvider;
 use crate::accessibility::Accessibility;
 use crate::backend::{Backend, FocusedApp, Hit, SessionKind};
-use crate::elements::{self, Target, Tree};
+use crate::elements::{self, Secure, Target, Tree};
 use crate::names::names_match;
 use dewee_desktop_control::{
     AppId, BackgroundReason, BackgroundSupport, ElementAction, ElementHandle, ElementNode,
@@ -14,8 +14,16 @@ use std::sync::Arc;
 
 /// The person's input this recent over a window of an app means they are using it.
 const RECENT_SECONDS: f64 = 3.0;
-/// Desktop shells that draw permission prompts and the lock screen themselves.
-const SHELLS: [&str; 2] = ["gnome-shell", "org.gnome.Shell"];
+/// Never acted on: desktop shells, which draw permission prompts and the lock screen
+/// themselves; the portal's permission dialogs; and the sandbox's bus proxy, under whose
+/// name every sandboxed application would be reached at once.
+const REFUSED: [&str; 5] = [
+    "gnome-shell",
+    "org.gnome.Shell",
+    "xdg-desktop-portal*",
+    "org.freedesktop.impl.portal.*",
+    "xdg-dbus-proxy",
+];
 
 /// The tree of an application with the node a handle names.
 struct Found {
@@ -32,7 +40,19 @@ impl<B: Backend> LinuxProvider<B> {
     }
 
     /// The elements of `app`, read now.
-    fn tree(&self, a11y: &dyn Accessibility, app: &AppId) -> Result<Tree, ProviderError> {
+    fn tree(&mut self, a11y: &dyn Accessibility, app: &AppId) -> Result<Tree, ProviderError> {
+        let mut secure = std::mem::take(&mut self.secure);
+        let tree = self.read_tree(a11y, app, &mut secure);
+        self.secure = secure;
+        tree
+    }
+
+    fn read_tree(
+        &self,
+        a11y: &dyn Accessibility,
+        app: &AppId,
+        secure: &mut Secure,
+    ) -> Result<Tree, ProviderError> {
         let stopped = || self.interrupted();
         let target = Target {
             a11y,
@@ -44,7 +64,7 @@ impl<B: Backend> LinuxProvider<B> {
         if roots.is_empty() {
             return Err(self.no_tree(app));
         }
-        let tree = target.walk(roots)?;
+        let tree = target.walk(roots, secure)?;
         // A toolkit with accessibility off shows windows with nothing in them.
         if (tree.has_windows() && tree.bare()) || (!tree.has_windows() && self.has_window(app)) {
             return Err(ProviderError::UnsupportedEnvironment);
@@ -123,6 +143,15 @@ impl<B: Backend> LinuxProvider<B> {
         }
     }
 
+    /// Asked again immediately before a change, as reading the tree can take seconds.
+    /// [`ProviderError::OwnWindow`] is the refusal answered `busy`: nothing was sent.
+    fn still_free(&self, app: &AppId) -> Result<(), ProviderError> {
+        if self.person_on(app) {
+            return Err(ProviderError::OwnWindow);
+        }
+        Ok(())
+    }
+
     pub(super) fn support(&self) -> BackgroundSupport {
         let mut support = if self.backend.accessibility().is_some() {
             let mut actions: Vec<&'static str> = ElementAction::NAMES.to_vec();
@@ -156,7 +185,7 @@ impl<B: Backend> LinuxProvider<B> {
         }
         if self.backend.permission_prompt_on_screen()
             || names_match(&self.backend.secure_owners(), app.as_str())
-            || SHELLS.iter().any(|s| app.as_str().eq_ignore_ascii_case(s))
+            || names_match(&REFUSED.map(str::to_owned), app.as_str())
         {
             return Err(ProviderError::PermissionPrompt);
         }
@@ -217,7 +246,8 @@ impl<B: Backend> LinuxProvider<B> {
         let found = self.locate(app, handle)?;
         let a11y = self.accessibility()?;
         elements::press(a11y.as_ref(), &found.tree, found.index, &found.node, || {
-            self.may_change()
+            self.may_change()?;
+            self.still_free(app)
         })
     }
 
@@ -236,13 +266,16 @@ impl<B: Backend> LinuxProvider<B> {
             found.index,
             &found.node,
             value,
-            || self.may_change(),
+            || {
+                self.may_change()?;
+                self.still_free(app)
+            },
         )
     }
 
     /// Whether the person is using `app`: it has the keyboard focus or holds an open menu,
     /// or their pointer was just over it; and true whenever that cannot be told.
-    pub(super) fn person_on(&mut self, app: &AppId) -> bool {
+    pub(super) fn person_on(&self, app: &AppId) -> bool {
         if self.backend.session() == SessionKind::Wayland {
             return match self.backend.accessibility() {
                 Some(a11y) => elements::active_or_unknown(a11y.as_ref(), app),
@@ -263,7 +296,8 @@ impl<B: Backend> LinuxProvider<B> {
             None => true,
             Some(idle) if idle >= RECENT_SECONDS => false,
             Some(_) => match self.backend.cursor().map(|at| self.backend.window_at(at)) {
-                Some(Hit::Window(w)) => w.app.as_ref() == Some(app),
+                // A window whose owner cannot be told may be one of the application's.
+                Some(Hit::Window(w)) => w.app.as_ref().map_or(true, |a| a == app),
                 Some(Hit::Nothing) => false,
                 Some(Hit::Unreadable) | None => true,
             },

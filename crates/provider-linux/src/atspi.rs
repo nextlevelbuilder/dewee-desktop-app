@@ -28,6 +28,7 @@ const ACTION: &str = "org.a11y.atspi.Action";
 const TEXT: &str = "org.a11y.atspi.Text";
 const EDITABLE: &str = "org.a11y.atspi.EditableText";
 const VALUE: &str = "org.a11y.atspi.Value";
+const HYPERLINK: &str = "org.a11y.atspi.Hyperlink";
 
 /// A connection to the accessibility bus.
 #[derive(Debug)]
@@ -256,6 +257,10 @@ impl Accessibility for AtspiBus {
         attributes
             .remove("text-input-type")
             .or_else(|| attributes.remove("xml-input-type"))
+    }
+
+    fn link_uri(&self, at: &ObjectRef) -> Option<String> {
+        self.reply(at, HYPERLINK, "GetURI", &0i32).ok()
     }
 
     fn actions(&self, at: &ObjectRef) -> Result<Vec<String>, A11yError> {
