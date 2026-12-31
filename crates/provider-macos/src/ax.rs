@@ -60,6 +60,8 @@ pub struct AxInfo {
     pub enabled: bool,
     /// `AXModal`.
     pub modal: bool,
+    /// `AXElementBusy`, as a web page that is still loading says.
+    pub busy: bool,
     /// `AXContainsProtectedContent`.
     pub protected: bool,
     /// From `AXPosition` and `AXSize`, in global points.

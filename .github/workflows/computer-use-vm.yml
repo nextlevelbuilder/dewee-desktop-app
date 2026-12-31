@@ -1,8 +1,8 @@
 name: Computer Use VM
 
 # Computer Use self-tests on hosted virtual machines: every provider action and the stop
-# hotkey's latency on Linux (X11 under Xvfb) and on macOS, the background element actions on
-# Linux over AT-SPI, and a start check of the published beta AppImage on Ubuntu 22.04 and
+# hotkey's latency on Linux (X11 under Xvfb) and on macOS, how fast a revoke ends a running
+# action under load on both, the background element actions on Linux over AT-SPI, and a start check of the published beta AppImage on Ubuntu 22.04 and
 # 24.04, with the Linux broker answering there (the one a pull request builds; the bundled
 # one when run by hand). This is VM evidence; it never stands for a physical machine.
 on:
@@ -73,6 +73,8 @@ jobs:
         env:
           DEWEE_SELFTEST: "1"
           DEWEE_SELFTEST_PARITY: "1"
+          # The display is split into two monitors for a few steps.
+          DEWEE_SELFTEST_MONITORS: "1"
           DEWEE_SELFTEST_PYTHON: /usr/bin/python3
           DEWEE_SELFTEST_REPORT: ${{ runner.temp }}/computer-use-linux.md
           XDG_SESSION_TYPE: x11
@@ -80,9 +82,27 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x800x24" sh -c
           'openbox >/dev/null 2>&1 & picom --backend xrender >/dev/null 2>&1 & sleep 2;
           exec target/debug/examples/selftest-linux'
+      # How long after a grant's authority ends (the Gateway revoking it, a newer lease, or
+      # the stop on the device) a running action returns and the last input goes out, through
+      # the broker's own loop, idle and under CPU load. The p95 budget is 250 ms.
+      - name: Revoke under load under openbox and picom
+        if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
+        working-directory: crates
+        timeout-minutes: 25
+        env:
+          DEWEE_SELFTEST: "1"
+          DEWEE_SELFTEST_REVOKE: "1"
+          DEWEE_SELFTEST_PYTHON: /usr/bin/python3
+          DEWEE_SELFTEST_REPORT: ${{ runner.temp }}/computer-use-linux-revoke.md
+          XDG_SESSION_TYPE: x11
+        run: >-
+          xvfb-run -a -s "-screen 0 1280x800x24" sh -c
+          'openbox >/dev/null 2>&1 & picom --backend xrender >/dev/null 2>&1 & sleep 2;
+          exec target/debug/examples/selftest-linux'
       # elements.find, read, press and set_value on GTK windows of another process, over the
       # session's own accessibility bus, while a second window is typed into: nothing may
-      # move the focus, the pointer or the clipboard.
+      # move the focus, the pointer or the clipboard. Then the runner's Chrome shows a page
+      # that blocks itself with its own dialogs: nothing behind them may be acted on.
       - name: Background element actions over AT-SPI under openbox
         if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
         working-directory: crates
@@ -90,6 +110,7 @@ jobs:
         env:
           DEWEE_SELFTEST: "1"
           DEWEE_SELFTEST_ELEMENTS: "1"
+          DEWEE_SELFTEST_BROWSER: google-chrome
           DEWEE_SELFTEST_PYTHON: /usr/bin/python3
           DEWEE_SELFTEST_REPORT: ${{ runner.temp }}/computer-use-linux-elements.md
           XDG_SESSION_TYPE: x11
@@ -100,7 +121,7 @@ jobs:
       - name: Summary
         if: ${{ !cancelled() }}
         run: |
-          for report in computer-use-linux.md computer-use-linux-elements.md; do
+          for report in computer-use-linux.md computer-use-linux-revoke.md computer-use-linux-elements.md; do
             if [ -f "$RUNNER_TEMP/$report" ]; then
               cat "$RUNNER_TEMP/$report" >> "$GITHUB_STEP_SUMMARY"
             else
@@ -113,6 +134,7 @@ jobs:
           name: computer-use-linux-report
           path: |
             ${{ runner.temp }}/computer-use-linux.md
+            ${{ runner.temp }}/computer-use-linux-revoke.md
             ${{ runner.temp }}/computer-use-linux-elements.md
           if-no-files-found: ignore
 
@@ -121,7 +143,7 @@ jobs:
     # The Intel image the release builds on: hosted arm64 macOS runners are
     # capacity-constrained and often never start a job.
     runs-on: macos-15-intel
-    timeout-minutes: 60
+    timeout-minutes: 105
     defaults:
       run:
         shell: bash
@@ -143,28 +165,45 @@ jobs:
       # with the permissions it had at the top of the report.
       - name: Parity, stop latency and background element actions
         working-directory: crates
-        timeout-minutes: 35
+        timeout-minutes: 45
         env:
           DEWEE_SELFTEST: "1"
           DEWEE_SELFTEST_PARITY: "1"
           DEWEE_SELFTEST_OPEN_APP: com.apple.calculator
+          # A page that blocks itself with its own dialogs, in the runner's Chrome and
+          # Safari: nothing behind them may be acted on.
+          DEWEE_SELFTEST_BROWSER: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+          DEWEE_SELFTEST_SAFARI: "1"
           DEWEE_SELFTEST_REPORT: ${{ runner.temp }}/computer-use-macos.md
         run: |
           sw_vers
           target/debug/examples/selftest
+      - name: Revoke under load
+        if: ${{ !cancelled() }}
+        working-directory: crates
+        timeout-minutes: 25
+        env:
+          DEWEE_SELFTEST: "1"
+          DEWEE_SELFTEST_REVOKE: "1"
+          DEWEE_SELFTEST_REPORT: ${{ runner.temp }}/computer-use-macos-revoke.md
+        run: target/debug/examples/selftest
       - name: Summary
         if: ${{ !cancelled() }}
         run: |
-          if [ -f "$RUNNER_TEMP/computer-use-macos.md" ]; then
-            cat "$RUNNER_TEMP/computer-use-macos.md" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "No macOS report was written." >> "$GITHUB_STEP_SUMMARY"
-          fi
+          for report in computer-use-macos.md computer-use-macos-revoke.md; do
+            if [ -f "$RUNNER_TEMP/$report" ]; then
+              cat "$RUNNER_TEMP/$report" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "No report was written: $report." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
           name: computer-use-macos-report
-          path: ${{ runner.temp }}/computer-use-macos.md
+          path: |
+            ${{ runner.temp }}/computer-use-macos.md
+            ${{ runner.temp }}/computer-use-macos-revoke.md
           if-no-files-found: ignore
       # A missing permission only skips steps above. The background element actions count as
       # run only when the person's desktop was watched around them and stayed as it was.

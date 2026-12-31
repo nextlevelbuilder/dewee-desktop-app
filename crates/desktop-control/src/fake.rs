@@ -188,6 +188,9 @@ pub struct FakeProvider {
     /// Run by the next `preflight_elements`, once: a test holds it to model a slow call
     /// into the OS.
     pub during_element_preflight: Option<Hook>,
+    /// Takes the place of `during_element_preflight` once that has run, so a test can hold
+    /// two calls in turn.
+    pub during_next_element_preflight: Option<Hook>,
     /// How many `preflight_elements` calls pass before `during_element_preflight` runs.
     pub element_preflights_before_hook: usize,
     /// When set and true, a prompt the OS reports as its own is on screen: element calls
@@ -310,6 +313,7 @@ impl Default for FakeProvider {
             stop_during_preflight: None,
             stop_during_recapture: None,
             during_element_preflight: None,
+            during_next_element_preflight: None,
             element_preflights_before_hook: 0,
             os_prompt: None,
             live_background: None,
@@ -782,6 +786,7 @@ impl DesktopProvider for FakeProvider {
             None => {
                 if let Some(Hook(during)) = self.during_element_preflight.take() {
                     during();
+                    self.during_element_preflight = self.during_next_element_preflight.take();
                 }
             }
         }

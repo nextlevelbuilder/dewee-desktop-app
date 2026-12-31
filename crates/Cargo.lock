@@ -775,6 +775,7 @@ version = "0.0.0"
 dependencies = [
  "dewee-desktop-control",
  "dewee-device-broker",
+ "dewee-device-host",
  "dewee-device-protocol",
  "dewee-provider-shared",
  "jpeg-encoder",
@@ -784,8 +785,10 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tungstenite",
  "x11rb",
  "zbus 5.12.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -795,6 +798,7 @@ dependencies = [
  "block2",
  "dewee-desktop-control",
  "dewee-device-broker",
+ "dewee-device-host",
  "dewee-device-protocol",
  "dewee-provider-shared",
  "dispatch2",
@@ -806,7 +810,11 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation",
  "objc2-screen-capture-kit",
+ "png",
  "serde_json",
+ "tempfile",
+ "tungstenite",
+ "zeroize",
 ]
 
 [[package]]

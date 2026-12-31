@@ -10,9 +10,11 @@ use dewee_desktop_control::{
     ElementQuery, ElementRole, FoundElements, Permission, ProviderError, SessionType, WindowId,
 };
 use dewee_device_broker::LaneState;
+use std::cell::Cell;
 use std::collections::hash_map::{DefaultHasher, Entry};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// How recently the person's pointer or keys, or the application being in front, still count
@@ -297,6 +299,85 @@ impl Children {
     fn behind(&self, child: AxNode) -> bool {
         self.unknown || self.over.is_some_and(|over| over != child)
     }
+}
+
+/// What a web page holds that can stand between an agent and the rest of it: a page blocks
+/// itself with its own dialog, which no window shows and which blocks nothing but what
+/// shares its parent.
+struct Page {
+    /// Its dialogs, and whatever else says it is modal.
+    dialogs: Vec<AxNode>,
+    /// It is still loading, or part of it was not read: that part may be such a dialog.
+    unread: bool,
+}
+
+impl Page {
+    /// Whether the element whose `chain` (itself first) this is may not be acted on.
+    fn blocks(&self, chain: &[AxNode]) -> bool {
+        self.unread || self.dialogs.iter().any(|d| !chain.contains(d))
+    }
+}
+
+/// Every dialog of a page counts as modal, whatever its `AXModal` says: Chrome answers
+/// false for a dialog the page marks modal, and Safari does not say.
+fn may_be_modal(info: &AxInfo) -> bool {
+    info.modal
+        || matches!(
+            info.subrole.as_str(),
+            "AXApplicationDialog" | "AXApplicationAlertDialog"
+        )
+}
+
+/// Reads all of the web content under `area`, until `deadline`.
+fn page_of(
+    tree: &mut Tree<'_>,
+    handles: &mut Handles,
+    area: AxNode,
+    pid: i32,
+    deadline: Instant,
+) -> Page {
+    let mut page = Page {
+        dialogs: Vec::new(),
+        unread: false,
+    };
+    let mut stack = vec![(area, 1)];
+    let mut seen = HashSet::new();
+    while let Some((node, depth)) = stack.pop() {
+        if (tree.stopped)() || seen.len() >= MAX_NODES || Instant::now() >= deadline {
+            page.unread = true;
+            break;
+        }
+        if !seen.insert(node) {
+            continue;
+        }
+        let foreign = tree.ax.foreign(node, pid);
+        let info = match tree.info(node) {
+            Ok(info) if !foreign => info.clone(),
+            _ => {
+                page.unread = true;
+                continue;
+            }
+        };
+        page.unread |= info.busy && info.role == "AXWebArea";
+        if may_be_modal(&info) {
+            page.dialogs.push(node);
+        }
+        // Nothing inside a secure field is looked at.
+        if handles.secure(node, &info) {
+            continue;
+        }
+        let Ok(children) = copy_children(&mut *tree.ax, node, MAX_CHILDREN, &*tree.stopped) else {
+            page.unread = true;
+            continue;
+        };
+        page.unread |= children.truncated || children.cut_off || children.changed;
+        if depth >= MAX_DEPTH {
+            page.unread |= !children.nodes.is_empty();
+            continue;
+        }
+        stack.extend(children.nodes.into_iter().map(|c| (c, depth + 1)));
+    }
+    page
 }
 
 fn is_secure(info: &AxInfo) -> bool {
@@ -641,12 +722,15 @@ impl<B: Backend> MacProvider<B> {
     ) -> Result<FoundElements, ProviderError> {
         let pids = self.element_guard(app)?;
         let wanted = query.name.as_ref().map(|n| n.to_lowercase());
-        let deadline = Instant::now() + FIND_TIME;
+        // Moved on by the time spent reading a web page for its dialogs, which has a limit
+        // of its own.
+        let deadline = Rc::new(Cell::new(Instant::now() + FIND_TIME));
         let stopped = self.stop_check();
         let interrupted = self.stop_check();
         // Also between the children of one element, so a slow application cannot stretch a
         // search: what was not looked at counts as possibly behind a sheet.
-        let cut_off = Box::new(move || interrupted() || Instant::now() >= deadline);
+        let ends = Rc::clone(&deadline);
+        let cut_off = Box::new(move || interrupted() || Instant::now() >= ends.get());
         let browser = is_browser(app);
         let Self {
             backend, handles, ..
@@ -683,10 +767,10 @@ impl<B: Backend> MacProvider<B> {
                 }
                 window_found = true;
                 let behind = modal.is_some_and(|m| m != Some(window));
-                let mut stack = vec![(vec![window], behind)];
-                while let Some((chain, blocked)) = stack.pop() {
+                let mut stack = vec![(vec![window], behind, None::<Rc<Page>>)];
+                while let Some((chain, blocked, mut page)) = stack.pop() {
                     let node = chain[0];
-                    if stopped() || visited.len() >= MAX_NODES || Instant::now() >= deadline {
+                    if stopped() || visited.len() >= MAX_NODES || Instant::now() >= deadline.get() {
                         truncated = true;
                         break 'search;
                     }
@@ -702,6 +786,14 @@ impl<B: Backend> MacProvider<B> {
                     let Ok(info) = tree.info(node).cloned() else {
                         continue;
                     };
+                    if page.is_none() && info.role == "AXWebArea" {
+                        let (started, ends) = (Instant::now(), deadline.get());
+                        deadline.set(started + FIND_TIME);
+                        let read = page_of(&mut tree, handles, node, pid, deadline.get());
+                        deadline.set(ends + started.elapsed());
+                        page = Some(Rc::new(read));
+                    }
+                    let in_page_dialog = page.as_ref().is_some_and(|p| p.blocks(&chain));
                     // Nothing inside a secure field is looked at.
                     let secure = handles.secure(node, &info);
                     let children = if secure {
@@ -741,7 +833,7 @@ impl<B: Backend> MacProvider<B> {
                             handle,
                             Seen {
                                 window: id.clone(),
-                                blocked: blocked || covered,
+                                blocked: blocked || covered || in_page_dialog,
                                 secure,
                                 browser,
                             },
@@ -759,7 +851,7 @@ impl<B: Backend> MacProvider<B> {
                         let mut next = Vec::with_capacity(chain.len() + 1);
                         next.push(child);
                         next.extend_from_slice(&chain);
-                        stack.push((next, blocked || children.behind(child)));
+                        stack.push((next, blocked || children.behind(child), page.clone()));
                     }
                 }
             }
@@ -841,6 +933,12 @@ impl<B: Backend> MacProvider<B> {
         if !secure {
             let own = tree.children(held_node).map_err(fault)?;
             blocked |= own.over.is_some() || own.unknown;
+        }
+
+        // The outermost web area: a dialog of the page is over its frames as well.
+        if let Some(&area) = chain.iter().rev().find(|&&n| tree.role(n) == "AXWebArea") {
+            let page = page_of(&mut tree, handles, area, pid, Instant::now() + FIND_TIME);
+            blocked |= page.blocks(&chain);
         }
 
         if print_of(&mut tree, &info, &chain) != print {

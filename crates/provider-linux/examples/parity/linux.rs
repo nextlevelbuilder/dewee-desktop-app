@@ -9,13 +9,15 @@
 //! the clipboard's contents.
 
 use crate::common::{
-    ms, same_text, trials, Load, Report, Rng, StopRun, CJK, EMOJI, SAMPLES, VIETNAMESE_NFC,
-    VIETNAMESE_NFD,
+    ms, same_text, trials, Load, Outcome, Report, Rng, StopRun, CJK, EMOJI, SAMPLES,
+    VIETNAMESE_NFC, VIETNAMESE_NFD,
 };
 use crate::linux::{describe, grant, hostname, policy, Runner, ON};
+use crate::picture::Picture;
+use crate::revoke::{self, Action, Desk, Rig, Scenario as Revoked};
 use dewee_desktop_control::{
-    ActionOutput, AppId, AppInfo, Clock, ControlSession, DisplayInfo, OsPoint, ProviderError,
-    RunError, TakeoverSupport, WindowInfo,
+    ActionOutput, AppId, AppInfo, CaptureTransform, Clock, ControlSession, DisplayInfo, OsPoint,
+    ProviderError, RunError, TakeoverSupport, WindowInfo,
 };
 use dewee_device_broker::{GrantStore, LaneState, StopLane};
 use dewee_device_protocol::{FailureCode, ResourceRef};
@@ -31,9 +33,11 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
+use x11rb::protocol::randr::{ConnectionExt as _, MonitorInfo};
 use x11rb::protocol::xproto::{
-    AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, GrabMode, GrabStatus, PropMode,
-    Window, WindowClass, BUTTON_RELEASE_EVENT, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
+    AtomEnum, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, GrabMode,
+    GrabStatus, PropMode, Window, WindowClass, BUTTON_RELEASE_EVENT, KEY_PRESS_EVENT,
+    KEY_RELEASE_EVENT,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::protocol::Event;
@@ -628,6 +632,45 @@ impl Session {
         }
         std::thread::sleep(Duration::from_millis(300));
         Ok(())
+    }
+
+    /// A new PNG capture as `args` ask: its id, its pixels and how they map to the screen.
+    fn picture(
+        &mut self,
+        target: &str,
+        mut args: Value,
+    ) -> Result<(String, Picture, CaptureTransform), String> {
+        args["format"] = json!("png");
+        match self.act(target, "screen.capture", args)? {
+            ActionOutput::Capture { capture_id, frame } => Ok((
+                capture_id.as_str().to_owned(),
+                Picture::decode(&frame.data)?,
+                frame.transform,
+            )),
+            other => Err(format!("unexpected {other:?}")),
+        }
+    }
+
+    /// Clicks pixel `(x, y)` of capture `capture`, and returns where the pad saw the press.
+    fn click_in(
+        &mut self,
+        pad: &Pad,
+        target: &str,
+        capture: &str,
+        (x, y): (i64, i64),
+    ) -> Result<(i64, i64), String> {
+        pad.take();
+        self.act(
+            target,
+            "pointer.click",
+            json!({ "capture_id": capture, "x": x, "y": y, "button": "left", "count": 1,
+                    "modifiers": [] }),
+        )?;
+        let got = pad.settled();
+        got.iter()
+            .find(|e| e.what == What::Press && e.detail == 1)
+            .map(at)
+            .ok_or_else(|| format!("no press: {}", summary(&got)))
     }
 
     /// A new capture of `window`: its id.
@@ -1603,6 +1646,438 @@ fn stop_steps(report: &mut Report, pad: &Pad) {
     );
 }
 
+// ---------------------------------------------------------------- regions and monitors
+
+/// `Ok` when `got` is `want`.
+fn same<T: PartialEq + std::fmt::Debug>(what: &str, got: T, want: T) -> Result<(), String> {
+    (got == want)
+        .then_some(())
+        .ok_or_else(|| format!("{what}: {got:?}, expected {want:?}"))
+}
+
+/// A capture cropped to a region shows that part of the whole, and its pixels act where
+/// they show.
+fn region_steps(
+    report: &mut Report,
+    s: &mut Session,
+    pad: &Pad,
+    pad_window: &WindowInfo,
+    gtk_window: &WindowInfo,
+) {
+    // Across the recording window's corner, so the part has more than one colour.
+    let across = s
+        .focus(pad_window)
+        .and_then(|()| s.picture("screen", json!({ "target": "screen" })))
+        .and_then(|(_, whole, _)| {
+            let (x, y) = (pad_window.bounds.x - 20, pad_window.bounds.y - 20);
+            let (_, part, transform) = s.picture(
+                "screen",
+                json!({ "target": "screen",
+                        "region": { "x": x, "y": y, "width": 120, "height": 80 } }),
+            )?;
+            same("size", (part.width, part.height), (120, 80))?;
+            same(
+                "origin",
+                (transform.origin_x as i64, transform.origin_y as i64),
+                (x, y),
+            )?;
+            let at = |v: i64| u32::try_from(v).map_err(|e| e.to_string());
+            whole.holds(&part, at(x)?, at(y)?)
+        });
+    report.check("screen.capture: a region of the screen", across);
+
+    let id = gtk_window.id.as_str();
+    let of_window = json!({ "target": "window", "window_id": id });
+    let within = s
+        .focus(gtk_window)
+        .and_then(|()| s.picture(&target(gtk_window), of_window.clone()))
+        .and_then(|(_, whole, _)| {
+            let mut args = of_window.clone();
+            args["region"] = json!({ "x": 0, "y": 0, "width": 200, "height": 120 });
+            let (_, part, transform) = s.picture(&target(gtk_window), args)?;
+            same("size", (part.width, part.height), (200, 120))?;
+            same(
+                "origin",
+                (transform.origin_x as i64, transform.origin_y as i64),
+                (gtk_window.bounds.x, gtk_window.bounds.y),
+            )?;
+            whole.holds(&part, 0, 0)
+        });
+    report.check("screen.capture: a region of a window", within);
+
+    let of_pad = json!({ "target": "window", "window_id": pad_window.id.as_str(),
+                         "region": { "x": 100, "y": 80, "width": 150, "height": 90 } });
+    let clicked = s
+        .focus(pad_window)
+        .and_then(|()| s.picture(&target(pad_window), of_pad))
+        .and_then(|(capture, _, _)| {
+            let got = s.click_in(pad, &target(pad_window), &capture, (5, 6))?;
+            same("the press", got, root(pad_window, 105, 86))?;
+            Ok(format!("(5, 6) of the region pressed at {got:?}"))
+        });
+    report.check("pointer.click in a region capture", clicked);
+
+    let outside = s.on(&target(pad_window)).run(
+        "screen.capture",
+        json!({ "target": "window", "window_id": pad_window.id.as_str(),
+                "region": { "x": 390, "y": 0, "width": 20, "height": 20 } }),
+    );
+    report.check(
+        "screen.capture: a region outside the window",
+        match outside {
+            Err(RunError::Refused(code @ FailureCode::TargetUnavailable)) => {
+                Ok(format!("refused {}", code.as_str()))
+            }
+            other => Err(format!("{:?}", other.map_err(describe))),
+        },
+    );
+}
+
+/// The display split into two monitors, side by side, the right one lower and shorter; put
+/// back when dropped.
+struct TwoMonitors {
+    conn: RustConnection,
+    root: Window,
+    names: [u32; 2],
+    /// The width of each, and the right one's top and height.
+    width: u16,
+    top: u16,
+    height: u16,
+}
+
+impl TwoMonitors {
+    fn split() -> Result<Self, String> {
+        let text = |e: &dyn std::fmt::Display| e.to_string();
+        let (conn, screen) = x11rb::connect(None).map_err(|e| text(&e))?;
+        let s = &conn.setup().roots[screen];
+        let root = s.root;
+        let (width, full) = (s.width_in_pixels / 2, s.height_in_pixels);
+        let (top, height) = (full / 8, full * 3 / 4);
+        let output = conn
+            .randr_get_screen_resources_current(root)
+            .map_err(|e| text(&e))?
+            .reply()
+            .map_err(|e| text(&e))?
+            .outputs
+            .first()
+            .copied()
+            .ok_or("the display has no output")?;
+        let name = |n: &str| -> Result<u32, String> {
+            Ok(conn
+                .intern_atom(false, n.as_bytes())
+                .map_err(|e| text(&e))?
+                .reply()
+                .map_err(|e| text(&e))?
+                .atom)
+        };
+        let names = [name("dewee-left")?, name("dewee-right")?];
+        let monitors = Self {
+            conn,
+            root,
+            names,
+            width,
+            top,
+            height,
+        };
+        // The left one takes over the output, so the whole screen stops being a monitor.
+        for (name, x, y, height, outputs) in [
+            (names[0], 0, 0, full, vec![output]),
+            (names[1], width, top, height, Vec::new()),
+        ] {
+            let info = MonitorInfo {
+                name,
+                primary: x == 0,
+                automatic: false,
+                x: i16::try_from(x).map_err(|e| text(&e))?,
+                y: i16::try_from(y).map_err(|e| text(&e))?,
+                width,
+                height,
+                width_in_millimeters: u32::from(width) / 4,
+                height_in_millimeters: u32::from(height) / 4,
+                outputs,
+            };
+            monitors
+                .conn
+                .randr_set_monitor(root, info)
+                .map_err(|e| text(&e))?
+                .check()
+                .map_err(|e| text(&e))?;
+        }
+        Ok(monitors)
+    }
+}
+
+impl Drop for TwoMonitors {
+    fn drop(&mut self) {
+        for name in self.names {
+            let _ = self.conn.randr_delete_monitor(self.root, name);
+        }
+        let _ = self.conn.flush();
+    }
+}
+
+/// Two monitors: each is listed where it is, a window is told to be on its own, and a
+/// capture of either or of both maps to the right place.
+fn monitor_checks(
+    report: &mut Report,
+    s: &mut Session,
+    pad: &Pad,
+    two: &TwoMonitors,
+) -> Result<(), String> {
+    let (width, top, height) = (
+        i64::from(two.width),
+        i64::from(two.top),
+        i64::from(two.height),
+    );
+    let displays = match s.act("screen", "displays.list", json!({}))? {
+        ActionOutput::Displays(d) => d,
+        other => return Err(format!("unexpected {other:?}")),
+    };
+    let shown: Vec<(i64, i64, u32, u32)> = displays
+        .iter()
+        .map(|d| (d.bounds.x, d.bounds.y, d.bounds.width, d.bounds.height))
+        .collect();
+    let right = displays.iter().find(|d| d.bounds.x == width);
+    let right = right.ok_or_else(|| format!("no monitor at x {width}: {shown:?}"))?;
+    report.check(
+        "monitors: displays.list",
+        same("monitors", displays.len(), 2)
+            .and_then(|()| {
+                same(
+                    "the right one",
+                    (right.bounds.y, right.bounds.width, right.bounds.height),
+                    (top, u32::from(two.width), u32::from(two.height)),
+                )
+            })
+            .map(|()| format!("{shown:?}")),
+    );
+
+    // The recording window, wholly on the right monitor.
+    let place = ConfigureWindowAux::new()
+        .x(i32::from(two.width) + 60)
+        .y(i32::from(two.top) + 80);
+    pad.conn
+        .configure_window(pad.window, &place)
+        .map_err(|e| e.to_string())?;
+    pad.conn.flush().map_err(|e| e.to_string())?;
+    std::thread::sleep(Duration::from_millis(500));
+    let window = s.window(PAD_TITLE)?;
+    report.check(
+        "monitors: windows.list names the window's monitor",
+        same("monitor", &window.display, &right.id)
+            .map(|()| format!("on {} at {:?}", right.id.as_str(), window.bounds)),
+    );
+    s.focus(&window)?;
+
+    let point = root(&window, 60, 70);
+    let display = right.id.as_str();
+    let on_display =
+        s.picture("screen", json!({ "target": "screen" }))
+            .and_then(|(_, whole, _)| {
+                let target = format!("display:{display}");
+                let (capture, part, transform) = s.picture(
+                    &target,
+                    json!({ "target": "display", "display_id": display }),
+                )?;
+                same(
+                    "size",
+                    (i64::from(part.width), i64::from(part.height)),
+                    (width, height),
+                )?;
+                same(
+                    "origin",
+                    (transform.origin_x as i64, transform.origin_y as i64),
+                    (width, top),
+                )?;
+                let at = |v: i64| u32::try_from(v).map_err(|e| e.to_string());
+                let pixels = whole.holds(&part, at(width)?, at(top)?)?;
+                let got = s.click_in(pad, &target, &capture, (point.0 - width, point.1 - top))?;
+                same("the press", got, point)?;
+                Ok(format!("{pixels}; a click in it pressed at {got:?}"))
+            });
+    report.check("monitors: a capture of the right one", on_display);
+
+    let on_screen = s.picture("screen", json!({ "target": "screen" })).and_then(
+        |(capture, whole, transform)| {
+            same(
+                "origin",
+                (transform.origin_x as i64, transform.origin_y as i64),
+                (0, 0),
+            )?;
+            same("width", i64::from(whole.width), 2 * width)?;
+            let got = s.click_in(pad, "screen", &capture, point)?;
+            same("the press", got, point)?;
+            Ok(format!("a click in it pressed at {got:?}"))
+        },
+    );
+    report.check("monitors: a capture of the whole screen", on_screen);
+
+    let of_window = s.capture(&window).and_then(|capture| {
+        let got = s.click_in(pad, &target(&window), &capture, (60, 70))?;
+        same("the press", got, point)?;
+        Ok(format!("a click in it pressed at {got:?}"))
+    });
+    report.check(
+        "monitors: a capture of a window on the right one",
+        of_window,
+    );
+    Ok(())
+}
+
+fn monitor_steps(report: &mut Report, s: &mut Session, pad: &Pad, before: &WindowInfo) {
+    if std::env::var("DEWEE_SELFTEST_MONITORS").as_deref() != Ok("1") {
+        report.step(
+            "monitors",
+            Outcome::Skip("DEWEE_SELFTEST_MONITORS is not set".into()),
+        );
+        return;
+    }
+    let result = TwoMonitors::split().and_then(|two| monitor_checks(report, s, pad, &two));
+    if let Err(e) = result {
+        report.check("monitors", Err(e));
+    }
+    // Back where the other steps expect it.
+    let place = ConfigureWindowAux::new()
+        .x(i32::try_from(before.bounds.x).unwrap_or(60))
+        .y(i32::try_from(before.bounds.y).unwrap_or(80));
+    let _ = pad.conn.configure_window(pad.window, &place);
+    let _ = pad.conn.flush();
+}
+
+// ---------------------------------------------------------------- revoke under load
+
+/// The recording window and the tapped provider's log, as the revoke run uses them.
+struct RevokeDesk {
+    pad: Pad,
+    presser: Presser,
+    log: Arc<Mutex<Log>>,
+    window: String,
+}
+
+impl Desk for RevokeDesk {
+    fn prepare(&mut self, rig: &mut Rig, scenario: Revoked) -> Result<Action, String> {
+        let target = format!("window:{}", self.window);
+        rig.run(
+            &target,
+            "windows.focus",
+            json!({ "window_id": self.window }),
+        )?;
+        let (name, args, within_ms) = if scenario == Revoked::Dragging {
+            let capture = rig.run(
+                &target,
+                "screen.capture",
+                json!({ "target": "window", "window_id": self.window }),
+            )?;
+            (
+                "pointer.drag",
+                json!({ "capture_id": capture["capture_id"], "from": { "x": 20, "y": 30 },
+                        "to": { "x": 380, "y": 280 }, "button": "left" }),
+                40,
+            )
+        } else {
+            ("keyboard.type", json!({ "text": scenario.text() }), 500)
+        };
+        self.pad.take();
+        Ok(Action {
+            target,
+            name,
+            args,
+            within_ms,
+        })
+    }
+
+    fn arm(&mut self, scenario: Revoked) -> mpsc::Receiver<()> {
+        let underway = match scenario {
+            Revoked::Dragging => Underway::Dragging,
+            _ => Underway::Typing,
+        };
+        let (tx, rx) = mpsc::channel();
+        if let Ok(mut log) = self.log.lock() {
+            log.sent.clear();
+            log.signal = Some((underway, tx));
+        }
+        rx
+    }
+
+    fn last_sent(&self) -> Option<Instant> {
+        self.log
+            .lock()
+            .ok()
+            .and_then(|l| l.sent.iter().max().copied())
+    }
+
+    fn released(&mut self, scenario: Revoked) -> Result<(), String> {
+        let events = self.pad.settled();
+        let held = self.presser.held()?;
+        if !held.0.is_empty() || held.1 != 0 {
+            return Err(format!(
+                "still held: key codes {:?}, button mask {:#x}",
+                held.0, held.1
+            ));
+        }
+        let count = |what| {
+            events
+                .iter()
+                .filter(|e| e.what == what && e.detail == 1)
+                .count()
+        };
+        if scenario == Revoked::Dragging && count(What::Press) != count(What::Release) {
+            return Err(format!("button not released: {}", summary(&events)));
+        }
+        Ok(())
+    }
+}
+
+/// The revoke run: the broker over this provider, on the recording window.
+pub fn run_revoke() -> ExitCode {
+    let mut report = Report::new("Linux X11, revoke latency through the broker");
+    report.note(format!(
+        "{} cores; {} trials per step",
+        std::thread::available_parallelism().map_or(0, |n| n.get()),
+        trials()
+    ));
+    let desk = Pad::open(60, 80).and_then(|pad| {
+        Ok(RevokeDesk {
+            pad,
+            presser: Presser::open()?,
+            log: Arc::default(),
+            window: String::new(),
+        })
+    });
+    let mut desk = match desk {
+        Ok(desk) => desk,
+        Err(e) => {
+            report.check("setup: recording window", Err(e));
+            return report.finish();
+        }
+    };
+    let log = Arc::clone(&desk.log);
+    let rig = Rig::start("linux", move |setup| {
+        let switch = setup.switch.clone();
+        let system = X11System::connect(move || switch.trip()).map_err(|e| e.to_string())?;
+        let tap = Tap { inner: system, log };
+        Ok(LinuxProvider::new(tap)
+            .own_processes(OwnProcesses::new(&[]))
+            .interrupt_on(setup.switch.interrupt_lane()))
+    });
+    let found = rig.and_then(|mut rig| {
+        rig.new_grant()?;
+        let windows = rig.run("screen", "windows.list", json!({}))?;
+        let window = windows["windows"]
+            .as_array()
+            .and_then(|all| all.iter().find(|w| w["title"] == PAD_TITLE))
+            .and_then(|w| w["id"].as_str())
+            .ok_or_else(|| format!("the recording window is not listed: {windows}"))?;
+        desk.window = window.to_owned();
+        Ok(rig)
+    });
+    match found {
+        Ok(mut rig) => revoke::steps(&mut report, &mut rig, &mut desk),
+        Err(e) => report.check("setup: broker and fake Gateway", Err(e)),
+    }
+    report.finish()
+}
+
 /// Writes the desktop entry `apps.open` launches and points `XDG_DATA_HOME` at it. Call
 /// it before any thread starts.
 fn install_open_app() -> Result<tempfile::TempDir, String> {
@@ -1661,11 +2136,18 @@ pub fn run() -> ExitCode {
                     typing_steps(&mut report, &mut s, &mut gtk, &gtk_window);
                     silent_window_step(&mut report, &mut s, &pad, &pad_window);
                     clipboard_steps(&mut report, &mut s, &mut gtk, &gtk_window);
+                    // A new session: a grant lasts ten minutes.
+                    drop(s);
+                    match Session::open() {
+                        Ok(mut s) => {
+                            region_steps(&mut report, &mut s, &pad, &pad_window, &gtk_window);
+                            monitor_steps(&mut report, &mut s, &pad, &pad_window);
+                        }
+                        Err(e) => report.check("setup: control session", Err(e)),
+                    }
                 }
                 Err(e) => report.check("setup: both windows listed", Err(e)),
             }
-            // The session holds the stop hotkey's grab; each trial takes its own.
-            drop(s);
             drop(gtk);
             stop_steps(&mut report, &pad);
         }

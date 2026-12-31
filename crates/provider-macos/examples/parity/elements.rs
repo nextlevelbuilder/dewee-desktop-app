@@ -4,6 +4,9 @@
 //! window, the cursor, the clipboard and the order of the windows are sampled, and any change
 //! fails the step.
 
+#[path = "web.rs"]
+mod web;
+
 use super::{press_stop, Fixture, HotkeySlot, Session, ANSWER_WITHIN};
 use crate::common::{
     ms, trials, AfterStop, Load, Outcome, Report, Rng, StopRun, EMOJI, VIETNAMESE_NFD,
@@ -1144,5 +1147,6 @@ pub(super) fn steps(
     if let Err(err) = stop_trials(report, &mut e, slot) {
         report.step("elements: stop while searching", Outcome::Fail(err));
     }
+    web::steps(report, slot, &mut e, person);
     Ok(())
 }

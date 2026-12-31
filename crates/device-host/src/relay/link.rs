@@ -654,6 +654,12 @@ impl Link {
             }
         };
         let mut reads = PolicyReads::after_attach(attached.policy_epoch, &attached.policy);
+        // A revoke or fence sent while the socket was down is only in this answer.
+        self.switch.only_live(self.link, &attached.grants);
+        self.switch
+            .lease_fenced(self.link, attached.lease.generation);
+        self.switch
+            .policy_advanced(self.link, attached.policy_epoch);
         *session += 1;
         let _ = socket
             .get_ref()
@@ -1287,19 +1293,23 @@ impl Link {
             },
             Some(names::POLICY_EPOCH) => match wire::body::<wire::PolicyEpochEvent>(payload) {
                 Some(e) if ours(&e.device_id) => {
+                    self.switch.policy_advanced(self.link, e.policy_epoch);
                     reads.announced(e.policy_epoch);
                     self.post(session, RelayEvent::PolicyEpoch(e.policy_epoch))
                 }
                 _ => true,
             },
             Some(names::LEASE_FENCED) => match wire::body::<wire::LeaseFencedEvent>(payload) {
-                Some(e) if ours(&e.device_id) => self.post(
-                    session,
-                    RelayEvent::Generation {
-                        generation: e.lease_generation,
-                        lane: None,
-                    },
-                ),
+                Some(e) if ours(&e.device_id) => {
+                    self.switch.lease_fenced(self.link, e.lease_generation);
+                    self.post(
+                        session,
+                        RelayEvent::Generation {
+                            generation: e.lease_generation,
+                            lane: None,
+                        },
+                    )
+                }
                 _ => true,
             },
             _ => true,

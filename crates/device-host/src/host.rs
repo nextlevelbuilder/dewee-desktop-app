@@ -1128,6 +1128,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 at.saturating_duration_since(Instant::now())
             }),
         };
+        self.switch.relay_started(self.links);
         match Relay::start(self.links, params, &setup, self.clock.clone()) {
             Ok(relay) => {
                 self.switch

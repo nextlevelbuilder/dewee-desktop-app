@@ -549,6 +549,98 @@ fn a_modal_child_that_is_not_a_sheet_blocks_its_siblings() {
     assert!(named(&found, "OK").enabled);
 }
 
+/// A web page in the window: a button and a field inside the page's body, and a button of
+/// the application's own beside the page.
+fn web_page() -> FakeTree {
+    let mut t = FakeTree::new();
+    t.button(1, 2, "Save");
+    t.add(1, 3, info("AXWebArea", "Shop"));
+    t.add(3, 4, info("AXGroup", "body"));
+    t.button(4, 5, "Buy");
+    t.field(4, 6, "Note", "");
+    t
+}
+
+/// A dialog inside a wrapper of its own, the usual place a page puts one: it shares no
+/// parent with what it covers.
+fn dialog_in_a_wrapper(t: &mut FakeTree, subrole: &str, modal: bool) {
+    t.add(3, 7, info("AXGroup", "portal"));
+    let dialog = t.add(7, 8, info("AXGroup", "Sure?"));
+    dialog.info.subrole = subrole.into();
+    dialog.info.modal = modal;
+    t.button(8, 9, "OK");
+}
+
+#[test]
+fn a_page_s_own_dialog_blocks_the_whole_page_and_only_the_page() {
+    // Modal as it says; or a dialog, whatever it says: a browser answers that one the
+    // page marks modal is not.
+    for (subrole, modal) in [
+        ("", true),
+        ("AXApplicationDialog", false),
+        ("AXApplicationAlertDialog", false),
+    ] {
+        let mut p = provider(web_page());
+        let found = find(&mut p);
+        let (buy, note) = (named(&found, "Buy"), named(&found, "Note"));
+        assert!(buy.enabled);
+
+        dialog_in_a_wrapper(tree(&mut p), subrole, modal);
+        let found = find(&mut p);
+        assert!(!named(&found, "Buy").enabled, "{subrole}");
+        assert!(named(&found, "OK").enabled, "{subrole}");
+        assert!(named(&found, "Save").enabled, "{subrole}");
+        assert_eq!(
+            p.press_element(&app(), &buy.handle),
+            Err(ProviderError::TargetGone)
+        );
+        assert_eq!(
+            p.set_element_value(&app(), &note.handle, "x"),
+            Err(ProviderError::TargetGone)
+        );
+        assert!(tree(&mut p).pressed.is_empty() && tree(&mut p).set.is_empty());
+    }
+
+    // Anything else in a wrapper of its own blocks nothing.
+    let mut t = web_page();
+    dialog_in_a_wrapper(&mut t, "AXApplicationGroup", false);
+    let mut p = provider(t);
+    let buy = named(&find(&mut p), "Buy");
+    p.press_element(&app(), &buy.handle).unwrap();
+}
+
+#[test]
+fn a_web_page_that_cannot_be_read_in_full_offers_nothing_to_act_on() {
+    type Break = fn(&mut FakeTree);
+    let cases: [(&str, Break); 3] = [
+        ("a part does not answer", |t| {
+            t.nodes.get_mut(&4).unwrap().children.push(999);
+        }),
+        ("more parts than are read", |t| {
+            for i in 0..(elements::MAX_CHILDREN as AxNode) {
+                t.add(4, 100 + i, info("AXStaticText", "item"));
+            }
+        }),
+        ("still loading", |t| {
+            t.nodes.get_mut(&3).unwrap().info.busy = true;
+        }),
+    ];
+    for (name, break_page) in cases {
+        let mut p = provider(web_page());
+        let buy = named(&find(&mut p), "Buy");
+        break_page(tree(&mut p));
+        let found = find(&mut p);
+        assert!(!named(&found, "Buy").enabled, "{name}");
+        assert!(named(&found, "Save").enabled, "{name}");
+        assert_eq!(
+            p.press_element(&app(), &buy.handle),
+            Err(ProviderError::TargetGone),
+            "{name}"
+        );
+        assert!(tree(&mut p).pressed.is_empty(), "{name}");
+    }
+}
+
 #[test]
 fn a_press_that_would_open_a_menu_change_space_or_leave_the_application_is_not_offered() {
     let mut t = FakeTree::new();
