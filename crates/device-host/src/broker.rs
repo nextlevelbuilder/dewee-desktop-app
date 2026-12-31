@@ -383,20 +383,19 @@ impl StopSwitch {
     }
 
     /// `cmd` is about to run: from now on the end of its grant, lease or policy epoch cuts
-    /// it short. A lease or epoch that ended before the broker's loop heard of it sends no
-    /// input. Returns the grants to revoke first.
-    fn begin(&self, cmd: &CommandEnvelope) -> Vec<GrantId> {
+    /// it short. Returns the grants to revoke first, and the code of a lease or epoch of
+    /// `cmd` that ended before the broker's loop reached it: a control action is then not
+    /// started, so an effect that sends no input does not happen either.
+    fn begin(&self, cmd: &CommandEnvelope) -> (Vec<GrantId>, Option<FailureCode>) {
         let mut control = self.control();
         let running = Running {
             grant_id: cmd.grant_id.clone(),
             lease_generation: cmd.lease_generation,
             policy_epoch: cmd.policy_epoch,
         };
-        if control.ended.code(&running).is_some() {
-            self.0.interrupt.pause();
-        }
+        let ended = control.ended.code(&running);
         control.running = Some(running);
-        std::mem::take(&mut control.stopped_grants)
+        (std::mem::take(&mut control.stopped_grants), ended)
     }
 
     fn end(&self) {
@@ -1794,9 +1793,14 @@ impl<P: DesktopProvider> Broker<P> {
         } = *pending;
         // Grants stopped or revoked while this command waited are revoked before it runs,
         // and the end of its own from here on ends it between two input events.
-        for id in self.switch.begin(parsed.command()) {
+        let (revoked, ended) = self.switch.begin(parsed.command());
+        for id in revoked {
             self.revoke_grant(&id);
         }
+        // Only a control action has an effect to hold back: what an observation reads is
+        // dropped below, after the checks that name its refusal.
+        let ended =
+            ended.filter(|_| action_access(parsed.action.as_str()) == Some(Access::Control));
         let was_paused = self.is_paused();
         // Refused `busy` (try again later). The refusal is remembered by command id, so the
         // same command sent again is still refused; a new command runs once the consent
@@ -1805,16 +1809,17 @@ impl<P: DesktopProvider> Broker<P> {
         // The same while the person cannot see who has access: nothing is looked up or spent.
         let indicator_missing = self.indicator_missing();
         let policy_unread = self.policy_unread();
-        let result = match (self.connection.clone(), self.device_id.clone()) {
+        let result = match (ended, self.connection.clone(), self.device_id.clone()) {
+            (Some(code), ..) => Err(RunError::Refused(code)),
             _ if consent_pending || indicator_missing || policy_unread => {
                 Err(RunError::Refused(FailureCode::Busy))
             }
             // An approval for other arguments is refused before it is looked up, so it
             // spends nothing.
-            (Some(_), Some(_)) if parsed.command().verify_approval().is_err() => {
+            (_, Some(_), Some(_)) if parsed.command().verify_approval().is_err() => {
                 Err(RunError::Refused(FailureCode::ApprovalMismatch))
             }
-            (Some(connection), Some(device_id)) => 'run: {
+            (_, Some(connection), Some(device_id)) => 'run: {
                 let ctx = self.context(&connection, &device_id);
                 // An approval counts only when this device's own prompt gave it. An action
                 // that needs one is never inside the session grant alone.
