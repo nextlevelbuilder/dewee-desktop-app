@@ -9,6 +9,7 @@ use dewee_desktop_control::{
     AppId, BackgroundReason, BackgroundSupport, ElementAction, ElementHandle, ElementNode,
     ElementQuery, ElementRole, FoundElements, Permission, ProviderError, SessionType, WindowId,
 };
+use dewee_device_broker::LaneState;
 use std::collections::hash_map::{DefaultHasher, Entry};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -116,13 +117,17 @@ impl Handles {
 struct Tree<'a> {
     ax: &'a mut dyn AxTree,
     infos: HashMap<AxNode, AxInfo>,
+    /// A stop or pause has landed. An element can have hundreds of children, each a question
+    /// to the application, so it is asked between them.
+    stopped: Box<dyn Fn() -> bool>,
 }
 
 impl<'a> Tree<'a> {
-    fn new(ax: &'a mut dyn AxTree) -> Self {
+    fn new(ax: &'a mut dyn AxTree, stopped: Box<dyn Fn() -> bool>) -> Self {
         Self {
             ax,
             infos: HashMap::new(),
+            stopped,
         }
     }
 
@@ -140,11 +145,16 @@ impl<'a> Tree<'a> {
     /// The children of `node`, and which of them lie behind a sheet or a modal child of it.
     /// Of several such children only the last is not behind one.
     fn children(&mut self, node: AxNode) -> Result<Children, AxFault> {
-        let (nodes, truncated) = self.ax.children(node, MAX_CHILDREN)?;
+        let (nodes, mut truncated) = self.ax.children(node, MAX_CHILDREN)?;
         let mut over = None;
         let mut unknown = false;
         let window = matches!(self.role(node).as_str(), "AXWindow" | "AXSheet");
         for &child in &nodes {
+            if (self.stopped)() {
+                // Not looked at, so any of them may be a sheet.
+                (truncated, unknown) = (true, true);
+                break;
+            }
             match self.info(child) {
                 Ok(i) if i.role == "AXSheet" || i.modal => over = Some(child),
                 Ok(_) | Err(AxFault::Gone) => {}
@@ -264,7 +274,7 @@ fn context_of(tree: &mut Tree<'_>, chain: &[AxNode]) -> u64 {
     let mut stack = vec![item];
     let mut seen = 0;
     while let Some(at) = stack.pop() {
-        if seen == CONTEXT_NODES || (at == node && node != item) {
+        if seen == CONTEXT_NODES || (tree.stopped)() || (at == node && node != item) {
             continue;
         }
         seen += 1;
@@ -447,6 +457,15 @@ impl<B: Backend> MacProvider<B> {
         support
     }
 
+    /// Whether a stop or pause has landed, asked while the backend is in use.
+    fn stop_check(&self) -> Box<dyn Fn() -> bool> {
+        let lane = self.interrupt.clone();
+        Box::new(move || {
+            lane.as_ref()
+                .is_some_and(|lane| lane.state() != LaneState::Running)
+        })
+    }
+
     /// What every element call needs, and the processes of `app`.
     pub(super) fn element_guard(&mut self, app: &AppId) -> Result<Vec<i32>, ProviderError> {
         // A call to a slow application would stall the loop that delivers the stop hotkey.
@@ -489,19 +508,15 @@ impl<B: Backend> MacProvider<B> {
         let pids = self.element_guard(app)?;
         let wanted = query.name.as_ref().map(|n| n.to_lowercase());
         let deadline = Instant::now() + FIND_TIME;
-        let interrupt = self.interrupt.clone();
-        let stopped = move || {
-            interrupt
-                .as_ref()
-                .is_some_and(|lane| lane.state() != dewee_device_broker::LaneState::Running)
-        };
+        let stopped = self.stop_check();
+        let interrupted = self.stop_check();
         let Self {
             backend, handles, ..
         } = self;
         let ax = backend
             .accessibility()
             .ok_or(ProviderError::UnsupportedAction)?;
-        let mut tree = Tree::new(ax);
+        let mut tree = Tree::new(ax, interrupted);
         let mut elements = Vec::new();
         let mut truncated = false;
         let mut visited = HashSet::new();
@@ -616,6 +631,7 @@ impl<B: Backend> MacProvider<B> {
         handle: &ElementHandle,
     ) -> Result<(ElementNode, AxNode), ProviderError> {
         let pids = self.element_guard(app)?;
+        let stopped = self.stop_check();
         let Self {
             backend, handles, ..
         } = self;
@@ -626,7 +642,7 @@ impl<B: Backend> MacProvider<B> {
         let ax = backend
             .accessibility()
             .ok_or(ProviderError::UnsupportedAction)?;
-        let mut tree = Tree::new(ax);
+        let mut tree = Tree::new(ax, stopped);
         let info = tree.info(held.node).map_err(fault)?.clone();
 
         // Up to the window it is in.

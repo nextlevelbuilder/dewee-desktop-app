@@ -44,6 +44,9 @@ pub(super) struct FakeTree {
     late_by: Cell<u32>,
     late: RefCell<Option<(AxNode, String)>>,
     effect_fault: Option<AxFault>,
+    /// After this many elements are read, this lane stops.
+    stops_after: Option<(u32, Arc<StopLane>)>,
+    infos_read: u32,
 }
 
 fn info(role: &str, title: &str) -> AxInfo {
@@ -151,6 +154,12 @@ impl AxTree for FakeTree {
         Ok(self.windows.clone())
     }
     fn info(&mut self, node: AxNode) -> Result<AxInfo, AxFault> {
+        self.infos_read += 1;
+        if let Some((after, lane)) = &self.stops_after {
+            if self.infos_read >= *after {
+                lane.stop();
+            }
+        }
         Ok(self.node(node)?.info.clone())
     }
     fn value(&mut self, node: AxNode) -> Option<AxValue> {
@@ -685,6 +694,20 @@ fn a_stop_ends_a_search_and_keeps_a_press_from_starting() {
         Err(ProviderError::TargetGone)
     );
     assert!(tree(&mut p).pressed.is_empty());
+}
+
+#[test]
+fn a_stop_is_seen_between_the_children_of_one_element() {
+    let mut t = FakeTree::new();
+    for i in 0..300 {
+        t.button(1, 100 + i, "b");
+    }
+    let lane = Arc::new(StopLane::new());
+    t.stops_after = Some((20, Arc::clone(&lane)));
+    let mut p = provider(t).interrupt_on(lane);
+    assert!(find(&mut p).truncated);
+    // Not the three hundred: the one that was being read, at most.
+    assert!(tree(&mut p).infos_read <= 21, "{}", tree(&mut p).infos_read);
 }
 
 #[test]
