@@ -3,9 +3,10 @@ name: Computer Use gateway e2e
 # Runs the whole delegated path on Ubuntu (tests/e2e/computer-use-gateway/run.mjs): the published
 # Dewee Gateway image on PostgreSQL, the Device Broker built from this commit on an Xvfb X11
 # session with a real secret service, and a scripted model. It enrols the device, grants consent
-# over the broker's IPC, takes a screenshot, clicks, types, stops, and turns the server switch
-# off. The control plane, the desktop app and the model are stood in for, so this is CI evidence,
-# not evidence from a person's machine. The image is the Gateway's moving beta tag, so a change on
+# over the broker's IPC, takes a screenshot, clicks, types, stops, works in a folder and on a
+# window's elements, runs a virtual screen and turns the server switch off. The control plane, the
+# desktop app and the model are stood in for, so this is CI evidence, not evidence from a person's
+# machine. The image is the Gateway's moving beta tag, so a change on
 # either side can turn this red; the run prints the digest it tested.
 # It runs when the broker, its crates or the harness change. It is not a required check.
 # workflow_dispatch works once this file is on the default branch.
@@ -67,7 +68,7 @@ jobs:
         timeout-minutes: 20
         run: >-
           .github/scripts/apt-install.sh libpipewire-0.3-dev libdbus-1-dev clang pkg-config
-          xvfb openbox xterm xdotool dbus gnome-keyring
+          xvfb openbox xterm xdotool dbus gnome-keyring at-spi2-core gir1.2-gtk-3.0 python3-gi
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
