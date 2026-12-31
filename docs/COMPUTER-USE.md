@@ -148,7 +148,7 @@ The broker now writes `state` whenever `stopped`, `paused`, `paused_by`, the gra
 
 A pause the person asked for is reported to the Gateway as `paused` without a reason, which does not fence the lease; a takeover is reported with `taken_over`, which does.
 
-In the desktop app the stop bar has **Pause** beside Stop, which becomes **Resume** while paused or stopped, and the bar says who paused when the broker knows. The host passes `pins` for the origin of `ws_url` as this app pins it (so only in a build that [applies pins](DESKTOP-SIGN-IN.md#certificate-pins)), and a `certificate_pin` refusal is said in the bar and in Settings. The app does not stop one grant yet.
+In the desktop app the stop bar has **Pause** beside Stop, which becomes **Resume** while paused or stopped, and the bar says who paused when the broker knows. The host passes as `pins` those of the server whose ticket named `ws_url`, wherever that socket is, or else those this app holds the socket's origin to ([the rule](DESKTOP-SIGN-IN.md#certificate-pins); pins apply only in a build that applies them), and a `certificate_pin` refusal is said in the bar and in Settings. The app does not stop one grant yet.
 
 ## Adaptive concurrency
 

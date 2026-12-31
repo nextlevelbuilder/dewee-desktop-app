@@ -24,6 +24,7 @@ use super::supervisor::{
 use super::view::{
     ComputerUseView, GrantFailed, IndicatorNotice, NotConnected, ServerSwitch, Status, Unavailable,
 };
+use crate::auth::issuer::Issuer;
 use crate::auth::secret::Secret;
 use crate::auth::session::{ComputerTicket, Installation};
 
@@ -146,10 +147,14 @@ struct ServerState {
     unenrolled: Vec<(String, String, String)>,
 }
 
+const TICKET_SERVER: &str = "https://account.example";
+
 struct FakeGateway(Arc<Mutex<ServerState>>);
 
 impl Gateway for FakeGateway {
-    fn server_pins(&self, _ws_url: &str) -> Vec<String> {
+    fn server_pins(&self, server: &Issuer, _ws_url: &str) -> Vec<String> {
+        // The server of the ticket, not one read from the socket's address.
+        assert_eq!(server.as_str(), TICKET_SERVER);
         self.0.lock().unwrap().pins.clone()
     }
 
@@ -243,6 +248,7 @@ impl Gateway for FakeGateway {
             device_id,
             relay_key: Secret::new(RELAY_KEY.into()),
             ws_url: s.ws_url.map(str::to_string),
+            server: Issuer::parse(TICKET_SERVER).unwrap(),
         };
         Box::pin(async move { Ok(ticket) })
     }

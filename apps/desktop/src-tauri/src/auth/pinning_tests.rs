@@ -252,7 +252,7 @@ async fn a_pin_set_accepts_any_of_its_cas() {
     let api = world.api();
     let origin = issuer(&server);
     let next = pin_of(&Ca::root("Next CA").cert).unwrap();
-    api.set_pins(&origin, &[next.clone(), world.pin()]);
+    api.set_pins(&origin, &[next, world.pin()]);
     assert_eq!(api.probe(&origin).await, Probe::Available);
     api.set_pins(&origin, &[next]);
     assert_eq!(api.probe(&origin).await, Probe::CertificateChanged);

@@ -12,7 +12,6 @@
 
 use std::collections::BTreeMap;
 
-use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Serialize;
 
 use super::issuer::Issuer;
@@ -44,19 +43,9 @@ pub enum PolicyValue {
     Flag(bool),
 }
 
-/// The SHA-256 of a CA's whole DER `SubjectPublicKeyInfo`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CertificatePin(pub [u8; 32]);
+/// The pin type and the most pins one value may hold, from the crate that checks them.
+pub use dewee_tls_pin::{CertificatePin, MAX_PINS};
 
-impl std::fmt::Display for CertificatePin {
-    /// The pin as policies and the pin file write it: `sha256/` and the base64 hash.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "sha256/{}", STANDARD.encode(self.0))
-    }
-}
-
-/// Most pins one value may hold: the current CA key and the keys it rotates to.
-pub const MAX_PINS: usize = 3;
 /// The app's log file, in its log folder (`PathResolver::app_log_dir`).
 pub const LOG_FILE: &str = "desktop.log";
 /// Most bytes kept in the log file before it starts again.
@@ -321,18 +310,13 @@ pub(crate) fn certificate_pins(raw: &str) -> Result<Vec<CertificatePin>, String>
         }
         // A base64 hash may itself start with `/`, so a well-formed pin is decoded first and
         // curl's form is only reported for a value that is not one.
-        let hash = entry
-            .strip_prefix("sha256/")
-            .and_then(|b64| STANDARD.decode(b64).ok())
-            .and_then(|hash| <[u8; 32]>::try_from(hash).ok());
-        let Some(hash) = hash else {
+        let Some(pin) = CertificatePin::parse(entry) else {
             return Err(if entry.starts_with("sha256//") {
                 "starts with sha256// (curl's form); a pin here is sha256/ with one slash and the hash of a CA's key".into()
             } else {
                 "each pin must be sha256/ and the base64 of a 32-byte hash".into()
             });
         };
-        let pin = CertificatePin(hash);
         if pins.contains(&pin) {
             return Err("names the same pin twice".into());
         }
@@ -899,6 +883,7 @@ mod tests {
 
     use super::linux::{parse_json, read_with, writable_by_others, Inspect};
     use super::*;
+    use base64::{engine::general_purpose::STANDARD, Engine};
 
     const ORIGIN: &str = "https://chat.example.com";
     const PIN: &str = "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";

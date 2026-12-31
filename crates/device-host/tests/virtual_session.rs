@@ -418,14 +418,17 @@ impl Installation {
         let create = self.peer.expect("computer.grant.create");
         let p = create["params"].clone();
         let grant_id = self.grant_id(kind);
+        // One reading of the clock: a millisecond between two would give the grant a
+        // longer life than the consent, and the broker refuses that.
+        let issued = now();
         self.peer.ok(
             &create,
             json!({"grant": {
                 "grant_id": grant_id, "device_id": self.device, "agent_id": "agent-1",
                 "session_id": "sess-1", "mode": p["mode"], "resource": resource,
                 "actions": actions, "consent_id": p["consent_id"], "policy_epoch": EPOCH,
-                "lease_generation": GENERATION, "issued_at_ms": now(),
-                "expires_at_ms": now() + 600_000,
+                "lease_generation": GENERATION, "issued_at_ms": issued,
+                "expires_at_ms": issued + 600_000,
             }}),
         );
         let state = self.told("state", |s| {
