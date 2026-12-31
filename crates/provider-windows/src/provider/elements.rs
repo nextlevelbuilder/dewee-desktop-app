@@ -200,7 +200,10 @@ impl<B: Backend> WinProvider<B> {
     fn see(&self, app: &AppId, control: &Control, class: Option<Class>) -> Option<Seen> {
         let details: ControlDetails = self.backend.describe(control)?;
         let field = matches!(class, Some(Class::Edit | Class::RichEdit));
-        let secure = details.password != Some(false) || (field && control.style & ES_PASSWORD != 0);
+        let secure = details.password != Some(false)
+            || (field && control.style & ES_PASSWORD != 0)
+            || (matches!(class, Some(Class::Edit | Class::RichEdit | Class::Combo))
+                && self.backend.masks_text(control));
         let enabled = self.backend.operable(control);
         // Only a control UI Automation itself takes for a classic one is acted on.
         let classic = details.framework == "Win32";

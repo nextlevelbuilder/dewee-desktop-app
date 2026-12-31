@@ -345,6 +345,10 @@ pub trait Backend {
     fn control(&self, handle: u32) -> Option<Control>;
     /// What UI Automation says about it; `None` when it does not answer.
     fn describe(&self, control: &Control) -> Option<ControlDetails>;
+    /// The field, or the field inside a combo box, shows other characters than the typed
+    /// ones, or does not say. UI Automation does not report a password character set
+    /// without the password style, so this is asked of the control itself.
+    fn masks_text(&self, control: &Control) -> bool;
     /// The text a field or combo box holds, at most `max_units` UTF-16 units of it. Never
     /// called for a password field.
     fn text(&self, control: &Control, max_units: usize) -> Option<String>;

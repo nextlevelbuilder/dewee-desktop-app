@@ -124,6 +124,14 @@ pub(super) fn children(root: HWND, top: &WindowId) -> (Vec<Control>, bool) {
     (controls, more)
 }
 
+/// Both windows belong to one process. A window of another process, hosted beside or around
+/// a control, is not the application the grant names and gets no message.
+fn same_process(a: HWND, b: HWND) -> bool {
+    owner_of(a)
+        .zip(owner_of(b))
+        .is_some_and(|((a, _), (b, _))| a == b)
+}
+
 /// The top-level window `window` is in, when `window` is a visible child of it in the same
 /// process.
 pub(super) fn root_of(window: HWND) -> Option<HWND> {
@@ -210,10 +218,15 @@ pub(super) fn hides_text(window: HWND) -> bool {
         && (style & ES_PASSWORD != 0 || ask(window, EM_GETPASSWORDCHAR, 0, 0) != Some(0))
 }
 
+/// `window` or an edit control inside it hides what is typed. A combo box answers with what
+/// the edit control inside it holds, so that one is asked too.
+pub(super) fn masks_text(window: HWND) -> bool {
+    hides_text(window) || shell::children(window).into_iter().any(hides_text)
+}
+
 pub(super) fn text(window: HWND, max_units: usize) -> Option<String> {
-    // Also here, and not only by what the provider decided. A combo box answers with what
-    // the edit control inside it holds, so that one is asked too.
-    if hides_text(window) || shell::children(window).into_iter().any(hides_text) {
+    // Also here, and not only by what the provider decided.
+    if masks_text(window) {
         return None;
     }
     let mut buffer = vec![0u16; max_units + 1];
@@ -338,7 +351,7 @@ fn other_radios(window: HWND) -> Vec<HWND> {
         sibling(*w, GW_HWNDNEXT).filter(|next| !starts_group(*next))
     })
     .take(MAX_CONTROLS)
-    .filter(|w| *w != window && button_type(*w) == Some(AUTO_RADIO))
+    .filter(|w| *w != window && button_type(*w) == Some(AUTO_RADIO) && same_process(*w, window))
     .collect()
 }
 
@@ -362,6 +375,10 @@ pub(super) fn press(window: HWND, how: Press) -> Result<(), ProviderError> {
     // SAFETY: queries that accept any handle value.
     let (parent, id) = unsafe { (GetParent(window), GetDlgCtrlID(window)) };
     let parent = parent.map_err(|_| ProviderError::TargetGone)?;
+    // The click is told to the parent, so it has to be the application's own window.
+    if !same_process(parent, window) {
+        return Err(ProviderError::TargetGone);
+    }
     match how {
         Press::Toggle if kind == AUTO_CHECKBOX || kind == AUTO_3STATE => {
             let now = ask(window, BM_GETCHECK, 0, 0).ok_or(ProviderError::TargetGone)?;

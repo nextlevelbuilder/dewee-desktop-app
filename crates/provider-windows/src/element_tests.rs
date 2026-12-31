@@ -25,6 +25,8 @@ pub(super) struct Fake {
     pub(super) details: Option<ControlDetails>,
     pub(super) text: String,
     pub(super) disabled: bool,
+    /// It hides what is typed with a password character and no password style.
+    pub(super) masked: bool,
 }
 
 /// What the backend says about windows and controls.
@@ -99,6 +101,7 @@ fn fake(handle: u32, class: &str, style: u32, name: &str) -> Fake {
         }),
         text: String::new(),
         disabled: false,
+        masked: false,
     }
 }
 
@@ -226,6 +229,20 @@ fn a_password_field_is_never_read_or_set() {
         );
         assert!(!p.backend.ui.texts_read.borrow().contains(&201));
     }
+}
+
+#[test]
+fn a_field_that_masks_its_text_without_saying_so_is_a_password_field() {
+    let mut p = background(|b| b.ui.controls[0].masked = true);
+    let node = find(&mut p, "Name");
+    assert!(node.secure && !node.set_value);
+    assert_eq!(node.value, None);
+    assert_eq!(
+        p.set_element_value(&app(), &node.handle, "x"),
+        Err(ProviderError::SecureInput)
+    );
+    assert!(!p.backend.ui.texts_read.borrow().contains(&201));
+    assert!(p.backend.ui.values.is_empty());
 }
 
 #[test]

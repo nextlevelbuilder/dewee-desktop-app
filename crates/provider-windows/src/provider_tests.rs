@@ -329,6 +329,9 @@ impl Backend for TestBackend {
             }),
         }
     }
+    fn masks_text(&self, control: &Control) -> bool {
+        self.ui.get(control.handle).is_some_and(|c| c.masked)
+    }
     fn text(&self, control: &Control, max_units: usize) -> Option<String> {
         self.ui.texts_read.borrow_mut().push(control.handle);
         let text = &self.ui.get(control.handle)?.text;

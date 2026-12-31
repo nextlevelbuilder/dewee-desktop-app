@@ -456,6 +456,10 @@ impl Backend for System {
         elements::describe(shell::handle(control.handle))
     }
 
+    fn masks_text(&self, control: &Control) -> bool {
+        elements::masks_text(shell::handle(control.handle))
+    }
+
     fn text(&self, control: &Control, max_units: usize) -> Option<String> {
         elements::text(shell::handle(control.handle), max_units)
     }
