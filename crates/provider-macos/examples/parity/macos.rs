@@ -21,6 +21,7 @@ use crate::common::{
     SAMPLES, VIETNAMESE_NFC, VIETNAMESE_NFD,
 };
 use crate::macos::{describe, grant, grant_in, policy, Runner, ON};
+use crate::picture::Picture;
 use crate::revoke::{self, Action, Desk, Rig, Scenario as Revoked};
 use dewee_desktop_control::{
     ActionOutput, AppId, AppInfo, Bounds, Clock, ControlSession, DisplayInfo, OsPoint,
@@ -41,7 +42,8 @@ use objc2_app_kit::{
     NSEventType, NSFloatingWindowLevel, NSNormalWindowLevel, NSResponder, NSTextView, NSView,
     NSWindow, NSWindowStyleMask,
 };
-use objc2_core_graphics::{CGEvent, CGEventFlags, CGEventTapLocation};
+use objc2_core_foundation::CGPoint;
+use objc2_core_graphics::{CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton};
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSPoint, NSRect, NSSize, NSString};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -1008,6 +1010,22 @@ impl Session {
         Ok(())
     }
 
+    /// A new PNG capture as `args` ask: where its pixels are, and the pixels.
+    fn picture(&mut self, target: &str, mut args: Value) -> Result<(Shot, Picture), String> {
+        args["format"] = json!("png");
+        match self.act(target, "screen.capture", args)? {
+            ActionOutput::Capture { capture_id, frame } => Ok((
+                Shot {
+                    id: capture_id.as_str().to_owned(),
+                    origin: (frame.transform.origin_x, frame.transform.origin_y),
+                    scale: frame.transform.scale,
+                },
+                Picture::decode(&frame.data)?,
+            )),
+            other => Err(format!("unexpected {other:?}")),
+        }
+    }
+
     fn shot(&mut self, aim: Aim, window: &str) -> Result<Shot, String> {
         let (target, args) = match aim {
             Aim::Window => (
@@ -1547,6 +1565,189 @@ fn capture_steps(report: &mut Report, s: &mut Session, window: &str) {
     }
 }
 
+/// `Ok` when `got` is `want`.
+fn same<T: PartialEq + std::fmt::Debug>(what: &str, got: T, want: T) -> Result<(), String> {
+    (got == want)
+        .then_some(())
+        .ok_or_else(|| format!("{what}: {got:?}, expected {want:?}"))
+}
+
+/// A capture cropped to a region shows that part of the whole, and, with `click`, its
+/// pixels act where they show.
+fn region_steps(
+    report: &mut Report,
+    s: &mut Session,
+    text: &mut Fixture,
+    pad: &mut Fixture,
+    click: bool,
+) {
+    // Across the recording window's corner, so the part has more than one colour.
+    let id = pad.window.clone();
+    let across = s.focus(&id).and_then(|()| {
+        let bounds = s.window(&id)?.bounds;
+        let (screen, whole) = s.picture("screen", json!({ "target": "screen" }))?;
+        let (x, y) = screen.pixel(((bounds.x - 20) as f64, (bounds.y - 20) as f64));
+        let region = json!({ "x": x, "y": y, "width": 120, "height": 80 });
+        let (_, part) = s.picture("screen", json!({ "target": "screen", "region": region }))?;
+        same("size", (part.width, part.height), (120, 80))?;
+        let at = |v: i64| u32::try_from(v).map_err(|e| e.to_string());
+        whole.holds(&part, at(x)?, at(y)?)
+    });
+    report.check("screen.capture: a region of the screen", across);
+
+    let id = text.window.clone();
+    let target = aimed(Aim::Window, &id);
+    let of_window = json!({ "target": "window", "window_id": id });
+    let within = s.focus(&id).and_then(|()| {
+        let (shot, whole) = s.picture(&target, of_window.clone())?;
+        let mut args = of_window.clone();
+        // The title bar, with its buttons.
+        args["region"] = json!({ "x": 0, "y": 0, "width": 240, "height": 80 });
+        let (cropped, part) = s.picture(&target, args)?;
+        same("size", (part.width, part.height), (240, 80))?;
+        same("origin", cropped.origin, shot.origin)?;
+        whole.holds(&part, 0, 0)
+    });
+    report.check("screen.capture: a region of a window", within);
+
+    if !click {
+        return;
+    }
+    let id = pad.window.clone();
+    let target = aimed(Aim::Window, &id);
+    let clicked = s.focus(&id).and_then(|()| {
+        let bounds = s.window(&id)?.bounds;
+        let region = json!({ "x": 60, "y": 100, "width": 200, "height": 100 });
+        let args = json!({ "target": "window", "window_id": id, "region": region });
+        let (shot, _) = s.picture(&target, args)?;
+        // Where pixel (5, 6) of the region is, in the window from its bottom left.
+        let at = (
+            65.0 / shot.scale,
+            f64::from(bounds.height) - 106.0 / shot.scale,
+        );
+        pad.take()?;
+        s.act(
+            &target,
+            "pointer.click",
+            json!({ "capture_id": shot.id, "x": 5, "y": 6, "button": "left", "count": 1,
+                    "modifiers": [] }),
+        )?;
+        let got = pad.settled()?;
+        got.iter()
+            .any(|e| e.view && e.kind == LEFT_DOWN && e.near(at))
+            .then(|| format!("(5, 6) of the region pressed at {at:?} of the window"))
+            .ok_or_else(|| format!("no press at {at:?}; {}", summary(&got)))
+    });
+    report.check("pointer.click in a region capture", clicked);
+}
+
+// ---------------------------------------------------------------- takeover
+
+/// The person's mouse, moved as their own hardware would: an event without the tag of the
+/// backend's own, which is all the takeover watch tells theirs by.
+fn person_moves() -> Result<(), String> {
+    let now = CGEvent::new(None).ok_or("the pointer's place could not be read")?;
+    let at = CGEvent::location(Some(&now));
+    let moved = CGEvent::new_mouse_event(
+        None,
+        CGEventType::MouseMoved,
+        CGPoint::new(at.x + 5.0, at.y + 5.0),
+        CGMouseButton::Left,
+    )
+    .ok_or("no mouse event")?;
+    CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&moved));
+    Ok(())
+}
+
+/// Typing `text` into `target` is refused as `code`.
+fn typing_refused(
+    s: &mut Session,
+    target: &str,
+    text: &str,
+    code: FailureCode,
+) -> Result<(), String> {
+    match s.on(target).run("keyboard.type", json!({ "text": text })) {
+        Err(RunError::Refused(got)) if got == code => Ok(()),
+        other => Err(format!(
+            "typing should be refused {}, gave {:?}",
+            code.as_str(),
+            other.map_err(describe)
+        )),
+    }
+}
+
+/// The person hands control back, as they would in Dewee.
+fn hand_back(s: &mut Session) {
+    s.lane.resume();
+    s.run.session.hand_over();
+    std::thread::sleep(Duration::from_millis(1_100));
+}
+
+/// The person moves between two actions: the next is refused, and so is all after it until
+/// they hand control back.
+fn takeover_between(s: &mut Session, text: &mut Fixture) -> Result<String, String> {
+    type_into(s, text, Aim::Window, "before ", 0)?;
+    let target = aimed(Aim::Window, &text.window);
+    person_moves()?;
+    std::thread::sleep(Duration::from_millis(100));
+    typing_refused(s, &target, "after", FailureCode::TakenOver)?;
+    std::thread::sleep(Duration::from_millis(1_500));
+    typing_refused(s, &target, "later", FailureCode::Paused)?;
+    same_text("before ", &text.text()?)?;
+    hand_back(s);
+    s.act(&target, "keyboard.type", json!({ "text": "again" }))?;
+    std::thread::sleep(Duration::from_millis(500));
+    same_text("before again", &text.text()?)?;
+    Ok("refused taken_over, then paused; typed again only once handed back".into())
+}
+
+/// The person moves while a long text is typed: it ends there.
+fn takeover_while_typing(s: &mut Session, text: &mut Fixture) -> Result<String, String> {
+    let id = text.window.clone();
+    text.ask(json!({ "cmd": "clear" }))?;
+    s.focus(&id)?;
+    let long = "abcdefghi ".repeat(300);
+    let person = std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_millis(600));
+        let at = Instant::now();
+        person_moves().map(|()| at)
+    });
+    let result = s
+        .on(&aimed(Aim::Window, &id))
+        .run("keyboard.type", json!({ "text": long }));
+    let returned = Instant::now();
+    let moved = person.join().map_err(|_| "the person thread failed")??;
+    std::thread::sleep(Duration::from_secs(1));
+    let typed = text.text()?.chars().count();
+    std::thread::sleep(Duration::from_secs(1));
+    same(
+        "characters a second later",
+        text.text()?.chars().count(),
+        typed,
+    )?;
+    hand_back(s);
+    if !matches!(result, Err(RunError::OutcomeUnknown)) || typed == 0 || typed >= long.len() {
+        return Err(format!(
+            "{:?} with {typed} of {} characters typed",
+            result.map_err(describe),
+            long.len()
+        ));
+    }
+    Ok(format!(
+        "stopped after {typed} of {} characters, returned {:.0} ms after the person moved, as \
+         an unknown outcome",
+        long.len(),
+        ms(moved, returned)
+    ))
+}
+
+fn takeover_steps(report: &mut Report, slot: &HotkeySlot, text: &mut Fixture) {
+    let between = Session::open(slot).and_then(|mut s| takeover_between(&mut s, text));
+    report.check("takeover: the person moves between actions", between);
+    let during = Session::open(slot).and_then(|mut s| takeover_while_typing(&mut s, text));
+    report.check("takeover: the person moves while text is typed", during);
+}
+
 // ---------------------------------------------------------------- stop latency
 
 /// Presses the stop hotkey as synthetic hardware events.
@@ -1828,6 +2029,14 @@ fn steps(report: &mut Report, slot: &HotkeySlot) -> Result<(), String> {
 
     if allowed.screen_recording {
         capture_steps(report, &mut s, &pad.window);
+        let click = allowed.accessibility;
+        region_steps(
+            report,
+            &mut Session::open(slot)?,
+            &mut text,
+            &mut pad,
+            click,
+        );
     } else {
         report.step(
             "screen.capture",
@@ -1857,6 +2066,7 @@ fn steps(report: &mut Report, slot: &HotkeySlot) -> Result<(), String> {
             key_steps(report, &mut Session::open(slot)?, &mut pad, aim);
         }
         typing_steps(report, &mut Session::open(slot)?, &mut text);
+        takeover_steps(report, slot, &mut text);
         drop(s);
         if let Err(e) = elements::steps(report, slot, &mut text) {
             report.step("background element actions", Outcome::Fail(e));

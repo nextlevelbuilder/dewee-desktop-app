@@ -32,6 +32,9 @@ mod common;
 #[path = "parity/macos.rs"]
 mod parity;
 #[cfg(target_os = "macos")]
+#[path = "../../provider-linux/examples/parity/picture.rs"]
+mod picture;
+#[cfg(target_os = "macos")]
 #[path = "../../provider-linux/examples/parity/revoke.rs"]
 mod revoke;
 
