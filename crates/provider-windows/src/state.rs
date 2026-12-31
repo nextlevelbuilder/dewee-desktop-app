@@ -4,10 +4,51 @@
 use crate::backend::Desktop;
 use dewee_desktop_control::WindowId;
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 /// How far Windows' last input may lie ahead of the last one the hooks saw, in
 /// milliseconds, before the hooks count as gone.
 const HOOK_TOLERANCE_MS: i32 = 250;
+
+/// How long the person's input is remembered with the process that was in front.
+const ACTIVITY_KEPT: Duration = Duration::from_secs(10);
+
+/// Where the person's input went lately.
+#[derive(Debug, Default)]
+pub(crate) struct Activity {
+    fronts: Vec<(i32, Instant)>,
+    mouse: Option<Instant>,
+}
+
+impl Activity {
+    /// The person used the mouse or keyboard while process `front` was in front; 0 when
+    /// none was.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn note(&mut self, front: i32, mouse: bool, now: Instant) {
+        self.fronts
+            .retain(|(pid, at)| *pid != front && now.duration_since(*at) <= ACTIVITY_KEPT);
+        if front > 0 {
+            self.fronts.push((front, now));
+        }
+        if mouse {
+            self.mouse = Some(now);
+        }
+    }
+
+    /// The processes that were in front during their input of the last `within`, and
+    /// whether they used the mouse in it.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn within(&self, within: Duration, now: Instant) -> (Vec<i32>, bool) {
+        let lately = |at: Instant| now.duration_since(at) <= within;
+        let fronts = self
+            .fronts
+            .iter()
+            .filter(|(_, at)| lately(*at))
+            .map(|(pid, _)| *pid)
+            .collect();
+        (fronts, self.mouse.is_some_and(lately))
+    }
+}
 
 /// What input can reach, from the name of the desktop that receives input (`None` when it
 /// cannot be opened, as during a UAC prompt), whether the session is locked and whether it
@@ -140,6 +181,28 @@ mod tests {
         for pid in [10, 20, 21, 30, 77] {
             assert_eq!(webview_host(&processes, pid), None, "{pid}");
         }
+    }
+
+    #[test]
+    fn the_persons_input_is_remembered_with_the_window_in_front_for_a_while() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut activity = Activity::default();
+        activity.note(10, false, at(0));
+        activity.note(20, true, at(4));
+        let three = Duration::from_secs(3);
+        assert_eq!(activity.within(three, at(5)), (vec![20], true));
+        assert_eq!(
+            activity.within(Duration::from_secs(6), at(5)),
+            (vec![10, 20], true)
+        );
+        assert_eq!(activity.within(three, at(8)), (vec![], false));
+        // Old entries are dropped, and no process in front is no entry.
+        activity.note(0, false, at(30));
+        assert_eq!(
+            activity.within(Duration::from_secs(60), at(30)).0,
+            Vec::<i32>::new()
+        );
     }
 
     #[test]
