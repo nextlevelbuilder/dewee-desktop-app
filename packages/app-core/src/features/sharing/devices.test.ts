@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { readFailure } from "../../shared/read-failure";
 import { demoHandlers } from "./demo";
 import {
+  backgroundGap,
   DeviceListError,
   deviceRevokeAnswer,
   deviceStatus,
@@ -207,5 +208,20 @@ describe("device data source", () => {
     expect(shouldLoadDevices("dark", true)).toBe(true);
     expect(shouldLoadDevices("dark", false)).toBe(false);
     expect(shouldLoadDevices("gated", false)).toBe(false);
+  });
+});
+
+describe("background actions", () => {
+  const row = (extra: Record<string, unknown>) => toDeviceView({ id: "d", name: "D", kind: "desktop", state: "online", ...extra })!;
+
+  it("reads what the server says and keeps unknown apart from lacking", () => {
+    expect(row({ background_actions: ["elements.find", 3, ""], background_reason: 7 }).backgroundActions).toEqual(["elements.find"]);
+    expect(backgroundGap(row({}))).toBeNull();
+    expect(backgroundGap(row({ background_reason: "not_implemented" }))).toBe("notImplemented");
+    expect(backgroundGap(row({ background_reason: "permission_missing" }))).toBe("permissionMissing");
+    expect(backgroundGap(row({ background_reason: "constructor" }))).toBe("unknownReason");
+    expect(backgroundGap(row({ background_actions: ["elements.find", "elements.read", "elements.set_value"] }))).toBeNull();
+    expect(backgroundGap(row({ kind: "browser", background_reason: "not_implemented" }))).toBeNull();
+    expect(backgroundGap(row({ state: "offline", background_reason: "not_implemented" }))).toBeNull();
   });
 });

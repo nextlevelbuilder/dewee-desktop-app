@@ -172,3 +172,13 @@ Refs #17. 2026-12-31, Linux container: **no physical device**, and no gate or sl
 - Client: `tsc` and Vitest for the device screens of `packages/app-core`, Biome on the changed files, the consent dialog tests and Clippy in `apps/desktop/src-tauri`.
 - Independent review fix, same day: the broker's workspace policy and rules now cover the element actions (they were left out, so a `screen` or `input` ask or deny and every rule had no effect on them), and a waiting command sent again after its cancel no longer runs. Both have tests against the fake Gateway that fail without the fix.
 - **NOT TESTED**: the real Gateway end to end, the consent and approval dialogs on screen, and macOS, Windows, X11 or Wayland.
+
+## Computer Use: what an element approval shows, and why a computer lacks background actions (container only)
+
+Refs #17. 2026-12-31, Linux container: **no physical device**, and no gate or slice status above changes.
+
+- The broker reads the element's role and name when an approval request arrives and the native prompt shows them; the Devices screen says why a computer offers no background action. No platform provider offers a background action yet, so both are exercised with the fake provider and fixture rows only.
+- Rust: `cargo test --locked -p dewee-desktop-control -p dewee-device-host`, the `computer_use` tests of `apps/desktop/src-tauri`, Clippy with `-D warnings` for both, `cargo fmt`.
+- Client: Vitest for the sharing and Computer Use features of `packages/app-core`, `tsc` and Biome.
+- The Devices screen needs the Gateway and control plane to send `background_actions` and `background_reason`; here they are fixtures.
+- **NOT TESTED**: the prompt on a real screen in any OS, the Devices screen in the desktop WebView or a browser, at the reference widths, keyboard-only or with a screen reader, and a real Gateway.

@@ -55,6 +55,49 @@ function open(over: Handlers = {}, opts: { capabilities?: CapabilityMap; locale?
 const calls = (request: ReturnType<typeof open>["request"], method: ClientMethod) =>
   request.mock.calls.filter(([m]) => m === method).map(([, params]) => params as Record<string, unknown>);
 
+describe("Why a computer lacks background actions", () => {
+  const computer = (name: string, extra: Record<string, unknown>) => ({
+    kind: "desktop",
+    id: `${name}-id`,
+    name,
+    platform: "linux",
+    broker_version: "0.4.1",
+    last_seen_at: null,
+    state: "online",
+    ...extra,
+  });
+
+  it("says so for each computer that lacks them, and nothing where it has them or nothing is known", async () => {
+    open(
+      {},
+      {
+        devices: [
+          computer("Old", { background_reason: "not_reported" }),
+          computer("Wayland", { background_reason: "unsupported_compositor" }),
+          computer("Newer", { background_reason: "something_new" }),
+          computer("Reader", { background_actions: ["elements.find", "elements.read"] }),
+          computer("Full", { background_actions: ["elements.find", "elements.read", "elements.press"] }),
+          computer("Away", { state: "offline", background_reason: "not_implemented" }),
+          computer("Silent", {}),
+        ],
+      },
+    );
+    const row = async (name: string) => (await screen.findByText(`${name} · Linux`)).closest("li")!;
+    expect((await row("Old")).textContent).toContain("update Dewee Desktop on that computer");
+    expect((await row("Wayland")).textContent).toContain("this desktop session has no supported way");
+    expect((await row("Newer")).textContent).toContain("No background actions on this computer.");
+    expect((await row("Reader")).textContent).toContain("can only look at apps");
+    for (const name of ["Full", "Away", "Silent"]) {
+      expect((await row(name)).textContent).not.toMatch(/background/i);
+    }
+  });
+
+  it("says it in Vietnamese", async () => {
+    open({}, { locale: "vi", devices: [computer("Cu", { background_reason: "permission_missing" })] });
+    expect(await screen.findByText(/thiếu quyền trợ năng/)).toBeTruthy();
+  });
+});
+
 describe("Removing a device", () => {
   it("shows the served rows and removes one after a named confirmation, under a key, then reads again", async () => {
     const { request } = open();

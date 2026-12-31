@@ -2,7 +2,7 @@ import type { Locale, Vars } from "@dewee/core";
 import { Button, Chip, Dialog, Skeleton, StateNotice } from "@dewee/ui";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link, useLocation } from "react-router";
-import { type DeviceView, deviceStatus, knownPermissions } from "../../features/sharing/devices";
+import { backgroundGap, type DeviceView, deviceStatus, knownPermissions } from "../../features/sharing/devices";
 import { formatRelative } from "../../features/sharing/format";
 import { groupGrants } from "../../features/sharing/grants";
 import { ReasonButton } from "../../features/sharing/parts";
@@ -68,6 +68,7 @@ function DeviceRow({
   const status = deviceStatus(device);
   const noGrantsId = useId();
   const os = device.osLabel ?? OS_NAMES[device.os];
+  const gap = backgroundGap(device);
   const showGrants = () => {
     const heading = document.getElementById(grantGroupId(device.id));
     heading?.scrollIntoView?.({ block: "start" });
@@ -81,6 +82,7 @@ function DeviceRow({
           {os ? ` · ${os}` : ""}
         </b>
         <div className="small muted">{detailLine(device, t, locale)}</div>
+        {gap && <div className="small muted">{t(`background_${gap}`)}</div>}
         {noGrants && (
           <div id={noGrantsId} className="small muted">
             {t("noGrantsHere")}
