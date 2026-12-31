@@ -148,11 +148,11 @@ fn quoted(name: &str) -> String {
 
 fn facts(der: &[u8]) -> Option<CertificateFacts> {
     let cert = Certificate::from_der(der).ok()?;
-    let tbs = cert.tbs_certificate();
-    let validity = tbs.validity();
+    let tbs = &cert.tbs_certificate;
+    let validity = &tbs.validity;
     Some(CertificateFacts {
-        subject: clean(&tbs.subject().to_string()),
-        issuer: clean(&tbs.issuer().to_string()),
+        subject: clean(&tbs.subject.to_string()),
+        issuer: clean(&tbs.issuer.to_string()),
         pin: pin_of(der)?,
         not_before: validity.not_before.to_date_time().to_string(),
         not_after: validity.not_after.to_date_time().to_string(),
@@ -281,7 +281,7 @@ impl ServerTrust<'_> {
         self.pins.add(
             origin,
             StoredPin {
-                pin: ca.pin.clone(),
+                pin: ca.pin,
                 subject: ca.subject.clone(),
                 pinned_at: now_ms,
             },
