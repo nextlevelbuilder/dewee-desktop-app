@@ -16,11 +16,10 @@
 //! report to the host that the command ended, written after held input was released.
 
 /// The element lanes' run, which drives the same broker and fake Gateway.
-#[cfg(target_os = "linux")]
 #[path = "lanes.rs"]
 pub mod lanes;
 
-use crate::common::{
+use super::common::{
     ms, percentile, trials, Load, Outcome, Report, Rng, STOP_P95_LIMIT_MS, VIETNAMESE_NFD,
 };
 use dewee_desktop_control::{Clock, DesktopProvider};
@@ -212,7 +211,6 @@ pub struct Rig {
     /// The grant commands run under.
     grant: String,
     /// What the broker last declared it can do.
-    #[cfg(target_os = "linux")]
     declared: Option<Value>,
     broker: Option<JoinHandle<Exit>>,
     _dir: tempfile::TempDir,
@@ -301,7 +299,6 @@ impl Rig {
             generation: 1,
             n: 0,
             grant: String::new(),
-            #[cfg(target_os = "linux")]
             declared: None,
             broker: Some(broker),
             _dir: dir,
@@ -369,7 +366,6 @@ impl Rig {
                 Ok(Message::Text(text)) => {
                     let frame: Value =
                         serde_json::from_str(text.as_str()).map_err(|e| e.to_string())?;
-                    #[cfg(target_os = "linux")]
                     if frame["method"] == "computer.device.capabilities" {
                         self.declared = Some(frame["params"].clone());
                     }

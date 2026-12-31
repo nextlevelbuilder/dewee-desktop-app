@@ -17,6 +17,10 @@
 //! running action stops, through the whole broker with a fake Gateway
 //! (`../provider-linux/examples/parity/revoke.rs`). It needs both permissions.
 //!
+//! `DEWEE_SELFTEST_LANES=1` as well runs background element actions on two applications at
+//! once through the whole broker (`parity/lanes.rs`). It needs Accessibility, presses the
+//! stop hotkey and replaces the clipboard's contents.
+//!
 //! `DEWEE_SELFTEST_PARITY=1` as well runs the full parity steps of `parity/macos.rs`
 //! instead: every action of the desktop table and the stop hotkey's latency, idle and under
 //! load, on windows of child processes it starts. It presses the stop hotkey itself and
@@ -506,6 +510,9 @@ mod macos {
         }
         if std::env::var("DEWEE_SELFTEST_REVOKE").as_deref() == Ok("1") {
             return crate::parity::run_revoke(main);
+        }
+        if std::env::var("DEWEE_SELFTEST_LANES").as_deref() == Ok("1") {
+            return crate::parity::lanes::run(main);
         }
         let fixture = FixtureWindow::open(main, "Dewee selftest fixture");
         // Let the window server show the window before it is listed.

@@ -65,11 +65,7 @@ impl Nodes {
 
     /// The element of `node`, with how long it may take to answer, and the process it was
     /// reached through.
-    fn get(
-        &self,
-        node: AxNode,
-        timeout: f32,
-    ) -> Result<(CFRetained<AXUIElement>, i32), AxFault> {
+    fn get(&self, node: AxNode, timeout: f32) -> Result<(CFRetained<AXUIElement>, i32), AxFault> {
         let (element, pid) = self
             .lock()
             .elements

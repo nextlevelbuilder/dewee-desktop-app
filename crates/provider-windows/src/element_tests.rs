@@ -591,10 +591,7 @@ fn an_application_is_named_by_its_executable_and_the_processes_of_its_windows() 
     let p = background(|_| {});
     assert_eq!(
         p.app_identity(&app()),
-        Some(vec![
-            format!("app:{EDITOR}"),
-            format!("pid:{EDITOR_PID}")
-        ])
+        Some(vec![format!("app:{EDITOR}"), format!("pid:{EDITOR_PID}")])
     );
     assert_eq!(p.app_identity(&AppId::new("gone.exe").unwrap()), None);
 }

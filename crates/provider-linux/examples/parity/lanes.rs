@@ -1,37 +1,42 @@
-//! The element lanes' run of the Linux self-test (`DEWEE_SELFTEST_LANES=1`, X11): background
-//! element actions on two applications at once, through the broker's own host loop and relay
-//! over the real provider, with a fake Gateway on the loopback. It needs what the element
-//! actions' run needs: `python3-gi` with GTK 3, `at-spi2-core` and a session bus.
+//! The element lanes' run of each OS's self-test: background element actions on two
+//! applications at once, through the broker's own host loop and relay over the real
+//! provider, with a fake Gateway on the loopback. Each OS gives its own applications and
+//! what stands for the person; the checks are the same.
 //!
-//! The applications are GTK 3 processes of their own. One of them is made to hang its main
-//! thread, and an action on another must be answered while the first is still waited for.
-//! All the while a further window has the keyboard focus and is typed into, standing for the
-//! person: the focus, the active window, the pointer and the clipboard must stay theirs.
+//! One application is made to hang its main thread, and an action on another must be
+//! answered while the first is still waited for. Reads of two applications must overlap,
+//! commands on one application must run in order, and the stop hotkey must end what both
+//! lanes are doing.
 
+use super::super::common::{ms, percentile, trials, Report, Rng, STOP_P95_LIMIT_MS};
 use super::{now, Rig, DEVICE, EPOCH, WAIT};
-use crate::common::{ms, percentile, trials, Report, Rng, STOP_P95_LIMIT_MS};
-use crate::elements::{app_of, Desk, Gtk, Typing};
-use dewee_device_host::host::ProviderSetup;
-use dewee_provider_linux::x11::X11System;
-use dewee_provider_linux::{LinuxProvider, OwnProcesses};
 use serde_json::{json, Value};
-use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-const A: &str = "Dewee selftest: application A";
-const B: &str = "Dewee selftest: application B";
-const LONG_A: &str = "Dewee selftest: a long list A";
-const LONG_B: &str = "Dewee selftest: a long list B";
-const PERSON: &str = "Dewee selftest: the person";
-const CLIPBOARD: &str = "the person's own clipboard";
+/// How long application A's main thread is held for.
+pub const HANG: Duration = Duration::from_secs(12);
+
 const ACTIONS: [&str; 4] = [
     "elements.find",
     "elements.read",
     "elements.press",
     "elements.set_value",
 ];
-/// How long application A's main thread is held for.
-const HANG: Duration = Duration::from_secs(12);
+
+/// The applications of one OS's run. A and B, numbers 0 and 1, have a button that counts
+/// its presses; 2 and 3 show so many elements that reading them takes a while.
+pub trait Apps {
+    /// `app:<id>` of application `n`.
+    fn id(&self, n: usize) -> &str;
+    /// The name of the button of A and of B.
+    fn button(&self) -> &'static str;
+    /// The presses application `n`, A or B, has counted.
+    fn pressed(&mut self, n: usize) -> Result<u64, String>;
+    /// Holds A's main thread for [`HANG`].
+    fn hang(&mut self) -> Result<(), String>;
+    /// Presses the stop hotkey, as the person would.
+    fn stop_hotkey(&mut self) -> Result<(), String>;
+}
 
 /// A background grant of one application, held by one agent session.
 #[derive(Clone)]
@@ -215,29 +220,14 @@ impl Rig {
     }
 }
 
-fn saved(app: &mut Gtk) -> Result<u64, String> {
-    let state = app.state()?;
-    state["saved"]
-        .as_u64()
-        .ok_or_else(|| format!("no count in {state}"))
-}
-
-/// The fixtures and the applications their windows run as.
-struct Apps {
-    a: Gtk,
-    b: Gtk,
-    ids: [String; 4],
-}
-
 /// While A's main thread hangs with a command on it in flight, B is acted on.
-fn hung_step(rig: &mut Rig, apps: &mut Apps) -> Result<String, String> {
-    let on_a = rig.background_grant(&apps.ids[0], "session-a")?;
-    let on_b = rig.background_grant(&apps.ids[1], "session-b")?;
-    let save_a = rig.named(&on_a, "Save")?;
-    let save_b = rig.named(&on_b, "Save")?;
-    let (saved_a, saved_b) = (saved(&mut apps.a)?, saved(&mut apps.b)?);
-    apps.a
-        .ask(json!({"cmd": "hang", "seconds": HANG.as_secs()}))?;
+fn hung_step(rig: &mut Rig, apps: &mut dyn Apps) -> Result<String, String> {
+    let on_a = rig.background_grant(apps.id(0), "session-a")?;
+    let on_b = rig.background_grant(apps.id(1), "session-b")?;
+    let save_a = rig.named(&on_a, apps.button())?;
+    let save_b = rig.named(&on_b, apps.button())?;
+    let (saved_a, saved_b) = (apps.pressed(0)?, apps.pressed(1)?);
+    apps.hang()?;
     let hung_at = Instant::now();
     std::thread::sleep(Duration::from_millis(100));
     let sent_a = Instant::now();
@@ -271,19 +261,19 @@ fn hung_step(rig: &mut Rig, apps: &mut Apps) -> Result<String, String> {
     );
     // A wakes: what it was asked to do while hung is now read by it.
     std::thread::sleep(HANG.saturating_sub(hung_at.elapsed()) + Duration::from_secs(1));
-    let (after_a, after_b) = (saved(&mut apps.a)?, saved(&mut apps.b)?);
+    let (after_a, after_b) = (apps.pressed(0)?, apps.pressed(1)?);
     if after_b != saved_b + 1 || after_a != saved_a {
         return Err(format!(
-            "{detail}; but A saved {saved_a} then {after_a}, B {saved_b} then {after_b}"
+            "{detail}; but A counted {saved_a} then {after_a} presses, B {saved_b} then {after_b}"
         ));
     }
     Ok(detail)
 }
 
 /// Two sessions, each reading a long list of its own application: alone, then at once.
-fn overlap_step(rig: &mut Rig, apps: &Apps) -> Result<String, String> {
-    let on_a = rig.background_grant(&apps.ids[2], "session-a")?;
-    let on_b = rig.background_grant(&apps.ids[3], "session-b")?;
+fn overlap_step(rig: &mut Rig, apps: &dyn Apps) -> Result<String, String> {
+    let on_a = rig.background_grant(apps.id(2), "session-a")?;
+    let on_b = rig.background_grant(apps.id(3), "session-b")?;
     let (_, alone_a) = rig.one(&on_a, "elements.find", json!({}))?;
     let (_, alone_b) = rig.one(&on_b, "elements.find", json!({}))?;
     let started = Instant::now();
@@ -313,12 +303,15 @@ fn overlap_step(rig: &mut Rig, apps: &Apps) -> Result<String, String> {
 }
 
 /// Four presses on one application from two sessions run one at a time, in order.
-fn order_step(rig: &mut Rig, apps: &mut Apps) -> Result<String, String> {
-    let one = rig.background_grant(&apps.ids[0], "session-a")?;
-    let other = rig.background_grant(&apps.ids[0], "session-b")?;
-    let saves = [rig.named(&one, "Save")?, rig.named(&other, "Save")?];
+fn order_step(rig: &mut Rig, apps: &mut dyn Apps) -> Result<String, String> {
+    let one = rig.background_grant(apps.id(0), "session-a")?;
+    let other = rig.background_grant(apps.id(0), "session-b")?;
+    let saves = [
+        rig.named(&one, apps.button())?,
+        rig.named(&other, apps.button())?,
+    ];
     let (_, alone) = rig.one(&one, "elements.press", saves[0].clone())?;
-    let before = saved(&mut apps.a)?;
+    let before = apps.pressed(0)?;
     let started = Instant::now();
     let mut sent = Vec::new();
     for n in 0..4 {
@@ -333,9 +326,9 @@ fn order_step(rig: &mut Rig, apps: &mut Apps) -> Result<String, String> {
         return Err(format!("answered {order:?}, sent {ids:?}"));
     }
     std::thread::sleep(Duration::from_millis(400));
-    let after = saved(&mut apps.a)?;
+    let after = apps.pressed(0)?;
     if after != before + 4 {
-        return Err(format!("saved {before} then {after}"));
+        return Err(format!("{before} presses counted, then {after}"));
     }
     Ok(format!(
         "four presses answered in the order sent, {} ms in all, one alone {} ms",
@@ -346,20 +339,20 @@ fn order_step(rig: &mut Rig, apps: &mut Apps) -> Result<String, String> {
 
 /// The stop hotkey pressed while both lanes read a long list: until both commands are
 /// answered.
-fn stop_step(rig: &mut Rig, apps: &Apps, desk: &Desk) -> Result<String, String> {
+fn stop_step(rig: &mut Rig, apps: &mut dyn Apps) -> Result<String, String> {
     let trials = trials();
     let mut rng = Rng::new();
     let mut measured = Vec::new();
     let mut finished_first = 0;
     // How long one read takes, so that the press lands inside it.
     let whole = {
-        let under = rig.background_grant(&apps.ids[2], "session-a")?;
+        let under = rig.background_grant(apps.id(2), "session-a")?;
         rig.one(&under, "elements.find", json!({}))?.1
     };
     let span = u64::try_from(whole.as_millis()).unwrap_or(1_000);
     for _ in 0..trials {
-        let on_a = rig.background_grant(&apps.ids[2], "session-a")?;
-        let on_b = rig.background_grant(&apps.ids[3], "session-b")?;
+        let on_a = rig.background_grant(apps.id(2), "session-a")?;
+        let on_b = rig.background_grant(apps.id(3), "session-b")?;
         let first = rig.element(&on_a, "elements.find", json!({}))?;
         let second = rig.element(&on_b, "elements.find", json!({}))?;
         let wait = Duration::from_millis(rng.between(5, (span * 3 / 4).max(6)));
@@ -369,7 +362,7 @@ fn stop_step(rig: &mut Rig, apps: &Apps, desk: &Desk) -> Result<String, String> 
             std::thread::sleep(Duration::from_micros(500));
         }
         let pressed = Instant::now();
-        desk.stop_hotkey()?;
+        apps.stop_hotkey()?;
         let answers = rig.answers(&[&first, &second])?;
         let stopped: Vec<&Answered> = answers.iter().filter(|a| a.code() == "stopped").collect();
         match stopped.len() {
@@ -424,98 +417,32 @@ fn stop_step(rig: &mut Rig, apps: &Apps, desk: &Desk) -> Result<String, String> 
     }
 }
 
-pub fn run() -> ExitCode {
-    let mut report = Report::new("Linux X11, element lanes through the broker");
-    if let Err(e) = scenario(&mut report) {
-        report.check("setup", Err(e));
+/// The broker declared two commands at once.
+pub fn declared(rig: &mut Rig) -> Result<String, String> {
+    match rig.declared_concurrency() {
+        Some(2) => Ok("max_concurrent 2".into()),
+        other => Err(format!("{other:?}")),
     }
-    report.finish()
 }
 
-fn scenario(report: &mut Report) -> Result<(), String> {
-    let a = Gtk::open("app", A, (560, 20), true)?;
-    let b = Gtk::open("app", B, (900, 20), true)?;
-    let _long_a = Gtk::open("big", LONG_A, (200, 420), true)?;
-    let _long_b = Gtk::open("big", LONG_B, (580, 420), true)?;
-    // Opened last, so it has the focus.
-    let mut person = Gtk::open("person", PERSON, (20, 40), true)?;
-    let desk = Desk::open()?;
-    // The pointer rests on the person's window.
-    desk.rest_pointer(100, 100)?;
-    let ids = {
-        // Only to learn the applications' ids: it lets go of the hotkey before the broker
-        // registers it.
-        let system = X11System::connect(|| {}).map_err(|e| e.to_string())?;
-        let id = |title| app_of(&system, title).map(|app| format!("app:{}", app.as_str()));
-        [id(A)?, id(B)?, id(LONG_A)?, id(LONG_B)?]
-    };
-    let mut apps = Apps { a, b, ids };
-    let mut rig = Rig::start("linux", |setup: ProviderSetup<'_>| {
-        let switch = setup.switch.clone();
-        let system = X11System::connect(move || switch.trip()).map_err(|e| e.to_string())?;
-        if let Some(problem) = system.hotkey_problem() {
-            return Err(problem);
-        }
-        // The fixtures are processes this one started; only for them, none counts as
-        // Dewee's own.
-        Ok(LinuxProvider::new(system)
-            .own_processes(OwnProcesses::new(&[]))
-            .interrupt_on(setup.switch.interrupt_lane()))
-    })?;
-    report.check(
-        "declared concurrency",
-        match rig.declared_concurrency() {
-            Some(2) => Ok("max_concurrent 2".into()),
-            other => Err(format!("{other:?}")),
-        },
-    );
-    person.ask(json!({"cmd": "copy", "text": CLIPBOARD}))?;
-    std::thread::sleep(Duration::from_secs(4));
-    let before = desk.seen()?;
-    let typing = Typing::start()?;
+/// The checks of the applications, with the person at work all the while. The stop is not
+/// among them: its hotkey is typed over their window (see [`stop`]).
+pub fn steps(report: &mut Report, rig: &mut Rig, apps: &mut dyn Apps) {
     report.check(
         "a hung application does not hold back another",
-        hung_step(&mut rig, &mut apps),
+        hung_step(rig, apps),
     );
     report.check(
         "two sessions on two applications overlap",
-        overlap_step(&mut rig, &apps),
+        overlap_step(rig, apps),
     );
     report.check(
         "commands on one application run in order",
-        order_step(&mut rig, &mut apps),
+        order_step(rig, apps),
     );
-    // Stopped by the hotkey, which types over the person's window: their text is compared
-    // first.
-    let sent = typing.finish();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut typed = person.state()?;
-    while typed["title"].as_str().map_or(0, str::len) < sent && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(200));
-        typed = person.state()?;
-    }
-    let text = typed["title"].as_str().unwrap_or_default();
-    report.check(
-        "the person kept typing",
-        if text == "a".repeat(sent) {
-            Ok(format!("all {sent} keys arrived in their window"))
-        } else {
-            Err(format!("{sent} keys sent, the window holds {text:?}"))
-        },
-    );
-    let after = desk.seen()?;
-    let clipboard = person.ask(json!({"cmd": "paste_read"}))?;
-    report.check(
-        "focus, active window, pointer and clipboard",
-        if before == after && clipboard["text"] == CLIPBOARD {
-            Ok("unchanged".into())
-        } else {
-            Err(format!("before {before:?}, after {after:?}, {clipboard}"))
-        },
-    );
-    report.check(
-        "stop with two lanes running",
-        stop_step(&mut rig, &apps, &desk),
-    );
-    Ok(())
+}
+
+/// The stop hotkey while both lanes are at work.
+pub fn stop(report: &mut Report, rig: &mut Rig, apps: &mut dyn Apps) {
+    report.check("stop with two lanes running", stop_step(rig, apps));
 }

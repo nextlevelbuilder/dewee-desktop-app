@@ -56,6 +56,8 @@ use std::time::{Duration, Instant};
 
 #[path = "elements.rs"]
 mod elements;
+#[path = "lanes.rs"]
+pub(crate) mod lanes;
 
 /// Where the pad's window is, from the screen's bottom left.
 const PAD_ORIGIN: NSPoint = NSPoint::new(60.0, 390.0);
