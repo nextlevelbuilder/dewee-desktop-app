@@ -58,6 +58,8 @@ pub(super) struct FakeTree {
     stops_on_copy: Option<Arc<StopLane>>,
     /// A sheet of this node opens, first among the children, after the next batch.
     opens_on_copy: Option<AxNode>,
+    /// The list is this long after the next batch.
+    shrinks_on_copy: Option<usize>,
 }
 
 fn info(role: &str, title: &str) -> AxInfo {
@@ -206,7 +208,10 @@ impl AxTree for FakeTree {
         count: usize,
     ) -> Result<Vec<AxNode>, AxFault> {
         let all = &self.node(node)?.children;
-        assert!(from < all.len(), "asked from {from} of {}", all.len());
+        // As the system answers for a start past the end.
+        if from >= all.len() {
+            return Err(AxFault::NoAnswer);
+        }
         let batch = all.iter().copied().skip(from).take(count).collect();
         self.copied.push((node, from, count));
         if let Some(lane) = &self.stops_on_copy {
@@ -214,6 +219,9 @@ impl AxTree for FakeTree {
         }
         if let Some(sheet) = self.opens_on_copy.take() {
             self.sheet_in_front(node, sheet);
+        }
+        if let Some(len) = self.shrinks_on_copy.take() {
+            self.nodes.get_mut(&node).unwrap().children.truncate(len);
         }
         Ok(batch)
     }
@@ -984,4 +992,14 @@ fn a_sheet_that_opens_between_two_batches_leaves_nothing_pressable() {
         Err(ProviderError::TargetGone)
     );
     assert!(tree(&mut p).pressed.is_empty());
+}
+
+#[test]
+fn a_list_that_shrinks_between_two_batches_keeps_what_was_copied_as_incomplete() {
+    let mut p = provider(long_list(120));
+    tree(&mut p).shrinks_on_copy = Some(10);
+    let found = find(&mut p);
+    assert!(found.truncated);
+    // A sheet could have been among those passed over.
+    assert!(!named(&found, "b0").enabled);
 }

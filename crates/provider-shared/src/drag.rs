@@ -73,9 +73,9 @@ pub trait Drag {
 /// - Before the button goes down: every point of the path lies on one of the displays,
 ///   read once (none in a gap between two, or off them), and a drop at `to` is allowed, as a drop on another
 ///   app's window is input there. A refusal sends nothing.
-/// - Between two steps: a stop, also one that lands while the provider is asked whether to
-///   go on, or the person using the mouse or keyboard, releases the button where the
-///   pointer is, with no move: the person may be holding the mouse.
+/// - Between two steps: a stop, or the person using the mouse or keyboard, also while the
+///   provider is asked whether to go on, releases the button where the pointer is, with no
+///   move: the person may be holding the mouse.
 ///   Anything else that fails ends the drag back at `from`, unless the person has taken
 ///   over by then.
 /// - Before the release: the person and then the drop are checked again, as another window
@@ -99,10 +99,13 @@ pub fn drag(d: &mut impl Drag, from: OsPoint, to: OsPoint) -> Result<(), Provide
             return Err(d.abort(ProviderError::TakenOver));
         }
         let may = d.may_continue();
-        // The answer can take a while on a loaded computer. A stop that landed meanwhile
-        // ends the drag here, before another step.
+        // The answer can take a while on a loaded computer. A stop that landed meanwhile,
+        // or the person taking over, ends the drag here, before another step.
         if d.stopped() {
             return Err(d.abort(ProviderError::TargetGone));
+        }
+        if d.taken_over() {
+            return Err(d.abort(ProviderError::TakenOver));
         }
         if let Err(reason) = may.and_then(|()| d.step(at)) {
             return Err(give_up(d, from, reason));
@@ -161,6 +164,10 @@ mod tests {
         /// Steps sent before a stop lands while the provider is asked whether to go on.
         stops_while_asked_after: Option<usize>,
         stop_landed: bool,
+        /// Steps sent before the person takes over while the provider is asked whether to
+        /// go on.
+        person_while_asked_after: Option<usize>,
+        person_acted: bool,
         pauses: usize,
     }
 
@@ -208,11 +215,14 @@ mod tests {
             self.stop_landed || self.stop_after.is_some_and(|n| steps(&self.sent) >= n)
         }
         fn taken_over(&mut self) -> bool {
-            self.person_after.is_some_and(|n| steps(&self.sent) >= n)
+            self.person_acted || self.person_after.is_some_and(|n| steps(&self.sent) >= n)
         }
         fn may_continue(&mut self) -> Result<(), ProviderError> {
             self.stop_landed |= self
                 .stops_while_asked_after
+                .is_some_and(|n| steps(&self.sent) >= n);
+            self.person_acted |= self
+                .person_while_asked_after
                 .is_some_and(|n| steps(&self.sent) >= n);
             match self.prompt_after {
                 Some(n) if steps(&self.sent) >= n => Err(ProviderError::PermissionPrompt),
@@ -346,6 +356,23 @@ mod tests {
                     assert_eq!(d.sent.last(), Some(&Sent::ReleaseAll));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_takeover_while_the_provider_is_asked_to_go_on_sends_no_move() {
+        // Before a step, also when the answer would have dropped back.
+        for prompt_after in [None, Some(3)] {
+            let mut d = Fake {
+                person_while_asked_after: Some(3),
+                prompt_after,
+                ..fake()
+            };
+            let result = drag(&mut d, at(100.0), at(200.0));
+            assert_eq!(result, Err(ProviderError::TakenOver));
+            assert_eq!(steps(&d.sent), 3);
+            assert!(!d.sent.iter().any(|s| matches!(s, Sent::Back(_))));
+            assert_eq!(d.sent.last(), Some(&Sent::ReleaseAll));
         }
     }
 

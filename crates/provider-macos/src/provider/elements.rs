@@ -187,7 +187,21 @@ fn copy_children(
             return Ok(copied);
         }
         let count = CHILD_BATCH.min(take - from);
-        copied.nodes.extend(ax.children(node, from, count)?);
+        match ax.children(node, from, count) {
+            Ok(batch) => copied.nodes.extend(batch),
+            // The list may have got shorter than where this batch starts: what was
+            // copied is kept, as a list that changed, not dropped without a word.
+            Err(fault) => {
+                if stopped() {
+                    copied.cut_off = true;
+                } else if from > 0 && ax.child_count(node)? != total {
+                    copied.changed = true;
+                } else {
+                    return Err(fault);
+                }
+                return Ok(copied);
+            }
+        }
         from += count;
     }
     // One call sees one state of the list; several may not.
