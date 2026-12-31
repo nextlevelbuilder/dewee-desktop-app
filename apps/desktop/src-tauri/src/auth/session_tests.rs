@@ -4610,7 +4610,7 @@ async fn only_a_build_with_tls_pinning_hands_the_relay_socket_its_pin() {
     } else {
         Vec::new()
     };
-    assert_eq!(h.manager.relay_pins(&ws_url), expected);
+    assert_eq!(h.manager.relay_pins(&issuer, &ws_url), expected);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -4860,6 +4860,7 @@ async fn enrols_the_install_key_and_fetches_a_relay_key_for_that_device() {
     assert_eq!(ticket.device_id, FAKE_DEVICE);
     assert_eq!(ticket.relay_key.expose(), "dcr_relay_key_value");
     assert_eq!(ticket.ws_url.as_deref(), Some("wss://gateway.example/ws"));
+    assert_eq!(Some(ticket.server.as_str()), account.origin.as_deref());
     assert!(!format!("{ticket:?}").contains("dcr_relay_key_value"));
 
     // A Gateway with no public URL names no socket.
@@ -6846,9 +6847,11 @@ async fn a_relay_socket_takes_the_pins_of_its_own_origin() {
     let h = Harness::new(Browser::Ignore).await;
     let manager = &h.manager;
     let origin = Issuer::parse("https://gw.example").unwrap();
+    let unpinned = Issuer::parse("https://account.example").unwrap();
     let pin = CertificatePin([5; 32]);
     let mut changes = manager.pin_changes();
-    assert!(manager.relay_pins("wss://gw.example/ws").is_empty());
+    let pins = |url| manager.relay_pins(&unpinned, url);
+    assert!(pins("wss://gw.example/ws").is_empty());
 
     h.manager
         .api()
@@ -6856,7 +6859,7 @@ async fn a_relay_socket_takes_the_pins_of_its_own_origin() {
     assert!(changes.has_changed().unwrap());
     changes.mark_unchanged();
     for url in ["wss://gw.example/ws", "wss://GW.example:443/ws?x=1"] {
-        assert_eq!(manager.relay_pins(url), [pin.to_string()], "{url}");
+        assert_eq!(pins(url), [pin.to_string()], "{url}");
     }
     for url in [
         "wss://other.example/ws",
@@ -6864,10 +6867,50 @@ async fn a_relay_socket_takes_the_pins_of_its_own_origin() {
         "ws://gw.example/ws",
         "not a url",
     ] {
-        assert!(manager.relay_pins(url).is_empty(), "{url}");
+        assert!(pins(url).is_empty(), "{url}");
     }
 
     h.manager.api().set_pins(&origin, &[]);
     assert!(changes.has_changed().unwrap());
-    assert!(manager.relay_pins("wss://gw.example/ws").is_empty());
+    assert!(pins("wss://gw.example/ws").is_empty());
+}
+
+/// A pin is per server and applies to every connection made for it: the socket its ticket
+/// names takes its pins wherever that socket is.
+#[tokio::test]
+async fn a_pinned_servers_socket_takes_its_pins_on_any_origin() {
+    let h = Harness::new(Browser::Ignore).await;
+    let manager = &h.manager;
+    let server = Issuer::parse("https://gw.example").unwrap();
+    let other = Issuer::parse("https://other.example").unwrap();
+    let (mine, theirs) = (CertificatePin([5; 32]), CertificatePin([6; 32]));
+    manager.api().set_pins(&server, std::slice::from_ref(&mine));
+    for url in [
+        "wss://gw.example/ws",
+        "wss://relay.gw.example/ws",
+        "wss://gw.example:8443/ws",
+        "wss://gw.example./ws",
+        // A plain socket with pins is one the broker never opens.
+        "ws://localhost:1234/ws",
+        "not a url",
+    ] {
+        assert_eq!(
+            manager.relay_pins(&server, url),
+            [mine.to_string()],
+            "{url}"
+        );
+    }
+
+    // The socket is another pinned origin: only a CA both accept.
+    let socket = "wss://other.example/ws";
+    manager.api().set_pins(&other, &[theirs, mine]);
+    assert_eq!(manager.relay_pins(&server, socket), [mine.to_string()]);
+    // With none in common the list is not empty, which would pin nothing.
+    manager
+        .api()
+        .set_pins(&other, std::slice::from_ref(&theirs));
+    assert_eq!(
+        manager.relay_pins(&server, socket),
+        [CertificatePin([0; 32]).to_string()]
+    );
 }

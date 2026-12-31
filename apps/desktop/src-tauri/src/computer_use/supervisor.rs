@@ -48,6 +48,7 @@ use super::view::{
 use super::wire::{
     self, Answer, ApprovalRequest, BrokerEvent, ConsentRequest, HostLine, ShownAccess,
 };
+use crate::auth::issuer::Issuer;
 use crate::auth::session::{ComputerTicket, Installation};
 
 /// How long the broker may take to say `ready`. On Linux the desktop portal asks the
@@ -441,8 +442,9 @@ struct Broker {
     last_ticket: Option<Instant>,
     /// A `connect` was sent and the broker has not reported a state since.
     connect_pending: bool,
-    /// The socket of the last `connect`, and the certificate pins the broker holds it to.
-    socket: Option<(String, Vec<String>)>,
+    /// The socket of the last `connect`, the server whose ticket named it, and the
+    /// certificate pins the broker holds it to.
+    socket: Option<(Issuer, String, Vec<String>)>,
     /// The broker refused a line the host sent; it ends, and is not started again.
     refused_line: Option<Unavailable>,
     /// The request whose prompt is on screen; dropping its `Dismiss` closes the prompt.
@@ -1556,9 +1558,9 @@ impl Actor {
             Ok(url) => {
                 // Read as the line is written; a later change sends `pins`.
                 let gateway = self.deps.gateway.as_ref();
-                let pins = gateway.map_or_else(Vec::new, |g| g.server_pins(&url));
+                let pins = gateway.map_or_else(Vec::new, |g| g.server_pins(&ticket.server, &url));
                 let line = wire::connect(&url, &ticket.relay_key, &ticket.device_id, &pins);
-                socket = Some((url, pins));
+                socket = Some((ticket.server.clone(), url, pins));
                 line
             }
             Err(SocketRefused::NotConfigured) => {
@@ -1591,10 +1593,10 @@ impl Actor {
         let Some(b) = self.broker.as_mut() else {
             return;
         };
-        let Some((url, sent)) = b.socket.as_mut() else {
+        let Some((server, url, sent)) = b.socket.as_mut() else {
             return;
         };
-        let now = gateway.server_pins(url);
+        let now = gateway.server_pins(server, url);
         if *sent != now {
             sent.clone_from(&now);
             b.send(wire::pins(&now));

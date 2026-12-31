@@ -122,6 +122,7 @@ Refs #12, #519. Container and CI evidence only (Linux x86_64, 2026-12-30): **no 
 Refs #12, #519. 2026-12-31. The broker's copy of the pin verifier is gone: the desktop host and the broker both check with `crates/tls-pin`, which is the desktop's verifier moved there. **No physical device**, `tls-pinning` stays off, and no gate or slice status changes.
 
 - Covered by tests: match, mismatch, a pin added while connected and a plain socket on the broker's relay over loopback TLS; the pinned clients and the certificate review of the desktop host; what the host hands the broker with and without the `tls-pinning` feature.
+- A pinned server's pins apply to the socket its relay ticket names, on any origin (#112: every connection made for that server). Covered by unit tests of what the host hands the broker.
 - Not covered: the desktop host and the broker run together, a pinned connection through an operating system's own trust store to a real Gateway, and a physical macOS, Windows or Linux desktop.
 
 ## Computer Use: workspace policy, refused consent and one prompt (CI/VM only)
