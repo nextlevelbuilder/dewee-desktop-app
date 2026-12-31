@@ -148,7 +148,8 @@ jobs:
       # run only when the person's desktop was watched around them and stayed as it was.
       - name: Background element actions left the person's desktop alone
         if: ${{ !cancelled() }}
-        run: grep -F "| PASS | elements: the person's desktop |" "$RUNNER_TEMP/computer-use-macos.md"
+        run: |
+          grep -F "| PASS | elements: the person's desktop |" "$RUNNER_TEMP/computer-use-macos.md"
 
   # The broker as this change builds it, the way the release does: on Ubuntu 24.04.
   broker:
