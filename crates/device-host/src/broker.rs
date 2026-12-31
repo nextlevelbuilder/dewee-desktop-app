@@ -20,7 +20,7 @@ use dewee_desktop_control::{
     parse_grant_request, ActionOutput, AppId, ApprovalPreview, ApprovalRequest, Clock,
     ControlSession, DesktopAction, DesktopProvider, ElementAction, ElementJob, ElementOutcome,
     Enablement, FilesAction, FolderProvider, GrantCreate, GrantRequest, Received, Request,
-    RunError, TakeoverSupport, MAX_CONTROL_GRANT_TTL_SECONDS, MAX_ELEMENT_LANES,
+    RunError, TakeoverSupport, WindowId, MAX_CONTROL_GRANT_TTL_SECONDS, MAX_ELEMENT_LANES,
     MAX_GRANT_TTL_SECONDS, MIN_GRANT_TTL_SECONDS,
 };
 use dewee_device_broker::{
@@ -892,6 +892,14 @@ impl<P: DesktopProvider> Broker<P> {
         let app = resource.as_str().strip_prefix("app:")?;
         let app = AppId::new(app).ok()?;
         self.session.provider().app_identity(&app)
+    }
+
+    /// The document the window `window` of the application `resource` names shows, when
+    /// the provider can tell.
+    pub(crate) fn window_document(&self, resource: &ResourceRef, window: &str) -> Option<String> {
+        let app = AppId::new(resource.as_str().strip_prefix("app:")?).ok()?;
+        let window = WindowId::new(window).ok()?;
+        self.session.provider().window_document(&app, &window)
     }
 
     /// Gives the control session folder access. The host does this only in a build that

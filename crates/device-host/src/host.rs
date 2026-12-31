@@ -259,17 +259,27 @@ struct AnsweredConsent {
 /// that no grant can be created from it, so no result is still to come.
 const ANSWERED_CONSENT_KEEP_MS: u64 = 2 * CONSENT_TTL_MS;
 
-/// The lock the element command `cmd` takes. With lanes it holds its application alone,
-/// looking included, under every key the application goes by, and the whole desktop when
-/// that cannot be told.
+/// The lock the element command `cmd` takes, on the window it names when it names one.
+/// With lanes it holds its application alone, looking included, under every key the
+/// application goes by, and the whole desktop when that cannot be told; a write also holds
+/// the document its window shows, when the provider can tell it.
 fn lock_of<P: DesktopProvider>(broker: &Broker<P>, cmd: &CommandEnvelope, lanes: bool) -> Lock {
-    if !lanes {
-        let control = action_access(cmd.action.as_str()) == Some(Access::Control);
-        return Lock::application(&cmd.resource, control);
+    let control = action_access(cmd.action.as_str()) == Some(Access::Control);
+    let window = cmd.args.get("window_id").and_then(|id| id.as_str());
+    let lock = if lanes {
+        broker
+            .application_keys(&cmd.resource)
+            .map_or_else(Lock::desktop, Lock::application_keys)
+    } else {
+        Lock::application(&cmd.resource, control)
+    };
+    let Some(window) = window else {
+        return lock;
+    };
+    match broker.window_document(&cmd.resource, window) {
+        Some(document) if control => lock.window(window).document(&document),
+        _ => lock.window(window),
     }
-    broker
-        .application_keys(&cmd.resource)
-        .map_or_else(Lock::desktop, Lock::application_keys)
 }
 
 fn fail<W: Write>(out: &mut W, code: ErrorCode, message: &'static str) -> Exit {
