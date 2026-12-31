@@ -1747,8 +1747,10 @@ pub(crate) fn run(main: MainThreadMarker) -> ExitCode {
     let hotkey = match StopHotkey::register(main, move || {
         if let Ok(slot) = pressed.lock() {
             if let Some((lane, at)) = slot.as_ref() {
-                lane.stop();
+                // The time is locked before the lane stops: a reader that sees the lane
+                // stopped waits here for the time instead of finding none.
                 if let Ok(mut at) = at.lock() {
+                    lane.stop();
                     at.get_or_insert_with(Instant::now);
                 }
             }

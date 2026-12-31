@@ -50,7 +50,9 @@ export const devicesMessages = defineMessages({
     background_unsupportedCompositor:
       "No background actions: this desktop session has no supported way to do them. Another session type, chosen when signing in to the computer, may.",
     background_permissionMissing:
-      "No background actions: the accessibility permission is missing. Allow it for Dewee in that computer’s system settings, then restart Dewee Desktop.",
+      "No background actions: the accessibility permission is missing. Allow it for Dewee in that computer’s system settings. If this does not change, restart Dewee Desktop.",
+    background_permissionMissingLinux:
+      "No background actions: that computer’s desktop session has no accessibility service running. Turn on accessibility in its system settings, or install the at-spi2-core package. If this does not change, restart Dewee Desktop.",
     background_notReported: "Background actions unknown: update Dewee Desktop on that computer to see whether it has them.",
     background_unknownReason: "No background actions on this computer. Updating this app may say why.",
     unnamed: "Unnamed device",
@@ -168,7 +170,9 @@ export const devicesMessages = defineMessages({
     background_unsupportedCompositor:
       "Chưa chạy nền được: phiên desktop này không có cách được hỗ trợ. Một loại phiên khác, chọn lúc đăng nhập vào máy, có thể làm được.",
     background_permissionMissing:
-      "Chưa chạy nền được: thiếu quyền trợ năng. Hãy cấp quyền này cho Dewee trong cài đặt hệ thống của máy đó, rồi mở lại Dewee Desktop.",
+      "Chưa chạy nền được: thiếu quyền trợ năng. Hãy cấp quyền này cho Dewee trong cài đặt hệ thống của máy đó. Nếu vẫn chưa đổi, hãy mở lại Dewee Desktop.",
+    background_permissionMissingLinux:
+      "Chưa chạy nền được: phiên desktop của máy đó chưa chạy dịch vụ trợ năng. Hãy bật trợ năng trong cài đặt hệ thống hoặc cài gói at-spi2-core. Nếu vẫn chưa đổi, hãy mở lại Dewee Desktop.",
     background_notReported: "Chưa rõ máy này chạy nền được không: hãy cập nhật Dewee Desktop trên máy đó.",
     background_unknownReason: "Máy này chưa chạy nền được. Cập nhật ứng dụng này có thể cho biết lý do.",
     unnamed: "Thiết bị chưa đặt tên",

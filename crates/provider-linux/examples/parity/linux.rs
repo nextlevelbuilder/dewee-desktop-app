@@ -520,8 +520,10 @@ impl Session {
         let stopped_at = Arc::new(Mutex::new(None));
         let (hotkey_lane, at) = (Arc::clone(&lane), Arc::clone(&stopped_at));
         let system = X11System::connect(move || {
-            hotkey_lane.stop();
+            // The time is locked before the lane stops: a reader that sees the lane stopped
+            // waits here for the time instead of finding none.
             if let Ok(mut at) = at.lock() {
+                hotkey_lane.stop();
                 at.get_or_insert_with(Instant::now);
             }
         })
@@ -603,6 +605,9 @@ impl Session {
         found.ok_or_else(|| format!("no window titled {title:?} among {titles:?}"))
     }
 
+    /// Focuses `window` and waits until it has the focus. `windows.focus` only asks the
+    /// window manager: one still working off earlier key map changes moves the focus
+    /// later, and until then typing into `window` is refused `target_unavailable`.
     fn focus(&mut self, window: &WindowInfo) -> Result<(), String> {
         let id = window.id.as_str().to_owned();
         self.act(
@@ -610,6 +615,17 @@ impl Session {
             "windows.focus",
             json!({ "window_id": id }),
         )?;
+        let asked = Instant::now();
+        while !self
+            .windows()?
+            .iter()
+            .any(|w| w.id == window.id && w.focused)
+        {
+            if asked.elapsed() >= STARTS_WITHIN {
+                return Err(format!("{:?} never got the focus", window.title));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
         std::thread::sleep(Duration::from_millis(300));
         Ok(())
     }
@@ -954,7 +970,14 @@ fn silent_window_step(report: &mut Report, s: &mut Session, pad: &Pad, window: &
             .filter(|e| e.what == What::KeyPress)
             .filter_map(|e| char::from_u32(e.keysym.checked_sub(0x0100_0000)?))
             .collect();
-        same_text(&text, &got)?;
+        // What the action answered tells a refusal from characters that went astray.
+        same_text(&text, &got).map_err(|e| {
+            let gave = outcome
+                .as_ref()
+                .map(|_| "success")
+                .map_err(|e| describe(*e));
+            format!("{e}; the action gave {gave:?}")
+        })?;
         match outcome {
             Err(RunError::OutcomeUnknown) => {
                 Ok("40 characters arrived, reported as an unknown outcome".to_owned())
@@ -1291,9 +1314,10 @@ impl Scenario {
     }
 }
 
-/// How long a trial's action may take to send its first event. Longer than the 30 s the
-/// provider waits for a busy window manager before a button goes down: under load, one
-/// still working off the key map changes of the typing trials gets to the first drag late.
+/// How long a busy window manager is given: for a trial's action to send its first event,
+/// and for a window to get the focus. Longer than the 30 s the provider waits for one
+/// before a button goes down: under load, one still working off the key map changes of
+/// the typing trials gets to the first drag late.
 const STARTS_WITHIN: Duration = Duration::from_secs(45);
 
 /// One trial: a new session, the action started, the hotkey pressed at a random moment

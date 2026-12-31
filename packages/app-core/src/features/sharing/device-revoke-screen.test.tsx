@@ -93,8 +93,23 @@ describe("Why a computer lacks background actions", () => {
   });
 
   it("says it in Vietnamese", async () => {
-    open({}, { locale: "vi", devices: [computer("Cu", { background_reason: "permission_missing" })] });
+    open({}, { locale: "vi", devices: [computer("Cu", { platform: "macos", background_reason: "permission_missing" })] });
     expect(await screen.findByText(/thiếu quyền trợ năng/)).toBeTruthy();
+  });
+
+  it("names the accessibility service on Linux and the permission elsewhere", async () => {
+    open(
+      {},
+      {
+        devices: [
+          computer("Tux", { background_reason: "permission_missing" }),
+          computer("Apple", { platform: "macos", background_reason: "permission_missing" }),
+        ],
+      },
+    );
+    const row = async (title: string) => (await screen.findByText(title)).closest("li")!;
+    expect((await row("Tux · Linux")).textContent).toContain("no accessibility service running");
+    expect((await row("Apple · macOS")).textContent).toContain("the accessibility permission is missing");
   });
 });
 

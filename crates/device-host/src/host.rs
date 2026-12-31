@@ -16,9 +16,9 @@ use crate::ipc::{
 use crate::relay::pin::CertificatePin;
 use crate::relay::wire::{capabilities, LaneReport, REASON_TAKEN_OVER};
 use crate::relay::{
-    authority, governed, local_grant, unread, Attached, DisplaySnapshot, Outbound, Relay,
-    RelayEvent, RelayNote, RelayOptions, RelayParams, RelaySetup, SharedBackoff, WorkspacePolicy,
-    COMMAND_INPUTS,
+    authority, governed, local_grant, unread, Attached, CapabilitiesSnapshot, DisplaySnapshot,
+    Outbound, Relay, RelayEvent, RelayNote, RelayOptions, RelayParams, RelaySetup, SharedBackoff,
+    WorkspacePolicy, COMMAND_INPUTS,
 };
 use dewee_desktop_control::{
     action_access, is_elements_command, Clock, DesktopProvider, Enablement, GrantCreate,
@@ -38,6 +38,10 @@ pub const JOURNAL_FILE: &str = "computer-use-grants.journal";
 
 /// This broker's version, reported in `ready`.
 pub const BROKER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// How often an element approval that waits for its prompt is looked at again. After an
+/// answer it goes up at once, as every message is followed by a look.
+const WAITING_PROMPT_POLL: Duration = Duration::from_millis(500);
 
 /// The longest wait between two looks at the live grants' expiry: it is a wall-clock time,
 /// which moves on while the computer sleeps or its clock is set, and a wait does not.
@@ -211,6 +215,10 @@ pub struct Host<P: DesktopProvider, W: Write> {
     display_generation: u64,
     /// When the display generation is next compared, while attached.
     next_display_check: Option<Instant>,
+    /// What the running relay declares the provider can do in the background.
+    capabilities: Option<CapabilitiesSnapshot>,
+    /// When the provider is next asked about it, while attached.
+    next_capability_check: Option<Instant>,
     /// Why the relay is not connected, when it refused to.
     relay_refusal: Option<RelayRefusal>,
     /// The state the host was last told, or the one it starts from.
@@ -356,6 +364,8 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             lost_creates: Vec::new(),
             display_generation: 0,
             next_display_check: None,
+            capabilities: None,
+            next_capability_check: None,
             relay_refusal: None,
             reported_state: None,
             queue: CommandQueue::default(),
@@ -584,6 +594,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 .extend(lost.into_iter().map(|a: AnsweredConsent| a.request_id));
         }
         self.next_display_check = None;
+        self.next_capability_check = None;
         // Acknowledged commands not yet run never run: the Gateway settles them.
         self.queue.clear();
         self.broker.set_connection(None);
@@ -658,6 +669,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             // however late this broker got to it. The new socket attached with the list read
             // before that; the link sends the latest only if it differs.
             relay.send(session, Outbound::DisplaysChanged);
+            self.next_capability_check = Some(Instant::now() + self.capabilities_poll());
         }
         self.set_relay_state(RelayState::Attached)?;
         if lease_behind {
@@ -872,6 +884,8 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                     self.send(&BrokerMessage::ApprovalRequest(prompt))
                 }
                 Ok(ApprovalAsk::AlreadyOpen) => Ok(()),
+                // Its prompt goes up from the broker's loop once it can.
+                Ok(ApprovalAsk::Waiting) => Ok(()),
                 Ok(ApprovalAsk::Expired) => {
                     // Its answer time is over by this device's clock: the Gateway ends it.
                     eprintln!("dewee-device-broker: an approval request arrived past its deadline");
@@ -1002,6 +1016,71 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         }
     }
 
+    /// How often the background support is read again while attached.
+    fn capabilities_poll(&self) -> Duration {
+        self.relay_setup.as_ref().map_or_else(
+            || RelayOptions::default().capabilities_poll,
+            |s| s.options.capabilities_poll,
+        )
+    }
+
+    /// What the provider can do in the background now, as it is declared to the Gateway.
+    fn declared_capabilities(&self) -> crate::relay::wire::Capabilities {
+        let provider = self.broker.session().provider();
+        capabilities(
+            &self.platform,
+            provider.info().name,
+            BROKER_VERSION,
+            &provider.background_support(),
+        )
+    }
+
+    /// How long until the background support is next read; `None` when not attached.
+    pub fn until_capability_check(&self) -> Option<Duration> {
+        self.next_capability_check
+            .map(|at| at.saturating_duration_since(Instant::now()))
+    }
+
+    /// Reads the provider's background support when it is due, and has the relay declare
+    /// it again when it changed: the person may have granted or removed a permission while
+    /// Dewee Desktop runs.
+    pub fn check_capabilities(&mut self) {
+        let Some(at) = self.next_capability_check else {
+            return;
+        };
+        let now = Instant::now();
+        if now < at {
+            return;
+        }
+        self.next_capability_check = Some(now + self.capabilities_poll());
+        let declared = self.declared_capabilities();
+        let changed = self.capabilities.as_ref().is_some_and(|c| c.set(declared));
+        if changed {
+            if let (Some(relay), Some(session)) = (&self.relay, &self.session) {
+                relay.send(session.id, Outbound::CapabilitiesChanged);
+            }
+        }
+    }
+
+    /// Puts up the prompt of an element approval that had to wait, when it can go up now.
+    pub fn release_waiting_prompts(&mut self) -> Flow {
+        match self.broker.next_waiting_prompt() {
+            Some(prompt) => match self.send(&BrokerMessage::ApprovalRequest(prompt)) {
+                Ok(()) => Flow::Continue,
+                Err(_) => Flow::Exit(Exit::Failed),
+            },
+            None => Flow::Continue,
+        }
+    }
+
+    /// How long until the waiting element approvals are looked at again; `None` when there
+    /// are none.
+    pub fn until_waiting_prompt_check(&self) -> Option<Duration> {
+        self.broker
+            .has_waiting_prompts()
+            .then_some(WAITING_PROMPT_POLL)
+    }
+
     /// Starts the relay for `connect`, replacing the one running.
     fn start_relay(&mut self, connect: &Connect) -> Flow {
         let Some(setup) = self.relay_setup.clone() else {
@@ -1025,6 +1104,8 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         }
         self.refresh_displays();
         self.links += 1;
+        let declared = CapabilitiesSnapshot::new(self.declared_capabilities());
+        self.capabilities = Some(declared.clone());
         let params = RelayParams {
             url,
             key: connect.relay_key.clone(),
@@ -1039,12 +1120,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 .map(str::to_owned)
                 .collect(),
             displays: self.displays.clone(),
-            capabilities: capabilities(
-                &self.platform,
-                self.broker.session().provider().info().name,
-                BROKER_VERSION,
-                &self.broker.session().provider().background_support(),
-            ),
+            capabilities: declared,
             pins: connect.pins.clone(),
             backoff: self.backoff.clone(),
             first_delay: self.retry_at.map_or(Duration::ZERO, |at| {
@@ -1288,6 +1364,8 @@ pub fn run<P: DesktopProvider, W: Write>(
         let wait = [
             host.until_display_check(),
             host.until_grant_check(),
+            host.until_capability_check(),
+            host.until_waiting_prompt_check(),
             host.has_queued().then_some(Duration::ZERO),
         ]
         .into_iter()
@@ -1309,6 +1387,10 @@ pub fn run<P: DesktopProvider, W: Write>(
             break exit;
         }
         host.check_displays();
+        host.check_capabilities();
+        if let Flow::Exit(exit) = host.release_waiting_prompts() {
+            break exit;
+        }
         if host.check_grants().is_err() {
             break Exit::Failed;
         }

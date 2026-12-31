@@ -167,7 +167,9 @@ impl<B: Backend> LinuxProvider<B> {
                 ..BackgroundSupport::unsupported(BackgroundReason::NotImplemented)
             }
         } else {
-            BackgroundSupport::unsupported(BackgroundReason::UnsupportedOs)
+            // The session's accessibility service is what the person has to turn on, as the
+            // permission is elsewhere.
+            BackgroundSupport::unsupported(BackgroundReason::PermissionMissing)
         };
         let facts = self.backend.desktop_facts();
         support.os_version = facts.os_version;

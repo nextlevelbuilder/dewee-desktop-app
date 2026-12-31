@@ -85,6 +85,9 @@ pub struct RelayOptions {
     pub poll: Duration,
     /// How often the broker compares the provider's display generation while attached.
     pub display_poll: Duration,
+    /// How often the broker asks the provider again what it can do in the background while
+    /// attached, such as after the person grants or removes the accessibility permission.
+    pub capabilities_poll: Duration,
     /// How long the displays must stay unchanged before an update is sent, so a burst of
     /// changes sends only the last list. An update waits at most four times this.
     pub displays_debounce: Duration,
@@ -108,6 +111,7 @@ impl Default for RelayOptions {
             io_timeout: Duration::from_secs(10),
             poll: Duration::from_millis(100),
             display_poll: Duration::from_secs(1),
+            capabilities_poll: Duration::from_secs(5),
             displays_debounce: Duration::from_millis(500),
             // The Gateway allows 30 updates a minute: one more every 2 s.
             displays_retry_min: Duration::from_secs(2),
@@ -228,6 +232,8 @@ pub enum Outbound {
     },
     /// The displays changed: the link sends the latest list once they settle.
     DisplaysChanged,
+    /// What the installation can do in the background changed: the link declares it again.
+    CapabilitiesChanged,
     /// The person declined this grant request.
     GrantDeny(RequestId),
 }
@@ -279,6 +285,34 @@ impl DisplaySnapshot {
     }
 }
 
+/// What the installation declares with `computer.device.capabilities`: after each attach,
+/// and again when it changes while attached. The host refreshes it from the provider.
+#[derive(Debug, Clone)]
+pub struct CapabilitiesSnapshot(Arc<Mutex<wire::Capabilities>>);
+
+impl CapabilitiesSnapshot {
+    /// A snapshot holding `declared`.
+    pub fn new(declared: wire::Capabilities) -> Self {
+        Self(Arc::new(Mutex::new(declared)))
+    }
+
+    /// Replaces the declaration; true when it differs from the last one.
+    pub fn set(&self, declared: wire::Capabilities) -> bool {
+        let mut latest = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let changed = *latest != declared;
+        *latest = declared;
+        changed
+    }
+
+    /// The declaration as last set.
+    pub fn get(&self) -> wire::Capabilities {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
 /// Commands the Gateway cancelled before they started, recorded by the relay's thread as
 /// soon as the cancel arrives.
 #[derive(Debug, Default)]
@@ -324,8 +358,8 @@ pub struct RelayParams {
     pub actions: Vec<String>,
     /// The displays each attach reports.
     pub displays: DisplaySnapshot,
-    /// What this installation declares after each attach.
-    pub capabilities: wire::Capabilities,
+    /// What this installation declares.
+    pub capabilities: CapabilitiesSnapshot,
     /// The pins of the server `url` names; empty when it has none.
     pub pins: Vec<pin::CertificatePin>,
     /// How long to wait before the first attempt: after a refused relay key, the next

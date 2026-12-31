@@ -781,7 +781,7 @@ fn an_application_without_a_tree_is_unsupported_and_one_not_running_is_gone() {
     p.backend_mut().a11y = None;
     let support = p.background_support();
     assert!(support.actions.is_empty());
-    assert_eq!(support.reason, Some(BackgroundReason::UnsupportedOs));
+    assert_eq!(support.reason, Some(BackgroundReason::PermissionMissing));
     assert_eq!(
         p.preflight_elements(&app(FIXTURE)),
         Err(ProviderError::UnsupportedEnvironment)
