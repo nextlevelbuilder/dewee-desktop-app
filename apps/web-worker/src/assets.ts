@@ -21,7 +21,8 @@ export function securityHeaders(appViewOrigin: string | null): Record<string, st
       "style-src 'self'",
       "font-src 'self'",
       "img-src 'self' data: blob:",
-      "connect-src 'self'",
+      "media-src blob:",
+      "connect-src 'self' https://*.livekit.cloud wss://*.livekit.cloud",
       "worker-src 'self'",
       "manifest-src 'self'",
       `frame-src ${appViewOrigin ?? "'none'"}`,
@@ -36,7 +37,7 @@ export function securityHeaders(appViewOrigin: string | null): Record<string, st
     "x-frame-options": "DENY",
     "referrer-policy": "strict-origin-when-cross-origin",
     "cross-origin-opener-policy": "same-origin",
-    "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+    "permissions-policy": "camera=(), microphone=(self), geolocation=(), payment=(), usb=()",
   };
 }
 

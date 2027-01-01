@@ -43,6 +43,7 @@ import {
   knowledgeDocumentsQuery,
   knowledgeSearchOf,
   type Locale,
+  liveBody,
   MAX_IMAGE_BYTES,
   type MediaRef,
   mapActivityPage,
@@ -71,6 +72,7 @@ import {
   mapWorkTeamTasks,
   mediaOfParams,
   mediaWire,
+  parseLiveResponse,
   parseMediaRef,
   type RelayTurn,
   type RequestOptions,
@@ -109,6 +111,9 @@ export const DESKTOP_CHAT_METHODS: ReadonlySet<ClientMethod> = new Set<ClientMet
   "chat.send",
   "chat.media.upload",
   "chat.abort",
+  "live.status",
+  "live.start",
+  "live.stop",
   "usage.summary",
   "quota.usage",
   "knowledge.documents.list",
@@ -687,6 +692,15 @@ export function createDesktopChat(
         }
         case "chat.media.upload":
           return (await upload(raw, options)) as T;
+        case "live.status":
+        case "live.start":
+        case "live.stop": {
+          const body = liveBody(method, raw);
+          if (!body) throw invalid("Invalid live session request.");
+          const operation = method.slice(5);
+          const result = await relay.live({ workspaceId: await sideEffectWorkspace(), operation, body });
+          return parseLiveResponse(method, result) as T;
+        }
         case "chat.abort": {
           if (!p.sessionKey) throw invalid("A conversation is required.");
           const agentKey = p.agentId && AGENT_KEY.test(p.agentId) ? p.agentId : undefined;

@@ -8,6 +8,7 @@
     "./app-view": "./src/app-view.ts",
     "./core-catalog-test": "./src/core-catalog-test-fixture.ts",
     "./session-key": "./src/session-key.ts",
+    "./live": "./src/live.ts",
     "./chat-media": "./src/chat-media.ts",
     "./chat-file": "./src/chat-file.ts",
     "./knowledge-add": "./src/knowledge-add.ts",

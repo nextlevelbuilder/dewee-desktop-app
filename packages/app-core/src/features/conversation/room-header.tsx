@@ -5,6 +5,7 @@ import { useDocumentTitle } from "../../shared/use-document-title";
 import { shellMessages } from "../../shell/messages";
 import type { DemoRoom } from "./demo-store";
 import { FindButton } from "./find-in-conversation";
+import { LiveVoice } from "./live-voice";
 import { roomMessages } from "./messages";
 import { SelectButton } from "./select-messages";
 import { OffButton } from "./ui-helpers";
@@ -16,12 +17,14 @@ export function RoomHeader({
   taskCount,
   compact,
   onOpenApps,
+  liveTarget,
 }: {
   title: string;
   room?: DemoRoom;
   taskCount: number;
   compact?: boolean;
   onOpenApps?(): void;
+  liveTarget?: { agentId: string; sessionKey: string };
 }) {
   const t = useT(roomMessages);
   const ts = useT(shellMessages);
@@ -38,6 +41,7 @@ export function RoomHeader({
           <OverflowText text={title} below=".cv-head" />
         </h1>
         {demo && <DemoBadge label={ts("demo")} title={ts("demoTitle")} />}
+        {liveTarget && <LiveVoice target={liveTarget} compact />}
         <FindButton compact />
         <SelectButton compact />
         {onOpenApps && (
@@ -69,6 +73,7 @@ export function RoomHeader({
       </div>
       {/* One group, so the actions move below the name together; inside it they wrap only when even a line of their own is too narrow. */}
       <div className="row wrap cv-head-actions">
+        {liveTarget && <LiveVoice target={liveTarget} />}
         <FindButton />
         <SelectButton />
         <Link className="btn btn-sm" to="/tasks">

@@ -45,10 +45,10 @@ use dewee_desktop_control::{
     AppId, AppInfo, Bounds, DisplayId, DisplayInfo, OsPoint, ProviderError, TakeoverSupport,
     WindowId, WindowInfo,
 };
-use dewee_provider_shared::Keeper;
+use dewee_provider_shared::{Asker, Keeper, Unanswered};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
@@ -68,6 +68,17 @@ fn dpi_aware() {
     // SAFETY: the argument is one of the documented awareness contexts; the call affects
     // only the calling thread.
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+}
+
+/// Asks UI Automation about what a click is about to land on, on a thread a stop can leave
+/// behind. One for the process, so that the thread and its client are made once, and anew
+/// only after a stop left one behind.
+fn click_asker() -> MutexGuard<'static, Asker> {
+    static ASKER: OnceLock<Mutex<Asker>> = OnceLock::new();
+    ASKER
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The value every input event this backend sends carries, so the input hooks tell them
@@ -425,6 +436,13 @@ impl Backend for System {
         password::report()
     }
 
+    fn focus_report_unless(
+        &mut self,
+        give_up: &dyn Fn() -> bool,
+    ) -> Result<FocusReport, Unanswered> {
+        click_asker().ask(|_| password::report(), give_up)
+    }
+
     fn keeps_focus(&self, vk: u16) -> bool {
         password::keeps_focus(vk)
     }
@@ -432,6 +450,21 @@ impl Backend for System {
     fn password_at(&self, at: OsPoint) -> Option<bool> {
         dpi_aware();
         password::at(at)
+    }
+
+    fn password_at_unless(
+        &mut self,
+        at: OsPoint,
+        give_up: &dyn Fn() -> bool,
+    ) -> Result<Option<bool>, Unanswered> {
+        click_asker().ask(
+            move |_| {
+                // The helper thread is given physical coordinates too.
+                dpi_aware();
+                password::at(at)
+            },
+            give_up,
+        )
     }
 
     fn now_ms(&self) -> u64 {

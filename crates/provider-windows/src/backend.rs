@@ -10,7 +10,7 @@ use dewee_desktop_control::{
     AppId, AppInfo, DisplayInfo, ImageFormat, OsPoint, ProviderError, TakeoverSupport, WindowId,
     WindowInfo,
 };
-use dewee_provider_shared::{CaptureSource, OsRect};
+use dewee_provider_shared::{CaptureSource, OsRect, Unanswered};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A mouse button as the person means it: `Left` is the primary button, also when the
@@ -315,6 +315,16 @@ pub trait Backend: 'static {
     /// What has keyboard focus, read from one answer, so that what is said of the element
     /// is said of that element. A program may answer with where the focus was a while ago.
     fn focus_report(&self) -> FocusReport;
+    /// [`Backend::focus_report`], left [`Unanswered`] once `give_up` says so: the program
+    /// answers when it gets to it, and a stop does not wait for that. The default asks on
+    /// this thread and waits, as does the one like it below.
+    fn focus_report_unless(
+        &mut self,
+        give_up: &dyn Fn() -> bool,
+    ) -> Result<FocusReport, Unanswered> {
+        let _ = give_up;
+        Ok(self.focus_report())
+    }
     /// The element with keyboard focus is a password field; `None` when it cannot be told,
     /// which counts as one. See [`password_verdict`].
     fn password_focused(&self) -> Option<bool> {
@@ -325,6 +335,15 @@ pub trait Backend: 'static {
     fn keeps_focus(&self, vk: u16) -> bool;
     /// The element at `at` is a password field; `None` when it cannot be told.
     fn password_at(&self, at: OsPoint) -> Option<bool>;
+    /// [`Backend::password_at`], left [`Unanswered`] once `give_up` says so.
+    fn password_at_unless(
+        &mut self,
+        at: OsPoint,
+        give_up: &dyn Fn() -> bool,
+    ) -> Result<Option<bool>, Unanswered> {
+        let _ = give_up;
+        Ok(self.password_at(at))
+    }
     /// Milliseconds on a clock that only goes forward.
     fn now_ms(&self) -> u64;
     /// The pointer.

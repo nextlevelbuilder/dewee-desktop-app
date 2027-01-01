@@ -79,6 +79,7 @@
     "allow-client-trace",
     "allow-client-cancel",
     "allow-client-abort",
+    "allow-client-live",
     "allow-client-stream",
     "allow-client-upload",
     "allow-computer-use-view",

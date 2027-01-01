@@ -83,7 +83,10 @@ describe("static assets", () => {
       // Self-hosted fonts and no inline styles: nothing outside this origin, nothing inline.
       expect(csp).toContain("style-src 'self';");
       expect(csp).toContain("font-src 'self';");
-      expect(csp).not.toMatch(/unsafe-inline|unsafe-eval|https:\/\//);
+      expect(csp).toContain("media-src blob:;");
+      expect(res.headers.get("permissions-policy")).toContain("camera=(), microphone=(self)");
+      expect(csp).toContain("connect-src 'self' https://*.livekit.cloud wss://*.livekit.cloud;");
+      expect(csp.replace("https://*.livekit.cloud", "")).not.toMatch(/unsafe-inline|unsafe-eval|https:\/\//);
       expect(res.headers.get("strict-transport-security")).toMatch(/^max-age=\d+/);
       expect(res.headers.get("referrer-policy")).toBe("strict-origin-when-cross-origin");
       expect(res.headers.get("x-content-type-options")).toBe("nosniff");
@@ -3812,5 +3815,36 @@ describe("setup action relay (the cards of one conversation, and answering one)"
     expect(await status(post(c, path, `{"response":{"free_text":"${"x".repeat(9000)}"}}`))).toBe(413);
     expect(await status(post(c, path, ok, { [CSRF_HEADER]: "wrong" }))).toBe(403);
     expect(h.upstream.calls.length).toBe(before);
+  });
+});
+
+describe("personal live sessions", () => {
+  const path = "/api/client/v1/workspaces/ws_1/live/start";
+  const browser = "/bff/api/workspaces/ws_1/live/start";
+  const body = { agent_id: "assistant", session_key: "agent:assistant:app:direct:u-1", consent: true, processor: "gemini-live" };
+  it("scopes a grant to the signed-in workspace and forbids caching", async () => {
+    const h = createHarness();
+    h.upstream.routes.set(`POST ${path}`, () => Response.json({ enabled: true }));
+    const c = await signIn(h);
+    const res = await handle(postJson(browser, body, c), h.deps);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toContain("no-store");
+    expect(h.upstream.callsTo(path)).toHaveLength(1);
+  });
+  it("rejects missing consent, extra authority, URL overrides and arbitrary live methods", async () => {
+    const h = createHarness();
+    const c = await signIn(h);
+    for (const bad of [
+      { ...body, consent: false },
+      { ...body, room: "another" },
+      { ...body, processor: "other" },
+      { ...body, url: "wss://invalid.example" },
+    ]) {
+      expect((await handle(postJson(browser, bad, c), h.deps)).status).toBe(400);
+    }
+    for (const url of [`${browser}?room=x`, `${browser}Other`]) {
+      expect((await handle(postJson(url, body, c), h.deps)).status).toBeGreaterThanOrEqual(400);
+    }
+    expect(h.upstream.callsTo(path)).toHaveLength(0);
   });
 });

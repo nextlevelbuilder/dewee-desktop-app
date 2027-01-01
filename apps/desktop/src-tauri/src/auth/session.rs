@@ -2976,6 +2976,13 @@ impl SessionManager {
         .await
     }
 
+    pub async fn live(&self, request: &LiveRequest) -> Result<Value, ClientError> {
+        let tail = request.checked_route()?;
+        let path = workspace_path(&request.workspace_id, tail)?;
+        self.post(path, request.body.clone(), Call::SideEffect)
+            .await
+    }
+
     pub async fn abort(&self, request: &AbortRequest) -> Result<Value, ClientError> {
         let path = workspace_path(&request.workspace_id, "chat/abort")?;
         check_session_key(&request.session_key)?;
@@ -3675,6 +3682,70 @@ fn activity_query(request: &ActivityRequest) -> Result<Vec<(&'static str, String
         query.push(("limit", limit));
     }
     Ok(query)
+}
+
+/// Only the trusted app window can invoke this. The server binds the caller and
+/// conversation, never the renderer. A grant is passed through in memory only.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LiveRequest {
+    workspace_id: String,
+    operation: String,
+    body: Value,
+}
+
+impl LiveRequest {
+    fn checked_route(&self) -> Result<&'static str, ClientError> {
+        let invalid = || ClientError::invalid("invalid live request");
+        let fields = self.body.as_object().ok_or_else(invalid)?;
+        let text = |key: &str| fields.get(key).and_then(Value::as_str);
+        match self.operation.as_str() {
+            "status" if fields.is_empty() => Ok("live/status"),
+            "start"
+                if fields.len() == 4
+                    && fields.get("consent").and_then(Value::as_bool) == Some(true)
+                    && text("processor") == Some("gemini-live")
+                    && text("agent_id").is_some_and(valid_agent_key) =>
+            {
+                check_session_key(text("session_key").ok_or_else(invalid)?)?;
+                Ok("live/start")
+            }
+            "stop"
+                if fields.len() == 1
+                    && text("session_id").is_some_and(|id| {
+                        valid_document_id(id)
+                            && id.as_bytes()[14] == b'4'
+                            && matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b')
+                            && !id.bytes().any(|b| b.is_ascii_uppercase())
+                    }) =>
+            {
+                Ok("live/stop")
+            }
+            _ => Err(invalid()),
+        }
+    }
+}
+
+#[test]
+fn live_routes_require_explicit_consent_and_fixed_targets() {
+    let mut request = LiveRequest {
+        workspace_id: "ws".into(),
+        operation: "start".into(),
+        body: json!({"consent":true,"processor":"gemini-live","agent_id":"assistant","session_key":"agent:assistant:app:direct:u-1"}),
+    };
+    assert_eq!(request.checked_route().unwrap(), "live/start");
+    request.body["consent"] = json!(false);
+    assert!(request.checked_route().is_err());
+    request.body = json!({});
+    request.operation = "status".into();
+    assert_eq!(request.checked_route().unwrap(), "live/status");
+    request.operation = "../start".into();
+    assert!(request.checked_route().is_err());
+    request.operation = "stop".into();
+    request.body = json!({"session_id":"7c9e6679-7425-40de-944b-e07fc1f90ae7"});
+    assert_eq!(request.checked_route().unwrap(), "live/stop");
+    request.body["room"] = json!("other");
+    assert!(request.checked_route().is_err());
 }
 
 #[derive(Debug, Deserialize)]

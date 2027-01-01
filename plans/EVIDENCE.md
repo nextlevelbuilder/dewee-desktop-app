@@ -379,9 +379,24 @@ Refs #580. 2027-01-01: **no physical computer**, and no gate or slice status abo
 Refs #583. 2027-01-01: **no physical computer**, and no gate or slice status above changes.
 
 - Deterministic tests over the fake backends reproduce a late focus report and failed before the change: Windows, a report that stays on the old field past the 1 s wait after a Tab, after a click, and a move the program makes while text is typed (3 tests); macOS, secure input coming on after a click, a key, typed text, and while text is typed (2 tests).
+- From the review: a click releases an earlier hold only once the focus is seen to move; what cannot be told at the point clicked holds text for 5 s; a click's target is asked about on a thread a stop can leave behind, with nothing pressed meanwhile (deterministic tests over the fake backend).
 - The one hosted-runner failure that prompted this (`browser password field after Tab`, run 53096866303) was not reproduced, and what UI Automation answered with during it is **not known**. The provider went on typing when it had not seen a Tab move the focus; it now does not.
 - Linux (X11 and Wayland) does not check typed keys for password fields, before or after this change.
 - **NOT TESTED**: a physical computer, a real Gateway.
+
+## #212 shared composer, local media and #214 L0 (partial)
+
+Base dev 61fcc15. Linux Chromium 154 with synthetic microphone, English component harness, 390/768/1024/1440 px. Recorded WebM, stopped, played, confirmed and detached at all widths. Ogg and WebM play/seek, video PiP and Escape cleanup at 390px. Local Worker with real response headers passed capture, mute and resume. The L0 loopback probe then failed with no ICE candidate. No provider, external media or real calls. Physical audio devices, signed desktop WebViews, Safari and authenticated staging remain unverified.
+
+- app-core `vitest run voice-note attachments.test composer-references room.test media-preview sent-files sent-image-preview composer-format composer-paste` passed 265. Includes a verified fixture composer upload, explicit Send and sign-out during recording.
+- web-worker `vitest run handler.test chat-media.test chat-file.test` passed 732. TypeScript passed in app-core, desktop, web and web-worker. Both Vite builds, service worker and no-test-catalog checks, staging Worker dry run, Tauri config schema and plist parsing passed.
+- No release gate change. See docs/MULTIMODAL-LIVE-WORKSPACE.md for boundaries and the L0 probe.
+
+## #212 / #214 personal voice, default off
+
+Linux, Chromium 154, synthetic mic. A temporary loopback LiveKit server and two SDK clients connected, transferred audio and deleted the room on departure. The first Python harness exited abnormally after delivery. Closing both SDK audio streams before disconnecting fixed the rerun. Chromium then exercised the actual joinLive client against that local server with a test grant and a simulated agent participant, reached listening, delivered frames to the worker's Microphone handler, muted and ended. The local fixture substituted the grant transport and the agent response. It did not use Cloud, Gemini or production credentials.
+
+Scoped Vitest runs included core live.test, live-voice.test, bff-web.test, handler.test and desktop-session.test. TypeScript, both renderer builds, service worker, test catalog exclusion and Linux cargo check --tests --locked passed. Independent QA, exact revisions and deployment status are tracked on the PR. Physical devices, provider output, latency, billing and signed-in staging remain open. No live release claim.
 
 ## Computer Use on Linux: nothing typed into a password field (Linux container, virtual X display)
 

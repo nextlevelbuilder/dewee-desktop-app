@@ -11,6 +11,7 @@ import { AttachedPreview } from "./attached-preview";
 import { applyEdit, type Format, formatEdit, type Refusal, refusalOf } from "./composer-format";
 import { asTyped, isSnippet, lineCount, pasteLinkEdit, snippetName } from "./composer-paste";
 import { pasteMessages } from "./composer-paste-messages";
+import { useReferences } from "./composer-references";
 import { DraftNotSaved } from "./draft-not-saved";
 import { adoptDraft, onDraftsDiscarded, peekDraft, writeDraft } from "./drafts";
 import { type ConvKey, PROBLEM_COPY } from "./file-problem-copy";
@@ -21,6 +22,7 @@ import { useConversationScope } from "./scope";
 import { OffButton } from "./ui-helpers";
 import { type Attachment, canRetry, useAttachments } from "./use-attachments";
 import { useSignedOutCheck, useVerifiedKey } from "./verified-key";
+import { VoiceNote } from "./voice-note";
 
 export interface ComposerItem {
   id: string;
@@ -243,6 +245,7 @@ export function Composer({
   running,
   onStop,
   agents,
+  referenceAgents,
   apps,
   onOpenApp,
   minimal,
@@ -255,6 +258,7 @@ export function Composer({
   onStop?(): void;
   /** Mention targets; omitted where messages cannot be routed to another agent. */
   agents?: ComposerItem[];
+  referenceAgents?: ComposerItem[];
   apps?: ComposerItem[];
   onOpenApp?(id: string): void;
   /** DM style: a one-line text field, formatting and Send; no agents, mini-apps or files. */
@@ -273,6 +277,7 @@ export function Composer({
   };
   const [menu, setMenu] = useState<"agent" | "app" | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
+  const references = useReferences(area, scopedKey, text, minimal ? undefined : referenceAgents, minimal ? undefined : apps);
   const picker = useRef<HTMLInputElement>(null);
   const menuId = useId();
   const hintId = useId();
@@ -474,15 +479,23 @@ export function Composer({
               rows={minimal ? 1 : 2}
               value={text}
               placeholder={placeholder}
-              aria-describedby={hintId}
+              aria-describedby={references.controls ? `${references.controls}-hint` : hintId}
+              aria-autocomplete={references.controls ? "list" : undefined}
+              aria-controls={references.controls}
+              aria-activedescendant={references.selected}
+              onBlur={references.close}
+              onSelect={(e) => references.moved(e.currentTarget)}
               onChange={(e) => {
                 setText(e.target.value);
+                if (!composing.current) references.update(e.currentTarget);
                 setRefused(null);
               }}
               onCompositionStart={() => {
+                references.close();
                 composing.current = true;
               }}
-              onCompositionEnd={() => {
+              onCompositionEnd={(e) => {
+                references.update(e.currentTarget);
                 composing.current = false;
                 const kind = afterWord.current;
                 afterWord.current = null;
@@ -516,11 +529,11 @@ export function Composer({
                 plainPaste.current = false;
               }}
               onKeyDown={(e) => {
-                if (isComposingKey(e.nativeEvent)) return;
+                if (composing.current || isComposingKey(e.nativeEvent) || references.key(e)) return;
                 plainPaste.current = e.shiftKey && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v";
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
-                  submit();
+                  if (!e.repeat) submit();
                   return;
                 }
                 for (const [kind, binding] of Object.entries(COMPOSER_SHORTCUTS)) {
@@ -567,6 +580,7 @@ export function Composer({
           </div>
         )}
         {formatting && <FormatToolbar id={barId} area={area} onFormat={format} />}
+        {references.list}
         {menu === "agent" && (
           <Menu
             id={menuId}
@@ -618,6 +632,14 @@ export function Composer({
                   <Icon name="apps" size={12} />
                   {t("chipMiniApp")}
                 </button>
+              )}
+              {attachOn && verified && files.items.length < MAX_MEDIA_FILES && (
+                <VoiceNote
+                  key={JSON.stringify([verified, scopedKey])}
+                  attach={(file) => {
+                    if (!signedOut()) files.add([file]);
+                  }}
+                />
               )}
               {attachOn ? (
                 <>
