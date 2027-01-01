@@ -26,7 +26,18 @@ export interface TrustList {
 
 export type TrustOutcome = "closed" | "pinned" | "removed" | "already-open";
 
+/** The signed-in server whose pinned authority refused a request, as long as that stands. */
+export interface CertificateRefusal {
+  /** That server's origin, or null. */
+  get(): string | null;
+  subscribe(listener: () => void): () => void;
+  /** Drops it once the requirement on `origin` is gone. */
+  forget(origin: string): void;
+}
+
 export interface ServerTrustHost {
+  /** Unset for a host that cannot tell a refused certificate apart. */
+  readonly refusal?: CertificateRefusal;
   list(): Promise<TrustList>;
   /** Opens the native window for what the server presents now. */
   review(origin: string): Promise<TrustOutcome>;

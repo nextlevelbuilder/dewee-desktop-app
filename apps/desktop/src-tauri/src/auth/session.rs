@@ -381,12 +381,14 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
     else {
         if matches!(error, ApiError::CertificateChanged) {
             // Refused before any request was sent, so the outcome is known: nothing happened.
-            // `certificate_changed` lets a screen say why, instead of "check your connection".
+            // Its own relay code keeps it apart from a server that did not answer, and
+            // `certificate_changed` lets a screen say why. No certificate or key goes with it.
             let mut refused = ClientError::new(
                 "UNAVAILABLE",
                 "Nothing was sent: the server's certificate does not match the CA pinned for it.",
             );
-            refused.details = Some(json!({ "relay_code": NO_ANSWER, "certificate_changed": true }));
+            refused.details =
+                Some(json!({ "relay_code": CERTIFICATE_CHANGED, "certificate_changed": true }));
             return refused;
         }
         if matches!(error, ApiError::NotSent) {
@@ -487,6 +489,9 @@ pub const HANDOFF_REFUSED: &str = "handoff_refused";
 
 /// Relay code of a call that got no answer at all (see `map_api_error`).
 pub const NO_ANSWER: &str = "no_answer";
+
+/// Relay code of a call refused by the server's certificate pin (see `map_api_error`).
+pub const CERTIFICATE_CHANGED: &str = "certificate_changed";
 
 /// Relay code of a call whose answer came but could not be read (see `map_api_error`).
 pub const UNEXPECTED_ANSWER: &str = "unexpected_answer";

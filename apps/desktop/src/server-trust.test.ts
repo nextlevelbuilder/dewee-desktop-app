@@ -10,4 +10,14 @@ describe("the desktop server certificate host", () => {
     await expect(host.remove("https://chat.corp.example")).rejects.toThrow();
     await expect(host.list()).rejects.toThrow();
   });
+
+  it("drops the certificate warning only when the person's pin was removed", async () => {
+    const invoke = vi.fn().mockResolvedValueOnce("closed").mockResolvedValueOnce("removed");
+    const refusal = { get: () => "https://chat.corp.example", subscribe: () => () => {}, forget: vi.fn() };
+    const host = createServerTrustHost({ invoke }, () => "en", refusal);
+    await host.remove("https://chat.corp.example");
+    expect(refusal.forget).not.toHaveBeenCalled();
+    await host.remove("https://chat.corp.example");
+    expect(refusal.forget).toHaveBeenCalledWith("https://chat.corp.example");
+  });
 });

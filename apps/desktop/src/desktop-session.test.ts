@@ -2930,3 +2930,58 @@ describe("app view origin", () => {
     }
   });
 });
+
+describe("a signed-in call refused by the server's certificate pin", () => {
+  const REFUSED = {
+    code: "UNAVAILABLE",
+    message: "Nothing was sent.",
+    details: { relay_code: "certificate_changed", certificate_changed: true },
+  };
+
+  it("is not an unanswered server, and raises the warning until a later request is answered", async () => {
+    let refuse = true;
+    const host = fakeHost({
+      auth_session: () => signedIn(1, LAN_WS),
+      client_agents: () => (refuse ? Promise.reject(REFUSED) : {}),
+    });
+    const { relay, certificateRefusal } = await createDesktopSession(host.bridge);
+    const seen: (string | null)[] = [];
+    certificateRefusal.subscribe(() => seen.push(certificateRefusal.get()));
+
+    const failed = await relay.agents("ws_acme").catch((error: unknown) => error);
+    expect(failed).toBeInstanceOf(RpcError);
+    expect(isNoAnswer(failed)).toBe(false);
+    expect(certificateRefusal.get()).toBe(LAN.origin);
+
+    refuse = false;
+    await relay.agents("ws_acme");
+    expect(seen).toEqual([LAN.origin, null]);
+  });
+
+  it("stays when a request sent before the refusal is answered after it", async () => {
+    let answer = (_: unknown) => {};
+    const host = fakeHost({
+      auth_session: () => signedIn(1, LAN_WS),
+      client_workspaces: () => new Promise((resolve) => (answer = resolve)),
+      client_agents: reject(REFUSED),
+    });
+    const { relay, certificateRefusal } = await createDesktopSession(host.bridge);
+    const earlier = relay.workspaces();
+    await expect(relay.agents("ws_acme")).rejects.toThrow();
+    answer({});
+    await earlier;
+    expect(certificateRefusal.get()).toBe(LAN.origin);
+  });
+
+  it("is not raised by an unanswered server, and leaves with the account", async () => {
+    let error: unknown = { code: "UNAVAILABLE", message: "x", details: { relay_code: "no_answer" } };
+    const host = fakeHost({ auth_session: () => signedIn(1, LAN_WS), client_agents: () => Promise.reject(error) });
+    const { relay, certificateRefusal } = await createDesktopSession(host.bridge);
+    await expect(relay.agents("ws_acme")).rejects.toBeInstanceOf(NoAnswerError);
+    expect(certificateRefusal.get()).toBeNull();
+    error = REFUSED;
+    await expect(relay.agents("ws_acme")).rejects.toThrow();
+    host.emit(signedOut(2));
+    expect(certificateRefusal.get()).toBeNull();
+  });
+});

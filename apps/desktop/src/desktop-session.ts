@@ -1,4 +1,5 @@
 import {
+  type CertificateRefusal,
   type SecureStoreKind,
   type ServerInfo,
   type SessionWorkspace,
@@ -43,6 +44,7 @@ import {
   translate,
   type WorkspaceListing,
 } from "@dewee/core";
+import { createCertificateRefusal } from "./certificate-refusal";
 import { createDesktopChat, type DesktopChat } from "./desktop-chat";
 import type { HostSourcesRequest, SourcesOp } from "./desktop-sources";
 
@@ -386,6 +388,8 @@ export interface DesktopSession {
   workspace(signal?: AbortSignal): Promise<string>;
   /** The workspaces a person can choose between, for the shell's menu and offers. */
   workspaces: WorkspaceSource;
+  /** The signed-in server whose pinned certificate authority refused a request. */
+  certificateRefusal: CertificateRefusal;
 }
 
 const SIGNED_OUT: SignInSession = { status: "signed-out" };
@@ -470,7 +474,9 @@ function toSignInError(error: unknown): Error {
  * in the app's language. A call the host marks `no_answer` (no answer came from the
  * server) becomes a `NoAnswerError`, and one it marks `unexpected_answer` (an answer
  * came but could not be read) the `unexpected-answer` client error the web client uses;
- * both keep the host's code. A call the host refused itself before sending (`not_sent`) is the
+ * both keep the host's code. A call refused by the server's certificate pin
+ * (`certificate_changed`) is neither: it stays a plain `RpcError` that keeps that code, and
+ * `certificate-refusal.ts` raises the warning. A call the host refused itself before sending (`not_sent`) is the
  * `incomplete-request` client error, so a screen never presents it as the server's refusal.
  *
  * Anything else is the IPC layer refusing the call (a permission the app lacks, arguments
@@ -545,6 +551,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
   let chat: DesktopChat | null = null;
   /** Set with the relay; a session change before that has no map to drop. */
   let capabilities: ServerCapabilities | null = null;
+  const certificate = createCertificateRefusal(() => current.session);
 
   /** The last workspace list read for the signed-in account. */
   let listing: WorkspaceListing | null = null;
@@ -596,6 +603,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     // The list belongs to one account: another one, or none, never sees it.
     if (!sameAccount(session, before)) {
       opening = null;
+      certificate.clear();
       // The host opens nothing for an account that is no longer the active one.
       openings.end();
       openings = newOpenings();
@@ -716,7 +724,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
   };
 
   const relay = <T>(command: string, args?: Record<string, unknown>) =>
-    bridge.invoke<T>(command, args).catch((error: unknown) => {
+    certificate.follow(bridge.invoke<T>(command, args)).catch((error: unknown) => {
       throw toRpcError(error, locale());
     });
 
@@ -782,7 +790,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
       const { sent, total } = value as { sent?: unknown; total?: unknown };
       if (Number.isSafeInteger(sent) && Number.isSafeInteger(total)) onProgress?.(sent as number, total as number);
     };
-    const sent = bridge.invokeBytes<unknown>("client_upload", request.bytes, meta, progress).catch((error: unknown) => {
+    const sent = certificate.follow(bridge.invokeBytes<unknown>("client_upload", request.bytes, meta, progress)).catch((error: unknown) => {
       throw toRpcError(error, locale());
     });
     if (!signal) return sent;
@@ -1036,6 +1044,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
   };
 
   return {
+    certificateRefusal: certificate,
     adapter,
     // A route that refuses for a scope, a flag or a permission has the map read again.
     transport: recheckOnRefusal(relayTransport, map),

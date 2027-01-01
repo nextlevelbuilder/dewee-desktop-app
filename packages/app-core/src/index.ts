@@ -21,7 +21,14 @@ export {
   type ManagedServerPreset,
   parseManagedServer,
 } from "./features/start/managed-server";
-export { parseTrustList, parseTrustOutcome, type ServerTrustHost, type TrustList, type TrustOutcome } from "./features/start/server-trust";
+export {
+  type CertificateRefusal,
+  parseTrustList,
+  parseTrustOutcome,
+  type ServerTrustHost,
+  type TrustList,
+  type TrustOutcome,
+} from "./features/start/server-trust";
 export {
   type OwnServer,
   type SecureStoreKind,
