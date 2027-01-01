@@ -482,14 +482,7 @@ impl<S: Read + Write> Peer<S> {
     /// Reads for up to `within`, answering heartbeats and keeping other requests.
     fn pump(&mut self, within: Duration) {
         let until = Instant::now() + within;
-        thread_local!(static PUMPED: std::cell::Cell<Option<Instant>> = Default::default());
         while !self.closed && Instant::now() < until {
-            if let Some(gap) = PUMPED.with(|p| p.replace(Some(Instant::now()))).map(|at| at.elapsed())
-            {
-                if gap > Duration::from_millis(700) {
-                    eprintln!("TMP fake gateway: not read for {} ms", gap.as_millis());
-                }
-            }
             match self.ws.read() {
                 Ok(Message::Text(text)) => {
                     let frame: Value = serde_json::from_str(text.as_str()).unwrap();

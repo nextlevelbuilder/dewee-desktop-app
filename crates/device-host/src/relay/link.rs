@@ -1166,10 +1166,7 @@ impl Link {
                     // Three missed heartbeat answers and no ping: the socket is gone.
                     // Judged only when a read has just found nothing, so that whatever
                     // arrived while this thread was held up is read first.
-                    if std::env::var_os("DEWEE_TMP_OLD_ORDER").is_none()
-                        && last_inbound.elapsed() > heartbeat * 3
-                    {
-                        log("TMP gave up with the new order");
+                    if last_inbound.elapsed() > heartbeat * 3 {
                         log(&format!(
                             "the Gateway stopped answering: nothing for {} ms, and the longest \
                              the socket went unread meanwhile was {} ms",
@@ -1187,23 +1184,6 @@ impl Link {
                     log(&format!("the socket ended: {}", read_error(&e)));
                     return lost;
                 }
-            }
-            if std::env::var_os("DEWEE_TMP_OLD_ORDER").is_some()
-                && last_inbound.elapsed() > heartbeat * 3
-            {
-                let _ = socket.get_ref().tcp().set_nonblocking(true);
-                let waiting = socket.get_ref().tcp().peek(&mut [0u8; 4096]);
-                let _ = socket.get_ref().tcp().set_nonblocking(false);
-                log(&format!(
-                    "TMP gave up with the old order: nothing for {} ms, since the last read \
-                     began {} ms, longest unread before it {} ms, waiting in the socket {:?}",
-                    last_inbound.elapsed().as_millis(),
-                    looked.elapsed().as_millis(),
-                    unread.as_millis(),
-                    waiting.map_err(|e| e.kind())
-                ));
-                log("the Gateway stopped answering");
-                return lost;
             }
         }
     }
