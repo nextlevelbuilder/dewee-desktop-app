@@ -50,12 +50,17 @@ impl Observation {
 }
 
 /// What `MarkingVerifier` puts in place of the reason a base verifier refused a certificate.
+/// It keeps that reason.
 #[derive(Debug)]
-struct OsRefusal;
+struct OsRefusal(CertificateError);
 
 impl std::fmt::Display for OsRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the operating system refused the certificate")
+        write!(
+            f,
+            "the operating system refused the certificate: {:?}",
+            self.0
+        )
     }
 }
 
@@ -78,8 +83,8 @@ impl ServerCertVerifier for MarkingVerifier {
         self.0
             .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
             .map_err(|error| match error {
-                rustls::Error::InvalidCertificate(_) => rustls::Error::InvalidCertificate(
-                    CertificateError::Other(OtherError(Arc::new(OsRefusal))),
+                rustls::Error::InvalidCertificate(reason) => rustls::Error::InvalidCertificate(
+                    CertificateError::Other(OtherError(Arc::new(OsRefusal(reason)))),
                 ),
                 other => other,
             })
@@ -348,6 +353,73 @@ mod tests {
         let ca = root.intermediate("Test Issuing CA");
         let (leaf, _) = ca.leaf("chat.corp.test");
         Pki { root, ca, leaf }
+    }
+
+    /// A base verifier that answers every certificate the same way.
+    #[derive(Debug)]
+    struct Answers(Result<(), rustls::Error>);
+
+    impl ServerCertVerifier for Answers {
+        fn verify_server_cert(
+            &self,
+            _: &CertificateDer<'_>,
+            _: &[CertificateDer<'_>],
+            _: &ServerName<'_>,
+            _: &[u8],
+            _: UnixTime,
+        ) -> Result<ServerCertVerified, rustls::Error> {
+            self.0.clone().map(|()| ServerCertVerified::assertion())
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            unreachable!("no handshake")
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            unreachable!("no handshake")
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn the_marking_verifier_changes_only_why_a_certificate_was_refused() {
+        let marked = |answer| {
+            MarkingVerifier(Arc::new(Answers(answer))).verify_server_cert(
+                &CertificateDer::from(Vec::new()),
+                &[],
+                &name("chat.corp.test"),
+                &[],
+                UnixTime::now(),
+            )
+        };
+        assert!(marked(Ok(())).is_ok());
+        let other = rustls::Error::General("no".into());
+        assert_eq!(marked(Err(other.clone())).unwrap_err(), other);
+
+        let refused = marked(Err(rustls::Error::InvalidCertificate(
+            CertificateError::Expired,
+        )))
+        .unwrap_err();
+        assert!(os_refused(&refused));
+        assert_eq!(pin_refusal(&refused), None);
+        let rustls::Error::InvalidCertificate(CertificateError::Other(mark)) = refused else {
+            panic!("still a refused certificate");
+        };
+        let kept = mark.0.downcast_ref::<OsRefusal>().expect("the mark");
+        assert_eq!(kept.0, CertificateError::Expired);
     }
 
     #[test]

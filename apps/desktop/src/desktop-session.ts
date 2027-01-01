@@ -612,9 +612,11 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     }
     if (opening || !sameAccount(session, before)) setListing(opening);
     opening = null;
+    // Before the map reads for the new account: only what was sent until here is the previous one's.
+    if (!sameAccount(session, before)) certificate.expire();
     // Nor is the previous account's or workspace's capability map shown any longer.
     capabilities?.sync();
-    // After the map: its read for the new account is already on the way.
+    // After the map, so the warning going away does not ask the previous account's map to read again.
     if (!sameAccount(session, before)) certificate.clear();
     // The transport reports the new state before anyone hears of the change.
     states.emit(stateOf(current.session));

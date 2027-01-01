@@ -5,7 +5,7 @@ import { Link } from "react-router";
 import { DESKTOP_RELEASES_URL } from "../features/start/build-info";
 import { ReviewCertificate } from "../features/start/review-certificate";
 import type { CertificateProblem } from "../features/start/server-trust";
-import { useCertificateWarning } from "../features/start/use-certificate-warning";
+import { useCertificateCopy, useCertificateWarning } from "../features/start/use-certificate-warning";
 import { useWorkspaceWatch } from "../features/start/workspace-watch";
 import { useLocale, useRuntime, useT } from "../runtime";
 import { useSignOutAction } from "./account-menu";
@@ -50,12 +50,13 @@ function ReloadButton({ primary, fromNetwork }: { primary?: boolean; fromNetwork
 
 function SlowNotice() {
   const t = useT(shellMessages);
+  const certificate = useCertificateCopy();
   const pwa = usePwaHost();
   return (
     <StateNotice
       tone="warn"
       title={t("slowTitle")}
-      body={t("slowBody")}
+      body={certificate.body(t("slowBody"))}
       action={
         <Button variant="primary" onClick={() => pwa.reload()}>
           {t("retry")}

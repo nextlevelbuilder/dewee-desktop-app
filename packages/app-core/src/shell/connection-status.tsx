@@ -18,18 +18,18 @@ export function useConnectionStatus(): { label: string; tone: Tone } {
   const [label, tone]: [string, Tone] =
     transport.kind === "fixture"
       ? [t("demoConnection"), "neutral"]
-      : refused
-        ? [t("certificateProblem"), "bad"]
-        : state === "connected"
-          ? degraded
-            ? [t("degradedIndicator"), "warn"]
-            : [t("connected"), "ok"]
-          : state === "connecting"
-            ? [t("connecting"), "warn"]
-            : state === "reconnecting"
-              ? [t("reconnecting"), "warn"]
-              : state === "offline"
-                ? [t("offline"), "bad"]
+      : state === "offline"
+        ? [t("offline"), "bad"]
+        : refused
+          ? [t("certificateProblem"), "bad"]
+          : state === "connected"
+            ? degraded
+              ? [t("degradedIndicator"), "warn"]
+              : [t("connected"), "ok"]
+            : state === "connecting"
+              ? [t("connecting"), "warn"]
+              : state === "reconnecting"
+                ? [t("reconnecting"), "warn"]
                 : [t("signedOut"), "neutral"];
   return { label, tone };
 }

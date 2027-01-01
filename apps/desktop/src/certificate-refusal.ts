@@ -33,9 +33,8 @@ export function createCertificateRefusal(session: () => SignInSession, probe: ()
     for (const listener of [...listeners]) listener();
   };
   const accountOf = (current: SignInSession) => (current.status === "signed-in" ? current.account : null);
-  const drop = () => {
+  const expire = () => {
     staleUpTo = sent;
-    set(null);
   };
   const refusal: CertificateRefusal = {
     get: () => warning,
@@ -44,7 +43,9 @@ export function createCertificateRefusal(session: () => SignInSession, probe: ()
       return () => listeners.delete(listener);
     },
     forget(origin) {
-      if (accountOf(session())?.origin === origin) drop();
+      if (accountOf(session())?.origin !== origin) return;
+      expire();
+      set(null);
     },
     recheck() {
       // Its answer or failure is followed like any other request's.
@@ -53,8 +54,10 @@ export function createCertificateRefusal(session: () => SignInSession, probe: ()
   };
   return {
     ...refusal,
+    /** The account is changing: what was sent until now no longer counts. Before the new one's first request. */
+    expire,
     /** The account changed: what was said of the previous one's server no longer shows. */
-    clear: drop,
+    clear: () => set(null),
     /** Follows one request to the server; its answer or failure passes through unchanged. */
     follow<T>(request: Promise<T>): Promise<T> {
       const turn = ++sent;

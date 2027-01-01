@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { CertificateWarning, ServerTrustHost } from "../features/start/server-trust";
 import { createTestRuntime, renderScreen, stubMatchMedia } from "../features/start/test-runtime.test-utils";
+import { useCertificateCopy } from "../features/start/use-certificate-warning";
 import { useConnectionStatus } from "./connection-status";
 import { SystemBanners } from "./system-states";
 
@@ -49,6 +50,10 @@ function show(locale: "en" | "vi", initial: CertificateWarning | null, element =
 function Status() {
   const { label, tone } = useConnectionStatus();
   return <output>{`${label} ${tone}`}</output>;
+}
+
+function Notice() {
+  return <output>{useCertificateCopy().body("Check your connection.")}</output>;
 }
 
 describe("the certificate warning", () => {
@@ -104,6 +109,23 @@ describe("the certificate warning", () => {
     screen.getByRole("button", { name: "Review certificate" }).focus();
     set(null);
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Home" })));
+  });
+
+  it("replaces a notice's own words only while it stands", () => {
+    const { set } = show("en", CHANGED, <Notice />);
+    expect(screen.getByText(/stays off while the server's certificate is refused/)).toBeTruthy();
+    expect(screen.queryByText("Check your connection.")).toBeNull();
+    set(null);
+    expect(screen.getByText("Check your connection.")).toBeTruthy();
+  });
+
+  it("does not hide that the device is offline", () => {
+    const trust = trustHost(CHANGED);
+    const { runtime } = createTestRuntime({ demo: false, locale: "en" });
+    runtime.transport = { ...runtime.transport, kind: "desktop", state: () => "offline", onState: () => () => {} };
+    runtime.serverTrust = trust.host;
+    renderScreen(runtime, <Status />);
+    expect(screen.getByText("Offline bad")).toBeTruthy();
   });
 
   it("is what the connection status says too, never Connected", () => {

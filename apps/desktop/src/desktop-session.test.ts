@@ -3035,6 +3035,14 @@ describe("a signed-in call refused by the server's certificate pin", () => {
     expect(certificateRefusal.get()).toBeNull();
   });
 
+  it("is raised by a new account's first request, made before it has a workspace", async () => {
+    const host = fakeHost({ auth_session: () => signedIn(1, LAN_WS), client_workspaces: reject(REFUSED) });
+    const { certificateRefusal } = await createDesktopSession(host.bridge);
+    // No workspace yet, so reading the list is the first thing the app does for this account.
+    host.emit(signedIn(2, { ...LAN, id: "other", origin: "https://other.example" }));
+    await vi.waitFor(() => expect(certificateRefusal.get()?.origin).toBe("https://other.example"));
+  });
+
   it("asks the server again on recheck only while it stands", async () => {
     const host = fakeHost({
       auth_session: () => signedIn(1, LAN_WS),
