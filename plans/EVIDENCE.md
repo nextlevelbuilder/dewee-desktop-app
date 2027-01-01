@@ -383,3 +383,13 @@ Refs #583. 2027-01-01: **no physical computer**, and no gate or slice status abo
 - Linux (X11 and Wayland) does not check typed keys for password fields, before or after this change.
 - **NOT TESTED**: a physical computer, a real Gateway.
 
+## Computer Use on Linux: nothing typed into a password field (Linux container, virtual X display)
+
+Refs #583. 2027-01-01: **no physical computer**, and no gate or slice status above changes.
+
+- Before the change the Linux provider checked only element actions: 15 of the first 17 new deterministic tests over an in-memory accessibility bus failed (the two that passed are the programs that must still be typed into), and they pass with it.
+- On a virtual X display (Xvfb, openbox, a session bus with AT-SPI2) in the container, `DEWEE_SELFTEST_PASSWORD=1` drove real GTK 3 windows and a Chrome page: a focused password field got no text, key or paste; a Tab within a text stopped at it; a click and a middle click on it were held; a program that stopped answering was refused; one that publishes nothing was typed into, its password field included (the documented limit).
+- The hold rules the Windows provider gained in review are carried over, each with a test that failed first (5 tests): a click releases a hold only once the focus is seen to move; what cannot be told at the point clicked holds text for 5 s; nothing is held down while a click's target is asked about.
+- GTK 4 (4.14) was probed by hand on the same display: its password entry was refused; a plain entry set to hide its text was typed into, as it is not marked.
+- The decision that a program publishing no accessibility tree is typed into is recorded on #583; the owner may tighten it.
+- **NOT TESTED**: a physical computer, a real Gateway, a Wayland compositor, Qt, Firefox, Electron, LibreOffice, Flatpak or Snap applications.

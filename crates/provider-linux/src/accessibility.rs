@@ -8,6 +8,7 @@
 //! and the like) is part of it.
 
 use dewee_desktop_control::AppId;
+use std::collections::HashMap;
 use std::fmt;
 
 /// One object on the accessibility bus: the connection that publishes it and its path. Both
@@ -102,6 +103,31 @@ pub trait Accessibility: Send + Sync + fmt::Debug {
 
     /// The address a link leads to, when the object says.
     fn link_uri(&self, at: &ObjectRef) -> Option<String>;
+
+    /// The object's role and states, without reading its name.
+    fn role_and_states(&self, at: &ObjectRef) -> Result<(u32, u64), A11yError> {
+        self.node(at).map(|n| (n.role, n.states))
+    }
+
+    /// The objects below `root` that say they have the keyboard focus, as the application's
+    /// own search finds them; empty where it offers none.
+    fn focused_below(&self, _root: &ObjectRef) -> Result<Vec<ObjectRef>, A11yError> {
+        Ok(Vec::new())
+    }
+
+    /// The object's attributes, such as a web engine's input type and tag.
+    fn attributes(&self, at: &ObjectRef) -> Result<HashMap<String, String>, A11yError> {
+        Ok(self
+            .input_type(at)
+            .map(|t| HashMap::from([("text-input-type".to_owned(), t)]))
+            .unwrap_or_default())
+    }
+
+    /// The child of `at` at this point of the screen; `None` where the application names
+    /// none, an error where it does not answer.
+    fn child_at(&self, _at: &ObjectRef, _x: i32, _y: i32) -> Result<Option<ObjectRef>, A11yError> {
+        Ok(None)
+    }
 
     /// The names of its actions, in the order `do_action` numbers them.
     fn actions(&self, at: &ObjectRef) -> Result<Vec<String>, A11yError>;

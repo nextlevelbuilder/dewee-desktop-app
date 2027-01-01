@@ -2,7 +2,8 @@ name: Computer Use VM
 
 # Computer Use self-tests on hosted virtual machines: every provider action and the stop
 # hotkey's latency on Linux (X11 under Xvfb) and on macOS, how fast a revoke ends a running
-# action under load on both, the background element actions on Linux over AT-SPI, and a start check of the published beta AppImage on Ubuntu 22.04 and
+# action under load on both, the background element actions and the password fields of typed input
+# on Linux over AT-SPI, and a start check of the published beta AppImage on Ubuntu 22.04 and
 # 24.04, with the Linux broker answering there (the one a pull request builds; the bundled
 # one when run by hand). This is VM evidence; it never stands for a physical machine.
 on:
@@ -79,7 +80,7 @@ jobs:
           DEWEE_SELFTEST_REPORT: ${{ runner.temp }}/computer-use-linux.md
           XDG_SESSION_TYPE: x11
         run: >-
-          xvfb-run -a -s "-screen 0 1280x800x24" sh -c
+          xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- sh -c
           'openbox >/dev/null 2>&1 & picom --backend xrender >/dev/null 2>&1 & sleep 2;
           exec target/debug/examples/selftest-linux'
       # How long after a grant's authority ends (the Gateway revoking it, a newer lease, or
@@ -96,7 +97,7 @@ jobs:
           DEWEE_SELFTEST_REPORT: ${{ runner.temp }}/computer-use-linux-revoke.md
           XDG_SESSION_TYPE: x11
         run: >-
-          xvfb-run -a -s "-screen 0 1280x800x24" sh -c
+          xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- sh -c
           'openbox >/dev/null 2>&1 & picom --backend xrender >/dev/null 2>&1 & sleep 2;
           exec target/debug/examples/selftest-linux'
       # elements.find, read, press and set_value on GTK windows of another process, over the
@@ -113,6 +114,24 @@ jobs:
           DEWEE_SELFTEST_BROWSER: google-chrome
           DEWEE_SELFTEST_PYTHON: /usr/bin/python3
           DEWEE_SELFTEST_REPORT: ${{ runner.temp }}/computer-use-linux-elements.md
+          XDG_SESSION_TYPE: x11
+        run: >-
+          xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- sh -c
+          'openbox >/dev/null 2>&1 & sleep 2;
+          exec target/debug/examples/selftest-linux'
+      # Text, keys and paste against the password fields of GTK windows and of a Chrome page,
+      # read over the session's accessibility bus: nothing may reach them, a program that
+      # stops answering is not typed into, and the stop ends the wait on it.
+      - name: Typed input and password fields over AT-SPI under openbox
+        if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
+        working-directory: crates
+        timeout-minutes: 15
+        env:
+          DEWEE_SELFTEST: "1"
+          DEWEE_SELFTEST_PASSWORD: "1"
+          DEWEE_SELFTEST_BROWSER: google-chrome
+          DEWEE_SELFTEST_PYTHON: /usr/bin/python3
+          DEWEE_SELFTEST_REPORT: ${{ runner.temp }}/computer-use-linux-password.md
           XDG_SESSION_TYPE: x11
         run: >-
           xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- sh -c
@@ -159,7 +178,7 @@ jobs:
       - name: Summary
         if: ${{ !cancelled() }}
         run: |
-          for report in computer-use-linux.md computer-use-linux-revoke.md computer-use-linux-elements.md computer-use-linux-lanes.md computer-use-linux-picture-none.md computer-use-linux-picture-picom.md; do
+          for report in computer-use-linux.md computer-use-linux-revoke.md computer-use-linux-elements.md computer-use-linux-lanes.md computer-use-linux-password.md computer-use-linux-picture-none.md computer-use-linux-picture-picom.md; do
             if [ -f "$RUNNER_TEMP/$report" ]; then
               cat "$RUNNER_TEMP/$report" >> "$GITHUB_STEP_SUMMARY"
             else
@@ -173,6 +192,7 @@ jobs:
           path: |
             ${{ runner.temp }}/computer-use-linux.md
             ${{ runner.temp }}/computer-use-linux-revoke.md
+            ${{ runner.temp }}/computer-use-linux-password.md
             ${{ runner.temp }}/computer-use-linux-elements.md
             ${{ runner.temp }}/computer-use-linux-lanes.md
             ${{ runner.temp }}/computer-use-linux-picture-none.md

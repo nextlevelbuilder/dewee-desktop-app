@@ -26,6 +26,8 @@ pub use dbus::{connect, ConnectError, DbusPortal, WaylandProvider, STOP_SHORTCUT
 use crate::accessibility::Accessibility;
 #[cfg(target_os = "linux")]
 use crate::backend::DesktopFacts;
+#[cfg(target_os = "linux")]
+use crate::backend::FocusBus;
 use crate::backend::{
     Backend, CaptureRequest, CaptureSource, GrabOwner, Hit, InputEvent, KeyboardFocus, Keysym,
     MouseButton, OsRect, SessionKind,
@@ -258,6 +260,9 @@ pub struct WaylandSystem<P: Portal> {
     /// The accessibility bus, for the background element actions.
     #[cfg(target_os = "linux")]
     atspi: crate::atspi::AtspiLink,
+    /// The same bus, with the short calls of the checks before typing.
+    #[cfg(target_os = "linux")]
+    focus_atspi: crate::atspi::AtspiLink,
 }
 
 impl<P: Portal> WaylandSystem<P> {
@@ -273,6 +278,8 @@ impl<P: Portal> WaylandSystem<P> {
             last_input: None,
             #[cfg(target_os = "linux")]
             atspi: Default::default(),
+            #[cfg(target_os = "linux")]
+            focus_atspi: crate::atspi::AtspiLink::for_focus(),
         }
     }
 
@@ -633,6 +640,11 @@ impl<P: Portal + 'static> Backend for WaylandSystem<P> {
     #[cfg(target_os = "linux")]
     fn accessibility(&self) -> Option<Arc<dyn Accessibility>> {
         self.atspi.get()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn focus_bus(&self) -> FocusBus {
+        self.focus_atspi.focus_bus()
     }
 
     #[cfg(target_os = "linux")]

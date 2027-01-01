@@ -93,6 +93,23 @@ pub(crate) struct TestBackend {
     pub(crate) modal: Option<crate::ModalWindows>,
     /// One window's own content can be read, as with the Composite extension.
     pub(crate) pictures: bool,
+    /// What the programs do later, each once.
+    scheduled: Vec<Scheduled>,
+}
+
+/// Something a program does `after_ms` of waiting after the `after_posts`th event was sent.
+struct Scheduled {
+    after_posts: usize,
+    after_ms: u64,
+    /// The waiting at which it is due, once the event was sent.
+    due: Option<u64>,
+    run: Box<dyn FnMut() + Send>,
+}
+
+impl std::fmt::Debug for Scheduled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Scheduled({}, {})", self.after_posts, self.after_ms)
+    }
 }
 
 fn bounds(x: i64, y: i64, width: u32, height: u32) -> Bounds {
@@ -197,7 +214,33 @@ impl TestBackend {
             focused: None,
             modal: None,
             pictures: false,
+            scheduled: Vec::new(),
         }
+    }
+
+    /// `run` happens `after_ms` of waiting after the `after_posts`th event was sent; at once
+    /// when both have already passed.
+    fn later(&mut self, after_posts: usize, after_ms: u64, run: impl FnMut() + Send + 'static) {
+        self.scheduled.push(Scheduled {
+            after_posts,
+            after_ms,
+            due: None,
+            run: Box::new(run),
+        });
+    }
+
+    fn run_due(&mut self) {
+        let (sent, now) = (self.posted.len(), self.slept);
+        self.scheduled.retain_mut(|s| {
+            if sent >= s.after_posts && s.due.is_none() {
+                s.due = Some(now + s.after_ms);
+            }
+            let due = s.due.is_some_and(|due| now >= due);
+            if due {
+                (s.run)();
+            }
+            !due
+        });
     }
 
     fn focus(&self, id: &WindowId) {
@@ -301,7 +344,8 @@ impl Backend for TestBackend {
             std::thread::sleep(std::time::Duration::from_millis(1));
             Some(0.0)
         } else {
-            Some(1.5)
+            // They last did 1.5 s before the test began.
+            Some((1_500 + self.slept) as f64 / 1_000.0)
         }
     }
     fn capture(&mut self, request: &CaptureRequest) -> Result<Vec<u8>, ProviderError> {
@@ -344,6 +388,7 @@ impl Backend for TestBackend {
                 lane.stop();
             }
         }
+        self.run_due();
         Ok(())
     }
     fn ready_to_press(&mut self) -> bool {
@@ -403,10 +448,15 @@ impl Backend for TestBackend {
     }
     fn sleep_ms(&mut self, ms: u64) {
         self.slept += ms;
+        self.run_due();
     }
 
     fn accessibility(&self) -> Option<std::sync::Arc<dyn crate::accessibility::Accessibility>> {
         self.a11y.clone()
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.slept
     }
 
     fn focused_app(&self) -> crate::backend::FocusedApp {
@@ -1541,3 +1591,6 @@ fn a_person_who_takes_over_while_the_button_is_asked_for_is_not_clicked_over() {
     );
     assert!(held_nothing(&p));
 }
+
+#[path = "focus_tests.rs"]
+mod focus;

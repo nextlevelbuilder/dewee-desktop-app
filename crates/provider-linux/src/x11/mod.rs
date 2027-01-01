@@ -26,7 +26,7 @@ use crate::backend::{
     Backend, CaptureRequest, ElementBackend, GrabOwner, Hit, InputEvent, KeyboardFocus, Keysym,
     MouseButton, SessionKind,
 };
-use crate::backend::{DesktopFacts, FocusedApp, ModalWindows};
+use crate::backend::{DesktopFacts, FocusBus, FocusedApp, ModalWindows};
 use crate::image::Rgb;
 pub use crate::names::SECURE_OWNERS;
 use crate::names::{DesktopEntry, RunningApp};
@@ -203,6 +203,7 @@ pub struct X11System {
     secure_owners: Vec<String>,
     /// The accessibility bus, for the background element actions.
     atspi: AtspiLink,
+    focus_atspi: AtspiLink,
 }
 
 impl X11System {
@@ -227,6 +228,7 @@ impl X11System {
             barrier: barrier::Barrier::open(),
             secure_owners: SECURE_OWNERS.iter().map(|s| (*s).to_owned()).collect(),
             atspi: AtspiLink::default(),
+            focus_atspi: AtspiLink::for_focus(),
         })
     }
 
@@ -458,6 +460,10 @@ impl Backend for X11System {
         self.atspi.get()
     }
 
+    fn focus_bus(&self) -> FocusBus {
+        self.focus_atspi.focus_bus()
+    }
+
     /// A lane reads the X server and the accessibility bus over connections of its own, so
     /// a call it waits on holds up no other lane. It registers no hotkey, sends no input
     /// and holds nothing.
@@ -477,6 +483,7 @@ impl Backend for X11System {
                 barrier: None,
                 secure_owners: secure_owners.clone(),
                 atspi: AtspiLink::default(),
+                focus_atspi: AtspiLink::for_focus(),
             })
         }))
     }
