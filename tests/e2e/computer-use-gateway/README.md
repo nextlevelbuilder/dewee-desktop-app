@@ -12,6 +12,7 @@ hotkey). It then:
   checks that a password field is refused;
 - pictures that window while another program's window covers it, under a consent of its own
   (reported as a `GAP` on a Gateway from before window pictures);
+- has two agent sessions act on two applications at once;
 - attaches a virtual screen as a second installation, with its own consent, input and stop.
 
 It ends by turning the server switch off and on, checking the workspace policy and its rules on the

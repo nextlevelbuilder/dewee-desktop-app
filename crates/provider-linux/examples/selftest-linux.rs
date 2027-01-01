@@ -25,6 +25,9 @@
 //! With `DEWEE_SELFTEST_REVOKE=1`, on X11, it measures how long after a grant's authority
 //! ends the running action stops (`parity/revoke.rs`), through the whole broker.
 //!
+//! With `DEWEE_SELFTEST_LANES=1`, on X11, it acts on two applications at once through the
+//! broker's own loop: a hung one must not hold the other back.
+//!
 //! With `DEWEE_SELFTEST_ELEMENTS=1`, on X11, it runs the element actions' steps instead
 //! (`parity/elements.rs`): find, read, press and set_value on GTK 3 windows over the
 //! session's accessibility bus, while another window is typed into. It needs a session bus
@@ -1509,7 +1512,9 @@ mod linux {
         let revoke = std::env::var("DEWEE_SELFTEST_REVOKE").as_deref() == Ok("1");
         let elements = std::env::var("DEWEE_SELFTEST_ELEMENTS").as_deref() == Ok("1");
         let picture = std::env::var("DEWEE_SELFTEST_PICTURE").as_deref() == Ok("1");
+        let lanes = std::env::var("DEWEE_SELFTEST_LANES").as_deref() == Ok("1");
         match SessionKind::from_env() {
+            Some(SessionKind::X11) if lanes => return crate::revoke::lanes::run(),
             Some(SessionKind::X11) if elements => return crate::elements::run(),
             Some(SessionKind::X11) if picture => return crate::window_picture::run(),
             Some(SessionKind::X11) if parity => return crate::parity::run(),

@@ -576,9 +576,9 @@ pub trait DesktopProvider {
     fn info(&self) -> ProviderInfo;
 
     /// What it can do in the background (ADR-039 §13), with no effect and no permission
-    /// prompt. The default offers nothing, so a provider without it refuses every element
-    /// action as `unsupported_environment`; none ever falls back to the pointer, the
-    /// keyboard or the foreground.
+    /// prompt. A provider that offers nothing here has every element action refused as
+    /// `unsupported_environment`; none ever falls back to the pointer, the keyboard or the
+    /// foreground.
     ///
     /// The methods below work only through the platform's accessibility interface. None of
     /// them may activate, raise or focus an application or window, move the pointer, send a
@@ -742,6 +742,13 @@ pub trait DesktopProvider {
     /// them reaches the others too. Only ever used to restrict. No effect. Empty where an
     /// application has one id.
     fn app_aliases(&self, apps: &[AppId]) -> Vec<Vec<AppId>>;
+
+    /// Every key the application `app` goes by now, so that two commands which would reach
+    /// the same application never run at once: `app:<id>` for each id it appears under and
+    /// `pid:<n>` for each of its processes and theirs that could be acted on by another
+    /// name. Read without a call into the application. `None` when it cannot be told: its
+    /// command then runs alone.
+    fn app_identity(&self, app: &AppId) -> Option<Vec<String>>;
 
     /// How element commands on different applications can run at the same time: each lane
     /// gets a provider of its own, made on its own thread. `None` runs them

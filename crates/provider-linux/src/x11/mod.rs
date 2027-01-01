@@ -23,8 +23,8 @@ pub use tree::Owner;
 use crate::accessibility::Accessibility;
 use crate::atspi::AtspiLink;
 use crate::backend::{
-    Backend, CaptureRequest, GrabOwner, Hit, InputEvent, KeyboardFocus, Keysym, MouseButton,
-    SessionKind,
+    Backend, CaptureRequest, ElementBackend, GrabOwner, Hit, InputEvent, KeyboardFocus, Keysym,
+    MouseButton, SessionKind,
 };
 use crate::backend::{DesktopFacts, FocusedApp, ModalWindows};
 use crate::image::Rgb;
@@ -36,6 +36,7 @@ use dewee_desktop_control::{
 use dewee_provider_shared::Keeper;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::composite::ConnectionExt as _;
@@ -187,7 +188,9 @@ impl Conn {
 pub struct X11System {
     conn: Conn,
     hotkey: Option<StopHotkey>,
-    takeover: Keeper<takeover::Watch>,
+    /// An element lane's view of the hotkey the main backend registered.
+    hotkey_elsewhere: Option<Arc<AtomicBool>>,
+    takeover: Arc<Keeper<takeover::Watch>>,
     /// Keys this backend pressed, with their key code.
     keys_down: BTreeMap<Keysym, u8>,
     /// Buttons this backend pressed.
@@ -212,10 +215,11 @@ impl X11System {
         crate::pipewire_version::require_loaded_library().map_err(X11Error::PipeWireTooOld)?;
         let conn = Conn::open()?;
         let hotkey = StopHotkey::register(on_stop).ok();
-        let takeover = Keeper::new(takeover::Watch::start);
+        let takeover = Arc::new(Keeper::new(takeover::Watch::start));
         Ok(Self {
             conn,
             hotkey,
+            hotkey_elsewhere: None,
             takeover,
             keys_down: BTreeMap::new(),
             buttons_down: BTreeSet::new(),
@@ -255,6 +259,10 @@ impl Backend for X11System {
 
     fn stop_hotkey_active(&self) -> bool {
         self.hotkey.as_ref().is_some_and(StopHotkey::is_active)
+            || self
+                .hotkey_elsewhere
+                .as_ref()
+                .is_some_and(|active| active.load(Ordering::SeqCst))
     }
 
     fn takeover_support(&self) -> TakeoverSupport {
@@ -448,6 +456,29 @@ impl Backend for X11System {
 
     fn accessibility(&self) -> Option<Arc<dyn Accessibility>> {
         self.atspi.get()
+    }
+
+    /// A lane reads the X server and the accessibility bus over connections of its own, so
+    /// a call it waits on holds up no other lane. It registers no hotkey, sends no input
+    /// and holds nothing.
+    fn element_backend(&self) -> Option<ElementBackend<Self>> {
+        let hotkey = self.hotkey.as_ref().map(StopHotkey::active_flag);
+        let takeover = Arc::clone(&self.takeover);
+        let secure_owners = self.secure_owners.clone();
+        Some(Box::new(move || {
+            Some(X11System {
+                conn: Conn::open().ok()?,
+                hotkey: None,
+                hotkey_elsewhere: hotkey.clone(),
+                takeover: Arc::clone(&takeover),
+                keys_down: BTreeMap::new(),
+                buttons_down: BTreeSet::new(),
+                typing: input::Typing::default(),
+                barrier: None,
+                secure_owners: secure_owners.clone(),
+                atspi: AtspiLink::default(),
+            })
+        }))
     }
 
     fn focused_app(&self) -> FocusedApp {

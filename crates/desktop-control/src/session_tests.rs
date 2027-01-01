@@ -1422,6 +1422,9 @@ fn dropping_the_session_releases_held_input() {
         fn app_aliases(&self, apps: &[AppId]) -> Vec<Vec<AppId>> {
             self.1.app_aliases(apps)
         }
+        fn app_identity(&self, app: &AppId) -> Option<Vec<String>> {
+            self.1.app_identity(app)
+        }
         fn element_lanes(&self) -> Option<crate::ElementLanes> {
             self.1.element_lanes()
         }

@@ -1161,6 +1161,44 @@ fn a_held_application_holds_back_only_its_own_commands() {
     broker.finish();
 }
 
+/// Two names for one application, and one the OS cannot tell apart, never run beside
+/// another command.
+#[test]
+fn an_alias_or_an_unknown_application_waits_for_the_lane_in_use() {
+    for (other, alias) in [(OTHER_APP, true), ("app:dev.dewee.closed", false)] {
+        let (hook, holding, release) = held();
+        let mut first = two_apps();
+        first.during_element_preflight = Some(hook);
+        let mut provider = with_lanes(vec![first, two_apps()]);
+        if alias {
+            provider.aliases = vec![(
+                AppId::new("dev.dewee.other").unwrap(),
+                AppId::new("dev.dewee.fixture").unwrap(),
+            )];
+        }
+        let (mut broker, _gateway, mut peer, _key) = attached(provider);
+        background_grant(&mut broker, &mut peer);
+        background_grant_of(&mut broker, &mut peer, "req-other", other, "g-other");
+
+        peer.event("computer.command", find_in("a-1", FIXTURE_APP, "g-bg"));
+        holding.recv_timeout(WAIT).expect("the first command");
+        peer.event("computer.command", find_in("b-1", other, "g-other"));
+        peer.read_by_device();
+        peer.pump(Duration::from_millis(300));
+        assert!(
+            !peer
+                .requests
+                .iter()
+                .any(|r| r["method"] == "computer.command.result"),
+            "{other}: {:?}",
+            peer.requests
+        );
+        release.send(()).unwrap();
+        assert_eq!(results(&mut peer, 2)[0], "a-1 succeeded", "{other}");
+        broker.finish();
+    }
+}
+
 #[test]
 fn a_command_for_the_whole_desktop_waits_for_every_lane_and_holds_new_ones_back() {
     let (hook, holding, release) = held();

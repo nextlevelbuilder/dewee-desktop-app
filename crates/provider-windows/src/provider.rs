@@ -935,6 +935,11 @@ impl<B: Backend> DesktopProvider for WinProvider<B> {
         Vec::new()
     }
 
+    /// Without lanes, commands run one at a time and no lock on an application is needed.
+    fn app_identity(&self, _app: &AppId) -> Option<Vec<String>> {
+        None
+    }
+
     /// Element commands run one at a time on the broker's thread.
     fn element_lanes(&self) -> Option<ElementLanes> {
         None

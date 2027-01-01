@@ -809,6 +809,19 @@ impl DesktopProvider for FakeProvider {
         self.element_lanes.clone()
     }
 
+    fn app_identity(&self, app: &AppId) -> Option<Vec<String>> {
+        let ids = std::iter::once(app).chain(
+            self.aliases
+                .iter()
+                .filter(|(name, _)| name == app)
+                .map(|(_, other)| other),
+        );
+        self.apps
+            .iter()
+            .any(|a| &a.id == app && a.running)
+            .then(|| ids.map(|id| format!("app:{}", id.as_str())).collect())
+    }
+
     fn background_support(&self) -> BackgroundSupport {
         match &self.live_background {
             Some(live) => live.lock().unwrap_or_else(PoisonError::into_inner).clone(),

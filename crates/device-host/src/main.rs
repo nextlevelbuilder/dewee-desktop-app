@@ -342,6 +342,10 @@ mod platform {
             each!(self, p => p.app_aliases(apps))
         }
 
+        fn app_identity(&self, app: &AppId) -> Option<Vec<String>> {
+            each!(self, p => p.app_identity(app))
+        }
+
         fn element_lanes(&self) -> Option<ElementLanes> {
             each!(self, p => p.element_lanes())
         }
@@ -669,6 +673,10 @@ mod platform {
 
         fn app_aliases(&self, apps: &[AppId]) -> Vec<Vec<AppId>> {
             self.provider.app_aliases(apps)
+        }
+
+        fn app_identity(&self, app: &AppId) -> Option<Vec<String>> {
+            self.provider.app_identity(app)
         }
 
         fn element_lanes(&self) -> Option<ElementLanes> {

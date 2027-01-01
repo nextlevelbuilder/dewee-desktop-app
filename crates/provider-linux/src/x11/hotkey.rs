@@ -68,6 +68,15 @@ impl fmt::Debug for StopHotkey {
     }
 }
 
+/// Marks the hotkey as no longer served when dropped.
+struct Ended(Arc<AtomicBool>);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 /// The keys of the hotkey as the key map has them now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Combination {
@@ -223,6 +232,8 @@ impl StopHotkey {
         let thread = std::thread::Builder::new()
             .name("dewee-stop-hotkey".into())
             .spawn(move || {
+                // However this thread ends, the hotkey is no longer served.
+                let _ended = Ended(Arc::clone(&thread_active));
                 // The server's time of the last press acted on: the grab and the raw
                 // events both tell of one press.
                 let mut last = None;
@@ -286,6 +297,12 @@ impl StopHotkey {
             quit,
             thread: Some(thread),
         })
+    }
+
+    /// Whether the hotkey is grabbed and served, to be read by an element lane: it turns
+    /// false when the grab is lost or its thread ends.
+    pub(super) fn active_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.active)
     }
 
     /// True while the hotkey is grabbed and served.
