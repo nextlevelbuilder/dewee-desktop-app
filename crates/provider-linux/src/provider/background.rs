@@ -381,9 +381,16 @@ impl<B: Backend> LinuxProvider<B> {
         self.may_change()?;
         let found = self.locate(app, handle)?;
         let a11y = self.accessibility()?;
-        elements::press(a11y.as_ref(), &found.tree, found.index, &found.node, || {
-            self.may_act_on(app)
-        })
+        let mut sent = false;
+        let result = elements::press(a11y.as_ref(), &found.tree, found.index, &found.node, || {
+            self.may_act_on(app)?;
+            sent = true;
+            Ok(())
+        });
+        if sent {
+            self.element_acted();
+        }
+        result
     }
 
     pub(super) fn set_one(
@@ -395,14 +402,23 @@ impl<B: Backend> LinuxProvider<B> {
         self.may_change()?;
         let found = self.locate(app, handle)?;
         let a11y = self.accessibility()?;
-        elements::set_value(
+        let mut sent = false;
+        let result = elements::set_value(
             a11y.as_ref(),
             &found.tree,
             found.index,
             &found.node,
             value,
-            || self.may_act_on(app),
-        )
+            || {
+                self.may_act_on(app)?;
+                sent = true;
+                Ok(())
+            },
+        );
+        if sent {
+            self.element_acted();
+        }
+        result
     }
 
     /// Whether the person is using `app`: it has the keyboard focus or holds an open menu,

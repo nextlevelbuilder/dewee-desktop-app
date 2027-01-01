@@ -86,7 +86,7 @@ pub(crate) struct TestBackend {
     pub(crate) activated: Vec<AppId>,
     pub(crate) opened: Vec<AppId>,
     pub(crate) raised: Vec<WindowId>,
-    slept: u64,
+    pub(crate) slept: u64,
     /// The accessibility bus, the focused app and the modal windows the element actions see.
     pub(crate) a11y: Option<std::sync::Arc<dyn crate::accessibility::Accessibility>>,
     pub(crate) focused: Option<crate::backend::FocusedApp>,
@@ -220,7 +220,12 @@ impl TestBackend {
 
     /// `run` happens `after_ms` of waiting after the `after_posts`th event was sent; at once
     /// when both have already passed.
-    fn later(&mut self, after_posts: usize, after_ms: u64, run: impl FnMut() + Send + 'static) {
+    pub(crate) fn later(
+        &mut self,
+        after_posts: usize,
+        after_ms: u64,
+        run: impl FnMut() + Send + 'static,
+    ) {
         self.scheduled.push(Scheduled {
             after_posts,
             after_ms,
@@ -251,6 +256,17 @@ impl TestBackend {
 }
 
 impl Backend for TestBackend {
+    fn element_backend(&self) -> Option<crate::backend::ElementBackend<Self>> {
+        let a11y = self.a11y.clone()?;
+        let (session, focused, cursor) = (self.session, self.focused.clone(), self.cursor);
+        Some(Box::new(move || {
+            let mut lane = TestBackend::new(session);
+            lane.a11y = Some(a11y.clone());
+            lane.focused = focused.clone();
+            lane.cursor = cursor;
+            Some(lane)
+        }))
+    }
     fn session(&self) -> SessionKind {
         self.session
     }

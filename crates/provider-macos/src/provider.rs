@@ -36,9 +36,10 @@ const DRAG_STEP_MS: u64 = 8;
 /// Longest single sleep of `observe.wait`, so a stop ends it early.
 const WAIT_SLICE_MS: u64 = 50;
 /// Pause after input that can move the focus into a password field (Tab or Return within a
-/// text; at the end of typing, a key, a click, a drag or bringing something forward): a
-/// program turns secure input on only once it has handled the input, and until then the
-/// text that follows would pass the check and be typed into that field.
+/// text; at the end of typing, a key, a click, a drag or bringing something forward; and
+/// after an element press or new value): a program turns secure input on only once it has
+/// handled the input, and until then the text that follows would pass the check and be typed
+/// into that field.
 const FOCUS_SETTLE_MS: u64 = 150;
 /// Pause between two pieces of typed text, so that a program that moves the focus by
 /// itself as text arrives has a moment to turn secure input on before the next check.

@@ -7,8 +7,8 @@ use crate::backend::{Backend, FocusedApp, SessionKind};
 use crate::provider::tests::{TestBackend, FIXTURE, OTHER};
 use crate::{LinuxProvider, ModalWindows};
 use dewee_desktop_control::{
-    AppId, BackgroundReason, DesktopProvider, ElementNode, ElementQuery, ElementRole, OsPoint,
-    ProviderError, WindowId, WindowInfo,
+    AppId, BackgroundReason, DesktopAction, DesktopProvider, ElementNode, ElementQuery,
+    ElementRole, FocusConstraint, OsPoint, ProviderError, WindowId, WindowInfo,
 };
 use dewee_device_broker::{Resolved, StopLane};
 use dewee_device_protocol::TargetId;
@@ -583,6 +583,121 @@ fn a_press_and_a_new_value_go_through_the_bus_and_touch_nothing_of_the_person_s(
     );
     assert_eq!(f.changes().len(), 3);
     untouched(&p);
+}
+
+/// The two changes an element action makes, on the fixture.
+fn act(p: &mut LinuxProvider<TestBackend>, value: bool) -> Result<(), ProviderError> {
+    let elements = find(p);
+    if value {
+        p.set_element_value(&app(FIXTURE), &named(&elements, "Title").handle, "x")
+    } else {
+        p.press_element(&app(FIXTURE), &named(&elements, "Save").handle)
+    }
+}
+
+/// The password field takes the focus, which the program says only `after_ms` of waiting
+/// from now.
+fn password_reported_after(p: &mut LinuxProvider<TestBackend>, f: &Fixture, after_ms: u64) {
+    let (bus, password) = (Arc::clone(&f.bus), f.password.clone());
+    p.backend_mut().later(0, after_ms, move || {
+        bus.state_on(&password, state::FOCUSED);
+    });
+}
+
+fn type_into(p: &mut LinuxProvider<TestBackend>, text: &str) -> Result<(), ProviderError> {
+    let action = DesktopAction::TypeText { text: text.into() };
+    p.perform(&action, &[], &FocusConstraint::Device)
+        .map(|_| ())
+}
+
+#[test]
+fn text_after_a_press_or_a_new_value_waits_for_a_password_field_reported_late() {
+    for value in [false, true] {
+        let f = fixture();
+        let mut p = f.provider();
+        act(&mut p, value).unwrap();
+        password_reported_after(&mut p, &f, 600);
+        assert_eq!(
+            type_into(&mut p, "secret"),
+            Err(ProviderError::SecureInput),
+            "{value}"
+        );
+        assert!(p.backend().posted.is_empty(), "{value}");
+    }
+}
+
+#[test]
+fn an_unanswered_press_is_waited_for_as_well() {
+    let f = fixture();
+    let mut p = f.provider();
+    f.bus.state().action_answer = Some(Err(A11yError::Failed));
+    assert_eq!(act(&mut p, false), Err(ProviderError::FailedAfterStart));
+    password_reported_after(&mut p, &f, 600);
+    assert_eq!(type_into(&mut p, "secret"), Err(ProviderError::SecureInput));
+    assert!(p.backend().posted.is_empty());
+}
+
+#[test]
+fn the_wait_for_what_a_press_opened_takes_none_of_the_time_to_answer() {
+    let f = fixture();
+    let mut p = f.provider();
+    act(&mut p, false).unwrap();
+    // The program answers again just after the wait.
+    f.bus.go_silent(":1.1");
+    let bus = Arc::clone(&f.bus);
+    p.backend_mut()
+        .later(0, 1_100, move || bus.answer_again(":1.1"));
+    type_into(&mut p, "a").unwrap();
+    assert_eq!(p.backend().posted.len(), 1);
+}
+
+/// How long typing `text` waited, once nothing sent before it is still waited for.
+fn waited_to_type(p: &mut LinuxProvider<TestBackend>, text: &str) -> u64 {
+    let before = p.backend().slept;
+    type_into(p, text).unwrap();
+    let waited = p.backend().slept - before;
+    p.perform(
+        &DesktopAction::Wait { ms: 2_000 },
+        &[],
+        &FocusConstraint::Device,
+    )
+    .unwrap();
+    waited
+}
+
+#[test]
+fn a_press_that_opened_nothing_is_waited_for_once_and_one_not_sent_not_at_all() {
+    let f = fixture();
+    let mut p = f.provider();
+    assert!(waited_to_type(&mut p, "a") < 1_000);
+
+    act(&mut p, false).unwrap();
+    assert!(waited_to_type(&mut p, "b") >= 1_000);
+    assert!(waited_to_type(&mut p, "c") < 1_000);
+
+    // Refused before it was sent: there is nothing to wait for.
+    let elements = find(&mut p);
+    let save = named(&elements, "Save").handle.clone();
+    p.backend_mut().locked = true;
+    assert_eq!(
+        p.press_element(&app(FIXTURE), &save),
+        Err(ProviderError::ScreenLocked)
+    );
+    p.backend_mut().locked = false;
+    assert!(waited_to_type(&mut p, "d") < 1_000);
+}
+
+#[test]
+fn what_an_element_lane_presses_is_waited_for_by_the_provider_that_types() {
+    let f = fixture();
+    let mut p = f.provider();
+    let save = named(&find(&mut p), "Save").handle.clone();
+    let lanes = p.element_lanes().unwrap();
+    let mut lane = (lanes.factory)(Arc::new(StopLane::new())).unwrap();
+    lane.press_element(&app(FIXTURE), &save).unwrap();
+    password_reported_after(&mut p, &f, 600);
+    assert_eq!(type_into(&mut p, "secret"), Err(ProviderError::SecureInput));
+    assert!(p.backend().posted.is_empty());
 }
 
 #[test]

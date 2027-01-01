@@ -8,6 +8,10 @@
 //! in a field that does not take that key as text, leaves the focus unknown: text is then
 //! refused until another element is reported, for up to [`FOCUS_HOLD_MS`].
 //!
+//! A background element press or new value can move the focus too, by what it opens. Where
+//! the focus was is not asked for it, as that would make an element lane wait on whichever
+//! program has the focus, so it is always given the whole [`FOCUS_MOVE_LIMIT_MS`].
+//!
 //! A program that publishes no tree cannot be asked, and is typed into. One that publishes
 //! a tree and does not answer is refused.
 
@@ -17,6 +21,7 @@ use crate::focused::{Focused, Scope, Search, Unreadable};
 use crate::ids::window_owner;
 use crate::keys;
 use dewee_desktop_control::{FocusConstraint, Key, NamedKey, OsPoint, ProviderError, WindowId};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Pause after input that can move the focus, before the first ask where it is.
 pub(super) const FOCUS_SETTLE_MS: u64 = 100;
@@ -85,6 +90,9 @@ pub(super) struct ClickTarget {
 pub(super) struct Focus {
     /// A move not yet settled.
     moved: Option<Move>,
+    /// When the latest element press or new value was sent, by this provider or one of its
+    /// element lanes.
+    pub(super) element_acted_at: Arc<Mutex<Option<u64>>>,
     /// Password fields clicked, one for each window: nothing is typed into such a window
     /// until a click elsewhere in it is seen to move the focus, or the person acts.
     password_clicks: Vec<PasswordClick>,
@@ -179,6 +187,29 @@ impl<B: Backend> LinuxProvider<B> {
             at_ms: self.backend.now_ms(),
             key,
         });
+    }
+
+    /// Remembers that an element was just pressed or given a new value.
+    pub(super) fn element_acted(&mut self) {
+        let now = self.backend.now_ms();
+        let at = &self.focus.element_acted_at;
+        *at.lock().unwrap_or_else(PoisonError::into_inner) = Some(now);
+    }
+
+    /// Gives what the latest element press or new value opened the time to take the focus
+    /// and be reported. False when a stop ended the wait.
+    fn wait_out_element_action(&mut self) -> bool {
+        let at = &self.focus.element_acted_at;
+        let Some(at_ms) = *at.lock().unwrap_or_else(PoisonError::into_inner) else {
+            return true;
+        };
+        while self.backend.now_ms().saturating_sub(at_ms) < FOCUS_MOVE_LIMIT_MS {
+            if self.interrupted() {
+                return false;
+            }
+            self.backend.sleep_ms(FOCUS_POLL_MS);
+        }
+        true
     }
 
     /// What a click at `at` is about to land on, asked before it is sent: after it, a page
@@ -294,6 +325,9 @@ impl<B: Backend> LinuxProvider<B> {
     /// where the focus is can be believed. `after_text` is true when text was typed before
     /// a Tab or Enter of the action running.
     pub(super) fn settle_focus(&mut self, after_text: bool) -> bool {
+        if !self.wait_out_element_action() {
+            return false;
+        }
         let Some(moved) = self.focus.moved.clone() else {
             return true;
         };
@@ -388,6 +422,9 @@ impl<B: Backend> LinuxProvider<B> {
         if !self.can_ask() {
             return Ok(());
         }
+        // Waited out first, so that it takes none of the time a program is given to answer.
+        // A stop that ends it is seen below.
+        self.wait_out_element_action();
         let deadline = self.backend.now_ms() + ANSWER_LIMIT_MS;
         loop {
             // Asked again after every pause: the wait must not outlast a stop, the person

@@ -845,16 +845,19 @@ impl<B: Backend> DesktopProvider for WinProvider<B> {
         let backend = self.backend.element_backend()?;
         let own = self.own.clone();
         let (secure, activating) = (self.secure.clone(), self.activating.clone());
+        let element_acted_at = self.focus.element_acted_at.clone();
         Some(ElementLanes {
             count: ELEMENT_LANES,
             factory: Arc::new(move |interrupt| {
                 let backend = backend().ok_or(ProviderError::UnsupportedEnvironment)?;
                 let mut lane = WinProvider::new(backend).interrupt_on(interrupt);
                 // The same processes are refused, a password field stays one and a control
-                // that came forward is not acted on again, on every lane.
+                // that came forward is not acted on again, on every lane. What a lane
+                // changes is waited for before this provider types.
                 lane.own = own.clone();
                 lane.secure = secure.clone();
                 lane.activating = activating.clone();
+                lane.focus.element_acted_at = element_acted_at.clone();
                 Ok(Box::new(lane) as Box<dyn DesktopProvider>)
             }),
         })

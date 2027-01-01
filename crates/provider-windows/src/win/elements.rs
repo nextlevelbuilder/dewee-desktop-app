@@ -8,6 +8,7 @@
 use super::password::automation;
 use super::shell;
 use crate::backend::{Control, ControlDetails, Press, Toggled, MAX_CONTROLS};
+use crate::once::made_once;
 use dewee_desktop_control::{ProviderError, WindowId};
 use dewee_provider_shared::OsRect;
 use std::cell::OnceCell;
@@ -36,11 +37,11 @@ const MAX_OWNERS: usize = 16;
 
 thread_local! {
     /// COM objects stay on the thread that made them.
-    static AUTOMATION: OnceCell<Option<IUIAutomation2>> = const { OnceCell::new() };
+    static AUTOMATION: OnceCell<IUIAutomation2> = const { OnceCell::new() };
 }
 
 fn with_automation<T>(f: impl FnOnce(&IUIAutomation2) -> Option<T>) -> Option<T> {
-    AUTOMATION.with(|cell| f(cell.get_or_init(automation).as_ref()?))
+    AUTOMATION.with(|cell| f(made_once(cell, automation)?))
 }
 
 pub(super) fn available() -> bool {

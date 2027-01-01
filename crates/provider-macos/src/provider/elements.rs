@@ -2,7 +2,7 @@
 //! with each, and what keeps a press or a new value away from the person, a modal dialog, a
 //! secure field and whatever replaced the element an agent saw.
 
-use super::{pick_window, MacProvider, SYSTEM_ALERTS};
+use super::{pick_window, MacProvider, FOCUS_SETTLE_MS, SYSTEM_ALERTS};
 use crate::ax::{AxFault, AxInfo, AxNode, AxTree, AxValue};
 use crate::backend::Backend;
 use dewee_desktop_control::{
@@ -1060,7 +1060,10 @@ impl<B: Backend> MacProvider<B> {
             .backend
             .accessibility()
             .ok_or(ProviderError::UnsupportedAction)?;
-        ax.press(element).map_err(effect_fault)
+        let result = ax.press(element).map_err(effect_fault);
+        // As after other input that can move the focus: what it opened may take it.
+        self.wait(FOCUS_SETTLE_MS);
+        result
     }
 
     pub(super) fn set_value_at(
@@ -1080,6 +1083,14 @@ impl<B: Backend> MacProvider<B> {
             return Err(ProviderError::UnsupportedAction);
         }
         self.may_act_on(app)?;
+        let result = self.replace_value(element, value);
+        // As for a press: the application may open something on the new value.
+        self.wait(FOCUS_SETTLE_MS);
+        result
+    }
+
+    /// Sets the value of `element` and reads it back.
+    fn replace_value(&mut self, element: AxNode, value: &str) -> Result<(), ProviderError> {
         let ax = self
             .backend
             .accessibility()
