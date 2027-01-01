@@ -605,6 +605,9 @@ impl<P: DesktopProvider> ControlSession<P> {
         let resource = &job.cmd.resource;
         match outcome? {
             ElementOutcome::Done => Ok(ActionOutput::Done),
+            ElementOutcome::Pictured(window, picture) => {
+                Ok(ActionOutput::WindowPicture { window, picture })
+            }
             ElementOutcome::Read(node) => {
                 let id = self.record_element(resource, &node, job.now_ms)?;
                 Ok(ActionOutput::Element(ElementView::of(id, &node)))
@@ -819,13 +822,13 @@ fn perform<P: DesktopProvider>(
 }
 
 /// JPEG qualities tried, at each width, for a capture over the size limit.
-const JPEG_QUALITIES: [u8; 3] = [80, 60, 40];
+pub(crate) const JPEG_QUALITIES: [u8; 3] = [80, 60, 40];
 /// Widths tried: the capture's own, then half of it, then a quarter.
 const CAPTURE_ROUNDS: u32 = 3;
 /// The most recaptures one command makes: every quality at every width.
 pub(crate) const MAX_RECAPTURES: usize = JPEG_QUALITIES.len() * CAPTURE_ROUNDS as usize;
 /// The narrowest capture tried before giving up.
-const MIN_CAPTURE_WIDTH: u32 = 160;
+pub(crate) const MIN_CAPTURE_WIDTH: u32 = 160;
 
 fn fits(frame: &Frame) -> bool {
     (1..=MAX_CAPTURE_IMAGE_BYTES).contains(&frame.data.len())

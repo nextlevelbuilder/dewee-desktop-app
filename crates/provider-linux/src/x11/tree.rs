@@ -115,7 +115,7 @@ impl Conn {
         self.property(window, self.atoms.WM_STATE).is_some()
     }
 
-    fn children(&self, window: Window) -> Option<(Window, Vec<Window>)> {
+    pub(super) fn children(&self, window: Window) -> Option<(Window, Vec<Window>)> {
         let tree = self.conn.query_tree(window).ok()?.reply().ok()?;
         Some((tree.parent, tree.children))
     }
@@ -170,6 +170,16 @@ impl Conn {
         let pid = owner_pid(&self.hostname, machine.as_deref(), res, claimed)?;
         let Process { start, app, .. } = identify(pid, boot)?;
         Some(Owner { pid, start, app })
+    }
+
+    /// The pid of whoever made `window`, inside another window: the server's where it has
+    /// X-Resource, else what the window claims.
+    pub(super) fn window_pid(&self, window: Window) -> Option<i32> {
+        if self.has_res {
+            return self.server_pid(window);
+        }
+        let pid = *self.property32(window, self.atoms._NET_WM_PID)?.first()?;
+        i32::try_from(pid).ok().filter(|p| *p > 0)
     }
 
     /// The pid of the local client that created `window`, as the X server knows it.
@@ -458,7 +468,7 @@ impl Conn {
             .unwrap_or_default()
     }
 
-    fn minimized(&self, w: Window) -> bool {
+    pub(super) fn minimized(&self, w: Window) -> bool {
         self.property32(w, self.atoms._NET_WM_STATE)
             .is_some_and(|s| s.contains(&self.atoms._NET_WM_STATE_HIDDEN))
     }

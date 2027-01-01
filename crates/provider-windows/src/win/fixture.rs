@@ -11,8 +11,12 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering}
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use windows::core::{w, Owned, PCWSTR};
-use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::Foundation::{
+    COLORREF, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
+use windows::Win32::Graphics::Gdi::{
+    CreateSolidBrush, GetDC, GetPixel, ReleaseDC, ScreenToClient, CLR_INVALID,
+};
 use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
@@ -25,16 +29,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetDlgItem,
     GetForegroundWindow, GetGUIThreadInfo, GetWindow, GetWindowRect, GetWindowTextLengthW,
     GetWindowTextW, PeekMessageW, PostMessageW, RegisterClassW, SendMessageTimeoutW, SendMessageW,
-    SetForegroundWindow, SetTimer, SetWindowTextW, ShowWindow, SystemParametersInfoW,
-    TranslateMessage, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON,
-    BS_PUSHBUTTON, CS_DBLCLKS, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_PASSWORD,
-    ES_WANTRETURN, GUITHREADINFO, GW_OWNER, HMENU, MSG, PM_REMOVE, SMTO_ABORTIFHUNG,
-    SPI_GETFOREGROUNDLOCKTIMEOUT, SPI_SETFOREGROUNDLOCKTIMEOUT, SW_SHOW,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATEAPP, WM_CLOSE,
+    SetForegroundWindow, SetTimer, SetWindowDisplayAffinity, SetWindowTextW, ShowWindow,
+    ShowWindowAsync, SystemParametersInfoW, TranslateMessage, BM_GETCHECK, BM_SETCHECK, BN_CLICKED,
+    BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, BS_PUSHBUTTON, CS_DBLCLKS, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
+    ES_MULTILINE, ES_PASSWORD, ES_WANTRETURN, GUITHREADINFO, GW_OWNER, HMENU, MSG, PM_REMOVE,
+    SMTO_ABORTIFHUNG, SPI_GETFOREGROUNDLOCKTIMEOUT, SPI_SETFOREGROUNDLOCKTIMEOUT, SW_SHOW,
+    SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATEAPP, WM_CLOSE,
     WM_COMMAND, WM_GETTEXT, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK,
     WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_SETFOCUS, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_DISABLED, WS_EX_TOPMOST,
-    WS_GROUP, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU, WS_VISIBLE, WS_VSCROLL,
+    WM_SETFOCUS, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_DISABLED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_GROUP, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    WS_SYSMENU, WS_VISIBLE, WS_VSCROLL,
 };
 
 /// The control id of the text field.
@@ -459,10 +465,14 @@ pub mod background {
     pub const ASK: u32 = 0x8002;
     /// Asks the window to come to the front, as when the person picks it.
     pub const COME_FORWARD: u32 = 0x8003;
+    /// Asks the window to keep itself out of screen captures.
+    pub const PROTECT: u32 = 0x8004;
+    /// Asks the window to let itself be captured again.
+    pub const UNPROTECT: u32 = 0x8005;
     /// Holds the window's thread for as many seconds as the message's value says.
-    pub const HANG: u32 = 0x8004;
+    pub const HANG: u32 = 0x8006;
     /// Adds as many push buttons as the message's value says.
-    pub const BULK: u32 = 0x8005;
+    pub const BULK: u32 = 0x8007;
 }
 
 static CLICKS: AtomicU32 = AtomicU32::new(0);
@@ -586,6 +596,15 @@ unsafe extern "system" fn background_procedure(
         background::ASK => open_dialog(window),
         background::HANG => std::thread::sleep(Duration::from_secs(wparam.0 as u64)),
         background::BULK => add_buttons(window, wparam.0),
+        background::PROTECT | background::UNPROTECT => {
+            let affinity = if message == background::PROTECT {
+                WDA_EXCLUDEFROMCAPTURE
+            } else {
+                WDA_NONE
+            };
+            // SAFETY: this thread's own window.
+            let _ = unsafe { SetWindowDisplayAffinity(window, affinity) };
+        }
         background::COME_FORWARD => {
             // SAFETY: this thread's own window.
             let _ = unsafe { SetForegroundWindow(window) };
@@ -751,6 +770,105 @@ pub fn run_background_fixture() -> bool {
     });
     run_until(&done);
     true
+}
+
+/// The colour of the cover fixture's window, as (red, green, blue): what no picture of
+/// another application's window may show.
+pub const COVER_COLOUR: (u8, u8, u8) = (0xff, 0x8c, 0x00);
+
+unsafe extern "system" fn cover_procedure(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // SAFETY: passes on exactly what this procedure received.
+    unsafe { DefWindowProcW(window, message, wparam, lparam) }
+}
+
+/// Runs the cover fixture: a window of one colour of its own, over everything at
+/// `x,y,width,height` without taking the focus, or, when `parent` names a window, inside
+/// that window of another program. It prints its window handle and ends when its input
+/// closes.
+pub fn run_cover_fixture(rect: [i32; 4], parent: u32) -> bool {
+    dpi_aware();
+    let class = w!("dewee-selftest-cover");
+    // SAFETY: a null name asks for this executable's own module handle.
+    let Ok(module) = (unsafe { GetModuleHandleW(None) }) else {
+        return false;
+    };
+    let (red, green, blue) = COVER_COLOUR;
+    let colour = u32::from(red) | u32::from(green) << 8 | u32::from(blue) << 16;
+    let definition = WNDCLASSW {
+        lpfnWndProc: Some(cover_procedure),
+        hInstance: HINSTANCE(module.0),
+        lpszClassName: class,
+        // SAFETY: a brush of a plain colour, kept as long as the program.
+        hbrBackground: unsafe { CreateSolidBrush(COLORREF(colour)) },
+        ..Default::default()
+    };
+    // SAFETY: the structure is initialised and its procedure lives as long as the program.
+    unsafe { RegisterClassW(&definition) };
+    let parent = (parent != 0).then(|| super::shell::handle(parent));
+    let (style, ex) = if parent.is_some() {
+        (WS_CHILD | WS_VISIBLE, WINDOW_EX_STYLE(0))
+    } else {
+        (
+            WS_POPUP,
+            WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+        )
+    };
+    let Some(window) = create(class, w!("dewee cover"), style, ex, rect, parent, 0) else {
+        return false;
+    };
+    // SAFETY: a window this thread just made.
+    let _ = unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
+    println!("window={}", super::shell::number(window));
+    let done = Arc::new(AtomicBool::new(false));
+    let closed = Arc::clone(&done);
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+        closed.store(true, Ordering::SeqCst);
+    });
+    run_until(&done);
+    true
+}
+
+/// The visible frame of the window `handle`, as `[x, y, width, height]`.
+pub fn window_frame(handle: u32) -> Option<[i32; 4]> {
+    dpi_aware();
+    let r = super::shell::frame_of(super::shell::handle(handle))?;
+    Some([r.left, r.top, r.right - r.left, r.bottom - r.top])
+}
+
+/// The colour the screen shows at `(x, y)`, as (red, green, blue).
+pub fn screen_colour(x: i32, y: i32) -> Option<(u8, u8, u8)> {
+    dpi_aware();
+    // SAFETY: the DC of the whole virtual screen, released below.
+    let screen = unsafe { GetDC(None) };
+    if screen.is_invalid() {
+        return None;
+    }
+    // SAFETY: a query on a valid device context.
+    let colour = unsafe { GetPixel(screen, x, y) }.0;
+    // SAFETY: the DC taken above.
+    unsafe { ReleaseDC(None, screen) };
+    (colour != CLR_INVALID).then(|| {
+        let byte = |shift: u32| (colour >> shift) as u8;
+        (byte(0), byte(8), byte(16))
+    })
+}
+
+/// Minimises the window `handle`, or puts it back, without giving it the focus.
+pub fn set_minimized(handle: u32, minimized: bool) {
+    let window = super::shell::handle(handle);
+    let show = if minimized {
+        SW_SHOWMINNOACTIVE
+    } else {
+        SW_SHOWNOACTIVATE
+    };
+    // SAFETY: accepts any handle value.
+    let _ = unsafe { ShowWindowAsync(window, show) };
 }
 
 /// The text of control `id` of the window `handle`, of another process too.

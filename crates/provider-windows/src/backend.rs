@@ -5,6 +5,7 @@
 //! Coordinates are physical pixels of the virtual screen (the backend is per-monitor DPI
 //! aware), origin at the top-left of the primary display, so a display's scale factor is 1.
 
+use crate::image::Rgb;
 use dewee_desktop_control::{
     AppId, AppInfo, DisplayInfo, ImageFormat, OsPoint, ProviderError, TakeoverSupport, WindowId,
     WindowInfo,
@@ -319,6 +320,11 @@ pub trait Backend: 'static {
     fn human_input_mark(&self) -> Option<u64>;
     /// Captures and encodes an image. No effect on the desktop.
     fn capture(&mut self, request: &CaptureRequest) -> Result<Vec<u8>, ProviderError>;
+    /// The pixels of the listed window `handle`, as the window draws itself whatever covers
+    /// it, never cut out of the screen, with what another program drew inside it black.
+    /// [`ProviderError::TargetGone`] for a window that hangs, keeps itself out of captures
+    /// or draws nothing. No effect on the desktop.
+    fn picture_window(&mut self, handle: u32) -> Result<Rgb, ProviderError>;
     /// Sends one input event.
     fn send(&mut self, event: &InputEvent) -> Result<(), ProviderError>;
     /// The clipboard's plain text, if it holds any.

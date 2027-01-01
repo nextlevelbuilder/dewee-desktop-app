@@ -698,6 +698,15 @@ impl Tree {
         !self.nodes.is_empty()
     }
 
+    /// Each window of the tree, under its [`window_id`] and the name the application gives
+    /// it.
+    pub fn windows(&self, boot: &str) -> Vec<(WindowId, String)> {
+        (0..self.nodes.len())
+            .filter(|i| self.nodes[*i].top == *i)
+            .filter_map(|i| Some((self.window(i, boot)?, self.nodes[i].info.name.clone())))
+            .collect()
+    }
+
     /// Which nodes a modal dialog or sheet leaves reachable. A modal object's own subtree is
     /// reachable; everything else is blocked. With several modal objects, only one inside
     /// all the others is known to be on top; otherwise nothing is reachable. A modal window

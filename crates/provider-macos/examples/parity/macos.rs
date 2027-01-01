@@ -240,6 +240,9 @@ fn main_menu(app: &NSApplication) {
 /// The child run: one window of `kind`, answering JSON-line commands on standard input
 /// until it closes.
 pub(crate) fn fixture(kind: &str) -> ExitCode {
+    if kind == elements::COVER_ROLE {
+        return elements::cover_fixture();
+    }
     if kind == elements::ROLE {
         return elements::fixture();
     }
@@ -738,6 +741,20 @@ impl Backend for Tap {
 
     fn capture(&mut self, request: &CaptureRequest) -> Result<Vec<u8>, ProviderError> {
         timed(&self.log, "capture", || self.inner.capture(request))
+    }
+
+    fn pictures_windows(&self) -> bool {
+        self.inner.pictures_windows()
+    }
+
+    fn process_start(&self, pid: i32) -> Option<u64> {
+        self.inner.process_start(pid)
+    }
+
+    fn picture_window(&mut self, request: &CaptureRequest) -> Result<Vec<u8>, ProviderError> {
+        timed(&self.log, "picture_window", || {
+            self.inner.picture_window(request)
+        })
     }
 
     fn app_pid(&self, app: &AppId) -> Option<i32> {

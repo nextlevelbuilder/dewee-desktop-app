@@ -229,6 +229,40 @@ impl Shell {
         })
     }
 
+    /// Whether `child`, a window inside `window`, is drawn by `window`'s application: by
+    /// its process, the frame hosting it, a process it started (such as its web engine) or
+    /// another process of the same executable.
+    pub(super) fn belongs(&self, child: HWND, window: HWND) -> bool {
+        let (Some(app), Some(mut pid)) = (app_process(window), process_of(child)) else {
+            return false;
+        };
+        let name = |pid: i32| self.processes.get(&pid).map(|(_, name)| name.as_str());
+        if pid == app || process_of(window) == Some(pid) {
+            return true;
+        }
+        if name(pid).is_some() && name(pid) == name(app) {
+            return true;
+        }
+        for _ in 0..16 {
+            let Some(parent) = self.processes.get(&pid).map(|(parent, _)| *parent) else {
+                return false;
+            };
+            // A parent id outlives its process and may name a later one: that one started
+            // after its supposed child.
+            let older = process::started_secs(parent)
+                .zip(process::started_secs(pid))
+                .is_some_and(|(parent, child)| parent <= child);
+            if !older {
+                return false;
+            }
+            if parent == app {
+                return true;
+            }
+            pid = parent;
+        }
+        false
+    }
+
     /// The app of process `pid`.
     pub(super) fn app_of(&self, pid: i32) -> Option<AppId> {
         self.identity(pid).map(|(app, _)| app)

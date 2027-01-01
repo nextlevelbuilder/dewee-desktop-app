@@ -27,8 +27,9 @@ A command runs only with all of: a broker built with `staging-build` (beta build
 | Grants limited to one app or window | Yes | Yes | Yes | No, whole computer only | Yes |
 | Picked folder: list, read, write (each write approved) | Yes | Yes | Yes | Yes | No |
 | Background element actions (find, read, press, set value) | Yes, through Accessibility | Classic Win32 controls only | Yes, through AT-SPI | Yes, through AT-SPI | Offered through AT-SPI; no test runs it |
+| Background picture of one window of the granted app (own consent) | Yes, macOS 14.2 and later | Yes, unless the broker is elevated | Yes, needs the Composite extension | No | Offered as X11; no test runs it |
 
-Background element actions leave the pointer, keyboard, focus and clipboard alone. A computer runs one at a time and the Gateway queues the rest. Without the stop shortcut, Windows and Linux offer only find and read. Toolkits each system can and cannot reach are listed under [Background element actions](COMPUTER-USE.md#background-element-actions).
+Background element actions leave the pointer, keyboard, focus and clipboard alone. A computer runs one at a time and the Gateway queues the rest. Without the stop shortcut, Windows and Linux offer only find, read and the window picture. Toolkits each system can and cannot reach are listed under [Background element actions](COMPUTER-USE.md#background-element-actions).
 
 ## Stopping and protections
 

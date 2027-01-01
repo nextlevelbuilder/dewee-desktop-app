@@ -201,7 +201,9 @@ impl ApprovalPreview {
                         ..Self::default()
                     }
                 }
-                ElementAction::Find { .. } | ElementAction::Read { .. } => Self::default(),
+                ElementAction::Find { .. }
+                | ElementAction::Read { .. }
+                | ElementAction::Capture { .. } => Self::default(),
             });
         }
         DesktopAction::parse(&cmd.action, &cmd.args).ok()?;

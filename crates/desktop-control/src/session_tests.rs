@@ -1381,6 +1381,74 @@ fn dropping_the_session_releases_held_input() {
         fn info(&self) -> crate::ProviderInfo {
             self.1.info()
         }
+        fn background_support(&self) -> crate::BackgroundSupport {
+            self.1.background_support()
+        }
+        fn preflight_elements(&mut self, app: &AppId) -> Result<(), ProviderError> {
+            self.1.preflight_elements(app)
+        }
+        fn find_elements(
+            &mut self,
+            app: &AppId,
+            query: &crate::ElementQuery,
+        ) -> Result<crate::FoundElements, ProviderError> {
+            self.1.find_elements(app, query)
+        }
+        fn read_element(
+            &mut self,
+            app: &AppId,
+            handle: &crate::ElementHandle,
+        ) -> Result<crate::ElementNode, ProviderError> {
+            self.1.read_element(app, handle)
+        }
+        fn press_element(
+            &mut self,
+            app: &AppId,
+            handle: &crate::ElementHandle,
+        ) -> Result<(), ProviderError> {
+            self.1.press_element(app, handle)
+        }
+        fn set_element_value(
+            &mut self,
+            app: &AppId,
+            handle: &crate::ElementHandle,
+            value: &str,
+        ) -> Result<(), ProviderError> {
+            self.1.set_element_value(app, handle, value)
+        }
+        fn person_using(&mut self, app: &AppId) -> bool {
+            self.1.person_using(app)
+        }
+        fn app_aliases(&self, apps: &[AppId]) -> Vec<Vec<AppId>> {
+            self.1.app_aliases(apps)
+        }
+        fn app_identity(&self, app: &AppId) -> Option<Vec<String>> {
+            self.1.app_identity(app)
+        }
+        fn window_document(&self, app: &AppId, window: &crate::WindowId) -> Option<String> {
+            self.1.window_document(app, window)
+        }
+        fn element_lanes(&self) -> Option<crate::ElementLanes> {
+            self.1.element_lanes()
+        }
+        fn bind_window(
+            &mut self,
+            app: &AppId,
+            window: &crate::WindowId,
+        ) -> Result<crate::WindowBinding, ProviderError> {
+            self.1.bind_window(app, window)
+        }
+        fn picture_window(
+            &mut self,
+            app: &AppId,
+            binding: &crate::WindowBinding,
+            max_width: Option<u32>,
+            format: crate::ImageFormat,
+            quality: u8,
+        ) -> Result<crate::Picture, ProviderError> {
+            self.1
+                .picture_window(app, binding, max_width, format, quality)
+        }
         fn preflight(&mut self, a: &DesktopAction) -> Result<(), ProviderError> {
             self.1.preflight(a)
         }

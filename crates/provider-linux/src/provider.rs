@@ -10,8 +10,8 @@ use crate::keys;
 use dewee_desktop_control::{
     ActionOutput, AppId, BackgroundSupport, Button, CaptureTarget, DesktopAction, DesktopProvider,
     DisplayInfo, ElementHandle, ElementLanes, ElementNode, ElementQuery, FocusConstraint,
-    FoundElements, Frame, ImageFormat, Key, Modifier, OsPoint, Permission, ProviderError,
-    ProviderInfo, Region, WindowId, WindowInfo,
+    FoundElements, Frame, ImageFormat, Key, Modifier, OsPoint, Permission, Picture, ProviderError,
+    ProviderInfo, Region, WindowBinding, WindowId, WindowInfo,
 };
 use dewee_device_broker::{LaneState, Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
@@ -700,6 +700,11 @@ impl<B: Backend> DesktopProvider for LinuxProvider<B> {
         self.identity(app)
     }
 
+    /// No system interface used here says which document a window shows.
+    fn window_document(&self, _app: &AppId, _window: &WindowId) -> Option<String> {
+        None
+    }
+
     fn element_lanes(&self) -> Option<ElementLanes> {
         let backend = self.backend.element_backend()?;
         let (own, secure) = (self.own.clone(), self.secure.clone());
@@ -752,6 +757,34 @@ impl<B: Backend> DesktopProvider for LinuxProvider<B> {
 
     fn person_using(&mut self, app: &AppId) -> bool {
         self.person_on(app)
+    }
+
+    fn bind_window(
+        &mut self,
+        app: &AppId,
+        window: &WindowId,
+    ) -> Result<WindowBinding, ProviderError> {
+        self.bind_picture(app, window)
+    }
+
+    fn picture_window(
+        &mut self,
+        _app: &AppId,
+        binding: &WindowBinding,
+        max_width: Option<u32>,
+        format: ImageFormat,
+        quality: u8,
+    ) -> Result<Picture, ProviderError> {
+        let image = self.backend.picture_window(binding)?;
+        let width = max_width.map_or(image.width, |max| image.width.min(max.max(1)));
+        let height = u64::from(image.height) * u64::from(width) / u64::from(image.width.max(1));
+        let height = u32::try_from(height.max(1)).map_err(|_| ProviderError::CaptureTooLarge)?;
+        Ok(Picture {
+            format,
+            data: image.scaled(width, height).encode(format, quality)?,
+            width,
+            height,
+        })
     }
 
     fn preflight(&mut self, action: &DesktopAction) -> Result<(), ProviderError> {

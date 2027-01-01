@@ -11,6 +11,7 @@ mod capture;
 mod clipboard;
 mod hotkey;
 mod input;
+mod picture;
 mod ping;
 mod spare;
 mod takeover;
@@ -26,10 +27,11 @@ use crate::backend::{
     MouseButton, SessionKind,
 };
 use crate::backend::{DesktopFacts, FocusedApp, ModalWindows};
+use crate::image::Rgb;
 pub use crate::names::SECURE_OWNERS;
 use crate::names::{DesktopEntry, RunningApp};
 use dewee_desktop_control::{
-    AppId, AppInfo, DisplayInfo, OsPoint, ProviderError, TakeoverSupport, WindowInfo,
+    AppId, AppInfo, DisplayInfo, OsPoint, ProviderError, TakeoverSupport, WindowBinding, WindowInfo,
 };
 use dewee_provider_shared::Keeper;
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,8 +39,9 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use x11rb::connection::{Connection, RequestConnection};
+use x11rb::protocol::composite::ConnectionExt as _;
 use x11rb::protocol::xproto::{ConnectionExt as _, Window};
-use x11rb::protocol::{res, screensaver, shape, xtest};
+use x11rb::protocol::{composite, res, screensaver, shape, xtest};
 use x11rb::rust_connection::RustConnection;
 
 x11rb::atom_manager! {
@@ -108,6 +111,8 @@ pub(crate) struct Conn {
     has_shape: bool,
     has_res: bool,
     has_screensaver: bool,
+    /// Composite 0.2 or later, which names a window's own backing pixmap.
+    has_composite: bool,
 }
 
 impl fmt::Debug for Conn {
@@ -138,6 +143,12 @@ impl Conn {
         let has_shape = has(shape::X11_EXTENSION_NAME)?;
         let has_res = has(res::X11_EXTENSION_NAME)?;
         let has_screensaver = has(screensaver::X11_EXTENSION_NAME)?;
+        let has_composite = has(composite::X11_EXTENSION_NAME)?
+            && conn
+                .composite_query_version(0, 4)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .is_some_and(|v| (v.major_version, v.minor_version) >= (0, 2));
         if !has(xtest::X11_EXTENSION_NAME)? {
             return Err(X11Error::NoXTest);
         }
@@ -157,6 +168,7 @@ impl Conn {
             has_shape,
             has_res,
             has_screensaver,
+            has_composite,
         })
     }
 
@@ -365,6 +377,25 @@ impl Backend for X11System {
 
     fn capture(&mut self, request: &CaptureRequest) -> Result<Vec<u8>, ProviderError> {
         self.conn.capture(request)
+    }
+
+    fn pictures_windows(&self) -> bool {
+        self.conn.has_composite
+    }
+
+    fn bind_window(&self, window: &WindowInfo) -> Result<WindowBinding, ProviderError> {
+        let xid = crate::ids::window_xid(&window.id).ok_or(ProviderError::TargetGone)?;
+        let binding = self.conn.bind_picture(xid)?;
+        // The window is still the one that id named: a reused id of another process is not.
+        let owner = crate::ids::window_owner(&window.id).ok_or(ProviderError::TargetGone)?;
+        if u32::try_from(owner.pid) != Ok(binding.pid) || owner.start != binding.started {
+            return Err(ProviderError::TargetGone);
+        }
+        Ok(binding)
+    }
+
+    fn picture_window(&mut self, binding: &WindowBinding) -> Result<Rgb, ProviderError> {
+        self.conn.picture(binding)
     }
 
     fn key_grabbed_elsewhere(&self, key: Keysym, held: &[Keysym]) -> bool {

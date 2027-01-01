@@ -118,6 +118,28 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- sh -c
           'openbox >/dev/null 2>&1 & sleep 2;
           exec target/debug/examples/selftest-linux'
+      # elements.capture on a GTK window another program covers with a colour of its own:
+      # none of it may be in the picture. With and without a compositing manager, which
+      # decides where the window's pixels are read from.
+      - name: The picture of one covered window, without and with a compositor
+        if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
+        working-directory: crates
+        timeout-minutes: 10
+        env:
+          DEWEE_SELFTEST: "1"
+          DEWEE_SELFTEST_PICTURE: "1"
+          DEWEE_SELFTEST_PYTHON: /usr/bin/python3
+          XDG_SESSION_TYPE: x11
+        run: |
+          status=0
+          for compositor in none picom; do
+            start='openbox >/dev/null 2>&1 &'
+            if [ "$compositor" = picom ]; then start="$start picom --backend xrender >/dev/null 2>&1 &"; fi
+            DEWEE_SELFTEST_REPORT="${{ runner.temp }}/computer-use-linux-picture-$compositor.md" \
+              xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- sh -c \
+              "$start sleep 2; exec target/debug/examples/selftest-linux" || status=1
+          done
+          exit $status
       # Element actions on two applications at once, through the broker's own loop: one that
       # hangs holds up no other, the person is not disturbed, and the stop ends both.
       - name: Element lanes on two applications
@@ -137,7 +159,7 @@ jobs:
       - name: Summary
         if: ${{ !cancelled() }}
         run: |
-          for report in computer-use-linux.md computer-use-linux-revoke.md computer-use-linux-elements.md computer-use-linux-lanes.md; do
+          for report in computer-use-linux.md computer-use-linux-revoke.md computer-use-linux-elements.md computer-use-linux-lanes.md computer-use-linux-picture-none.md computer-use-linux-picture-picom.md; do
             if [ -f "$RUNNER_TEMP/$report" ]; then
               cat "$RUNNER_TEMP/$report" >> "$GITHUB_STEP_SUMMARY"
             else
@@ -153,6 +175,8 @@ jobs:
             ${{ runner.temp }}/computer-use-linux-revoke.md
             ${{ runner.temp }}/computer-use-linux-elements.md
             ${{ runner.temp }}/computer-use-linux-lanes.md
+            ${{ runner.temp }}/computer-use-linux-picture-none.md
+            ${{ runner.temp }}/computer-use-linux-picture-picom.md
           if-no-files-found: ignore
 
   macos:
@@ -228,6 +252,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           grep -F "| PASS | elements: the person's desktop |" "$RUNNER_TEMP/computer-use-macos.md"
+          grep -F "| PASS | elements.capture: a covered window |" "$RUNNER_TEMP/computer-use-macos.md"
 
   # The broker as this change builds it, the way the release does: on Ubuntu 24.04.
   broker:

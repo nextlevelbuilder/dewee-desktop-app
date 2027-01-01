@@ -11,7 +11,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { startBroker } from "./lib/broker.mjs";
 import { SCREEN, startDesktop } from "./lib/desktop.mjs";
-import { colours, removeSecrets } from "./lib/evidence.mjs";
+import { colours, palette, removeSecrets } from "./lib/evidence.mjs";
 import { startGateway } from "./lib/gateway.mjs";
 import { startGtkApp } from "./lib/gtk.mjs";
 import { startStubModel } from "./lib/stub-llm.mjs";
@@ -814,6 +814,66 @@ try {
     },
     { needs: [looked] },
   );
+
+  const pictured = "elements: a covered window is pictured in the background, under its own consent";
+  if (readFileSync(`${out}/broker.log`, "utf8").includes("declaring again without window pictures")) {
+    gap(pictured, "this Gateway does not know elements.capture, so the broker did not offer it");
+  } else {
+    await check(
+      pictured,
+      async () => {
+        const title = "Dewee e2e picture";
+        const at = { env: desktop.env, x: 860, y: 40 };
+        const apps = [await startGtkApp({ ...at, log: `${out}/gtk-picture.log`, title })];
+        try {
+          await desktop.x("mousemove", "5", "5");
+          await desktop.x("windowactivate", "--sync", desktop.window);
+          await sleep(2_500);
+          sessionKey = "";
+          const windows = computer("windows.list");
+          await ask(windows);
+          const listed = (await chat([windows, { text: "ok" }])).answers.at(-1);
+          const window = listed.body?.output?.windows?.find((w) => w.title === title);
+          assert(window, `the window is not listed: ${describe(listed)}`);
+          const element = (action, args) => computer(action, args, { resource: `app:${window.app_id}` });
+          const search = element("elements.find", { role: "textfield", name: "Title" });
+          const covers = (g, p) => g.resource === p.resource && p.actions.every((a) => g.actions.includes(a));
+          const looking = await ask(search, { live: covers });
+          assert(!looking.actions.includes("elements.capture"), `a search asked for pictures: ${looking.actions}`);
+          const found = (await chat([search, { text: "ok" }])).answers.at(-1);
+          const windowId = found.body?.output?.elements?.[0]?.window_id;
+          assert(windowId, `nothing found: ${describe(found)}`);
+
+          // The grant that only looks at elements takes no picture: the person is asked again.
+          const picture = element("elements.capture", { window_id: windowId });
+          const asked = await ask(picture, { live: covers });
+          assert(asked.actions.includes("elements.capture"), `asked for ${asked.actions}`);
+
+          // Another program's window over it, in a colour of its own.
+          apps.push(await startGtkApp({ ...at, log: `${out}/gtk-cover.log`, title: "Dewee e2e cover", role: "cover" }));
+          await sleep(1_500);
+          const person = async () => ({ focused: await desktop.focused(), pointer: await desktop.pointer(), typed: desktop.typed() });
+          const before = await person();
+          const reply = (await chat([picture, { text: "I see it." }])).answers.at(-1);
+          assert(reply.body?.status === "succeeded" && reply.path, `picture: ${describe(reply)}`);
+          assert(!reply.body.output?.capture_id, "a window picture has a capture_id to point into");
+          const png = await gateway.readFile(reply.path);
+          assert(png.subarray(1, 4).toString() === "PNG", "the picture is not a PNG");
+          writeFileSync(`${out}/window-picture.png`, png);
+          const seen = palette(png, Infinity);
+          assert(seen.size > 1, "the picture is one flat colour");
+          assert(!seen.has(0xff8c00), "the picture holds the window that covers it");
+          const after = await person();
+          assert(JSON.stringify(after) === JSON.stringify(before), `the person was disturbed: ${JSON.stringify({ before, after })}`);
+          const size = `${png.readUInt32BE(16)}x${png.readUInt32BE(20)}`;
+          return `${window.app_id}: ${size}, none of the covering window's colour; asked again for pictures`;
+        } finally {
+          for (const app of apps.reverse()) await app.close();
+        }
+      },
+      { needs: [looked] },
+    );
+  }
 
   await check(
     "elements: two sessions act on two applications at once",

@@ -4,7 +4,7 @@
 use super::*;
 use crate::backend::{Control, ControlDetails, PersonRecent, Press, Toggled};
 use dewee_desktop_control::{
-    BackgroundReason, ElementHandle, ElementNode, ElementQuery, ElementRole,
+    BackgroundReason, ElementHandle, ElementNode, ElementQuery, ElementRole, ImageFormat,
 };
 use dewee_provider_shared::OsRect;
 use std::cell::{Cell, RefCell};
@@ -445,7 +445,8 @@ fn support_is_declared_as_it_is() {
             "elements.find",
             "elements.read",
             "elements.press",
-            "elements.set_value"
+            "elements.set_value",
+            "elements.capture"
         ]
     );
     assert_eq!(support.os_build.as_deref(), Some("26100.1"));
@@ -453,7 +454,7 @@ fn support_is_declared_as_it_is() {
     let mut p = background(|b| b.hotkey_armed = false);
     assert_eq!(
         p.background_support().actions,
-        ["elements.find", "elements.read"]
+        ["elements.find", "elements.read", "elements.capture"]
     );
     let apply = handle(&mut p, "Apply");
     assert_eq!(
@@ -594,4 +595,86 @@ fn an_application_is_named_by_its_executable_and_the_processes_of_its_windows() 
         Some(vec![format!("app:{EDITOR}"), format!("pid:{EDITOR_PID}")])
     );
     assert_eq!(p.app_identity(&AppId::new("gone.exe").unwrap()), None);
+}
+
+/// An elevated broker offers no picture at all.
+#[test]
+fn an_elevated_broker_takes_no_picture() {
+    let p = background(|b| b.broker_elevated = true);
+    assert_eq!(
+        p.background_support().actions,
+        ["elements.find", "elements.read"]
+    );
+}
+
+#[test]
+fn a_picture_is_of_one_window_of_the_application_and_scaled_as_asked() {
+    let mut p = background(|_| {});
+    let editor = app();
+    let window = crate::window_id(10, EDITOR_PID, 1_700_000_000).unwrap();
+    let bound = p.bind_window(&editor, &window).unwrap();
+    assert_eq!(
+        (bound.pid, bound.started, bound.handle),
+        (u32::try_from(EDITOR_PID).unwrap(), 1_700_000_000, 10)
+    );
+    let picture = p
+        .picture_window(&editor, &bound, Some(4), ImageFormat::Png, 80)
+        .unwrap();
+    assert_eq!((picture.width, picture.height), (4, 2));
+    assert!(picture.data.starts_with(&[0x89, b'P', b'N', b'G']));
+    assert_eq!(p.backend.pictured, [10]);
+    // Nothing of the person's was touched.
+    assert!(p.backend.sent.is_empty() && p.backend.raised.is_empty());
+    assert_eq!(p.backend.clipboard, None);
+}
+
+#[test]
+fn a_picture_is_refused_of_anything_but_a_live_window_of_the_application() {
+    let editor = app();
+    let window = crate::window_id(10, EDITOR_PID, 1_700_000_000).unwrap();
+    for (set, error) in [
+        (
+            (|b: &mut TestBackend| b.desktop = Desktop::Locked) as fn(&mut TestBackend),
+            ProviderError::ScreenLocked,
+        ),
+        (|b| b.prompt = true, ProviderError::PermissionPrompt),
+        (|b| b.elevated = vec![EDITOR_PID], ProviderError::TargetGone),
+        (|b| b.owned_by = Some(APP_PID), ProviderError::OwnWindow),
+        (
+            |b| b.broker_elevated = true,
+            ProviderError::UnsupportedEnvironment,
+        ),
+        (|b| b.windows[0].minimized = true, ProviderError::TargetGone),
+    ] {
+        let mut p = background(set);
+        assert_eq!(p.bind_window(&editor, &window), Err(error));
+    }
+
+    let mut p = background(|_| {});
+    // Another application's window, and a handle the system gave to a later process.
+    for other in [
+        crate::window_id(20, OTHER_PID, 1_700_000_000).unwrap(),
+        crate::window_id(10, EDITOR_PID, 1_700_000_001).unwrap(),
+    ] {
+        assert_eq!(
+            p.bind_window(&editor, &other),
+            Err(ProviderError::TargetGone)
+        );
+    }
+    // The window the binding named is gone by the time the picture is taken.
+    let bound = p.bind_window(&editor, &window).unwrap();
+    p.backend.windows[0].id = crate::window_id(10, EDITOR_PID, 1_700_000_001).unwrap();
+    assert_eq!(
+        p.picture_window(&editor, &bound, None, ImageFormat::Png, 80),
+        Err(ProviderError::TargetGone)
+    );
+    assert!(p.backend.pictured.is_empty());
+
+    // A window that cannot be rendered is the backend's to refuse.
+    let mut p = background(|b| b.picture_error = Some(ProviderError::TargetGone));
+    let bound = p.bind_window(&editor, &window).unwrap();
+    assert_eq!(
+        p.picture_window(&editor, &bound, None, ImageFormat::Png, 80),
+        Err(ProviderError::TargetGone)
+    );
 }

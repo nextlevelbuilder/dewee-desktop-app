@@ -82,6 +82,8 @@ mod selftest {
     #[path = "latency.rs"]
     mod latency;
     // Only its broker and fake Gateway are used here, by the lanes run.
+    #[path = "picture.rs"]
+    mod picture;
     #[allow(dead_code)]
     #[path = "../../../provider-linux/examples/parity/revoke.rs"]
     mod revoke;
@@ -370,6 +372,13 @@ mod selftest {
                     now,
                 )?;
             }
+            grant(
+                &mut store,
+                &consents,
+                &scope_of("selftest-picture", background::APP)?,
+                &["elements.capture"],
+                now,
+            )?;
 
             let lane = Arc::clone(store.device_lane());
             let stop = Arc::clone(&lane);
@@ -1262,6 +1271,7 @@ mod selftest {
                     ExitCode::FAILURE
                 };
             }
+            Ok("cover") => return picture::cover_fixture(),
             Ok(role) => return kill_path::fixture(role),
             Err(_) => {}
         }

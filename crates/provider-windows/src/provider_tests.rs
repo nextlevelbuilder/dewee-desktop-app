@@ -79,6 +79,10 @@ struct TestBackend {
     ui: elements::Ui,
     /// The controls an element lane's backend finds; `None` for a backend that makes none.
     lane_controls: Option<fn() -> Vec<elements::Fake>>,
+    /// The windows a picture was asked of.
+    pictured: Vec<u32>,
+    /// What a picture answers instead, for a window that cannot be rendered.
+    picture_error: Option<ProviderError>,
 }
 
 fn bounds(x: i64, y: i64, width: u32, height: u32) -> Bounds {
@@ -148,6 +152,8 @@ impl TestBackend {
             sleeps: Vec::new(),
             lane_controls: None,
             ui: elements::Ui::default(),
+            pictured: Vec::new(),
+            picture_error: None,
         }
     }
 
@@ -211,6 +217,17 @@ impl Backend for TestBackend {
     }
     fn app_pid(&self, app: &AppId) -> Option<i32> {
         self.pid_of(app.as_str())
+    }
+    fn picture_window(&mut self, handle: u32) -> Result<crate::image::Rgb, ProviderError> {
+        if let Some(error) = &self.picture_error {
+            return Err(error.clone());
+        }
+        self.pictured.push(handle);
+        Ok(crate::image::Rgb {
+            width: 8,
+            height: 4,
+            data: (0..96).collect(),
+        })
     }
     fn window_target(&self, id: &WindowId) -> Option<Target> {
         let w = self.windows.iter().find(|w| w.id == *id)?;

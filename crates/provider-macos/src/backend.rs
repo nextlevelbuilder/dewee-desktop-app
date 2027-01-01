@@ -249,4 +249,22 @@ pub trait Backend: 'static {
     {
         None
     }
+    /// One window can be captured from its own content with its child windows left out
+    /// (macOS 14.2 or later).
+    fn pictures_windows(&self) -> bool {
+        false
+    }
+    /// When process `pid` started, as a value a later process with the same pid does not
+    /// have; `None` when it is gone.
+    fn process_start(&self, pid: i32) -> Option<u64> {
+        let _ = pid;
+        None
+    }
+    /// The picture of the one window `request` names, from its own content, never cut out of
+    /// the screen, child windows left out. [`ProviderError::TargetGone`] when it draws
+    /// nothing. No effect on the desktop.
+    fn picture_window(&mut self, request: &CaptureRequest) -> Result<Vec<u8>, ProviderError> {
+        let _ = request;
+        Err(ProviderError::UnsupportedEnvironment)
+    }
 }

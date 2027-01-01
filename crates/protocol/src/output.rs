@@ -1,7 +1,7 @@
 //! Checks on a successful result's output that depend on the action of the command it
 //! answers, which the result itself does not name.
 
-use crate::elements::{is_element_action, validate_element_output};
+use crate::elements::{is_element_action, validate_element_output, ELEMENT_CAPTURE_ACTION};
 use crate::envelope::ProtocolError;
 use crate::files::{is_file_action, MAX_FILE_BYTES, MAX_FILE_LIST_ENTRIES};
 use serde_json::{Map, Value};
@@ -33,7 +33,8 @@ pub const TRUNCATABLE_ACTIONS: [&str; 7] = [
 /// - only a `files.read` output carries `content_base64`, and each `files.*` output
 ///   carries exactly its own members (see [`validate_file_output`]);
 /// - each `elements.*` output carries exactly its own members (see
-///   [`validate_element_output`]).
+///   [`validate_element_output`]);
+/// - only an `elements.capture` output carries an `image` without a `capture_id`.
 ///
 /// Every refusal is `invalid_command`.
 pub fn validate_output(action: &str, output: &Map<String, Value>) -> Result<(), ProtocolError> {
@@ -47,6 +48,14 @@ pub fn validate_output(action: &str, output: &Map<String, Value>) -> Result<(), 
     if output.contains_key("content_base64") && action != "files.read" {
         return Err(ProtocolError::invalid(
             "only a files.read output carries content_base64",
+        ));
+    }
+    if output.contains_key("image")
+        && !output.contains_key("capture_id")
+        && action != ELEMENT_CAPTURE_ACTION
+    {
+        return Err(ProtocolError::invalid(
+            "only an elements.capture output carries an image without a capture_id",
         ));
     }
     if is_file_action(action) {

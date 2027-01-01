@@ -2,7 +2,8 @@
 
 use crate::{
     ActionOutput, AppId, BackgroundReason, Clock, ControlSession, ElementRole, ElementView,
-    Enablement, FakeProvider, ProviderError, Request, RunError, WindowId, ELEMENT_TTL_MS,
+    Enablement, FakeProvider, ImageFormat, Permission, ProviderError, Request, RunError, WindowId,
+    ELEMENT_TTL_MS,
 };
 use dewee_device_broker::{
     AuthorityContext, ConsentScope, GovernanceMode, Grant, GrantStore, Matcher, Policy,
@@ -10,7 +11,8 @@ use dewee_device_broker::{
 };
 use dewee_device_protocol::{
     Access, ActionName, AgentId, CommandEnvelope, CommandId, DeviceId, FailureCode, GrantId, Mode,
-    Presence, PrincipalId, ResourceRef, SessionId, TargetId, TenantId, TraceId, PROTOCOL_VERSION,
+    Presence, PrincipalId, ResourceRef, SessionId, TargetId, TenantId, TraceId,
+    MAX_CAPTURE_IMAGE_BYTES, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -58,8 +60,14 @@ fn policy() -> Policy {
     }
 }
 
-/// One background grant per application.
+const WITH_PICTURES: &[&str] = &["elements.find", "elements.read", "elements.capture"];
+
+/// One background grant per application, of the element actions: none holds a picture.
 fn store() -> GrantStore {
+    store_of(ALL)
+}
+
+fn store_of(actions: &[&str]) -> GrantStore {
     let mut store = GrantStore::new();
     let window = store.consent_window().unwrap();
     for (id, resource) in [("g-app", APP), ("g-other", OTHER_APP)] {
@@ -72,7 +80,7 @@ fn store() -> GrantStore {
             session_id: SessionId::new("sess-1").unwrap(),
             mode: background(),
             resource: ResourceRef::new(resource).unwrap(),
-            actions: ALL
+            actions: actions
                 .iter()
                 .map(|a| ActionName::new(*a).unwrap())
                 .collect::<BTreeSet<_>>(),
@@ -146,6 +154,24 @@ impl Env {
                 },
             ),
         }
+    }
+
+    /// Under a grant the person gave for pictures.
+    fn picturing() -> Self {
+        let mut env = Self::new();
+        env.store = store_of(WITH_PICTURES);
+        env
+    }
+
+    fn picture(&mut self, args: Value) -> Result<ActionOutput, RunError> {
+        let window = args["window_id"].as_str().unwrap_or_default();
+        let cmd = command(
+            APP,
+            &format!("window:{window}"),
+            "elements.capture",
+            args.clone(),
+        );
+        self.run(&cmd)
     }
 
     fn run(&mut self, cmd: &CommandEnvelope) -> Result<ActionOutput, RunError> {
@@ -490,4 +516,126 @@ fn an_approval_is_told_what_the_element_is_from_the_element_itself_and_nothing_i
     // Nor when the provider cannot read it now.
     env.session.provider.get_mut().preflight_error = Some(ProviderError::ScreenLocked);
     assert!(env.session.element_target(&app, &title, NOW).is_err());
+}
+
+#[test]
+fn a_picture_of_the_granted_window_takes_nothing_from_the_person() {
+    let mut env = Env::picturing();
+    let before = env.person_view();
+    match env.picture(json!({"window_id": "fixture-1", "max_width": 400, "format": "png"})) {
+        Ok(ActionOutput::WindowPicture { window, picture }) => {
+            assert_eq!(window.as_str(), "fixture-1");
+            assert_eq!(picture.width, 400);
+        }
+        other => panic!("expected a picture, got {other:?}"),
+    }
+    assert_eq!(env.person_view(), before);
+}
+
+#[test]
+fn a_grant_made_without_pictures_never_takes_one() {
+    let mut env = Env::new();
+    assert!(env.picture(json!({"window_id": "fixture-1"})).is_err());
+    assert!(env.session.provider().pictures.is_empty());
+}
+
+#[test]
+fn a_picture_is_refused_for_another_application_s_window_and_a_minimised_one() {
+    let mut env = Env::picturing();
+    assert_eq!(
+        env.picture(json!({"window_id": "other-1"})),
+        refused(FailureCode::TargetUnavailable)
+    );
+    env.session.provider.get_mut().windows[0].minimized = true;
+    assert_eq!(
+        env.picture(json!({"window_id": "fixture-1"})),
+        refused(FailureCode::TargetUnavailable)
+    );
+    assert!(env.session.provider().pictures.is_empty());
+}
+
+#[test]
+fn a_picture_whose_process_id_was_recycled_is_discarded() {
+    let mut env = Env::picturing();
+    env.session.provider.get_mut().recycle_during_picture = true;
+    assert_eq!(
+        env.picture(json!({"window_id": "fixture-1"})),
+        refused(FailureCode::TargetUnavailable)
+    );
+    assert_eq!(env.session.provider().pictures.len(), 1);
+}
+
+#[test]
+fn a_missing_screen_recording_permission_stops_pictures_alone() {
+    let mut env = Env::picturing();
+    env.session.provider.get_mut().picture_error = Some(ProviderError::OsPermissionMissing(
+        Permission::ScreenRecording,
+    ));
+    assert_eq!(
+        env.picture(json!({"window_id": "fixture-1"})),
+        refused(FailureCode::OsPermissionMissing)
+    );
+    assert!(!env.find(APP, json!({})).is_empty());
+}
+
+#[test]
+fn a_picture_over_the_image_limit_is_taken_again_smaller_and_else_refused() {
+    let mut env = Env::picturing();
+    env.session.provider.get_mut().encoded_size = |format, width, _, _| {
+        if format == ImageFormat::Png || width > 800 {
+            MAX_CAPTURE_IMAGE_BYTES + 1
+        } else {
+            64
+        }
+    };
+    match env.picture(json!({"window_id": "fixture-1"})) {
+        Ok(ActionOutput::WindowPicture { picture, .. }) => {
+            assert_eq!(picture.format, ImageFormat::Jpeg);
+            assert_eq!(picture.width, 800);
+        }
+        other => panic!("expected a picture, got {other:?}"),
+    }
+    env.session.provider.get_mut().encoded_size = |_, _, _, _| MAX_CAPTURE_IMAGE_BYTES + 1;
+    assert_eq!(
+        env.picture(json!({"window_id": "fixture-1"})),
+        refused(FailureCode::ProviderFailed)
+    );
+}
+
+#[test]
+fn a_stop_or_a_prompt_before_a_picture_takes_none() {
+    let mut env = Env::picturing();
+    let prompt = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    env.session.provider.get_mut().os_prompt = Some(prompt);
+    assert_eq!(
+        env.picture(json!({"window_id": "fixture-1"})),
+        refused(FailureCode::TargetUnavailable)
+    );
+    env.session.provider.get_mut().os_prompt = None;
+    env.session.provider.get_mut().stop_during_preflight =
+        Some(std::sync::Arc::clone(env.store.device_lane()));
+    assert_eq!(
+        env.picture(json!({"window_id": "fixture-1"})),
+        refused(FailureCode::Stopped)
+    );
+    assert!(env.session.provider().pictures.is_empty());
+}
+
+#[test]
+fn a_picture_takes_no_region_or_coordinates() {
+    let mut env = Env::picturing();
+    for args in [
+        json!({}),
+        json!({"window_id": "fixture-1", "region": {"x": 0, "y": 0, "width": 1, "height": 1}}),
+        json!({"window_id": "fixture-1", "display_id": "main"}),
+        json!({"window_id": "fixture-1", "max_width": 0}),
+        json!({"window_id": "fixture-1", "format": "gif"}),
+    ] {
+        assert_eq!(
+            env.picture(args.clone()),
+            refused(FailureCode::InvalidCommand),
+            "{args}"
+        );
+    }
+    assert!(env.session.provider().pictures.is_empty());
 }

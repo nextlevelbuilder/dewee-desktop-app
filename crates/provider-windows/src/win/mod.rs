@@ -26,8 +26,9 @@ pub use credential::keep_credential_on_this_computer;
 #[cfg(feature = "selftest")]
 pub use fixture::{
     act_as_person, background, close_window, control_checked, control_text, desktop_sample,
-    foreground_lock_timeout, key_is_down, post, post_value, run_background_fixture, run_until,
-    set_foreground_lock_timeout, wait_idle, DesktopSample, FixtureWindow, KillJob, PadCounts,
+    foreground_lock_timeout, key_is_down, post, post_value, run_background_fixture,
+    run_cover_fixture, run_until, screen_colour, set_foreground_lock_timeout, set_minimized,
+    wait_idle, window_frame, DesktopSample, FixtureWindow, KillJob, PadCounts, COVER_COLOUR,
 };
 pub use guard::release_held_on_eof;
 pub use hotkey::{HotkeyError, StopHotkey, STOP_HOTKEY};
@@ -37,6 +38,7 @@ use crate::backend::{
     InputEvent, PersonRecent, Press, Target,
 };
 use crate::guard::Teller;
+use crate::image::Rgb;
 use crate::state::{parse_window_id, Activity};
 use dewee_desktop_control::{
     AppId, AppInfo, Bounds, DisplayId, DisplayInfo, OsPoint, ProviderError, TakeoverSupport,
@@ -379,6 +381,13 @@ impl Backend for System {
     fn app_pid(&self, app: &AppId) -> Option<i32> {
         dpi_aware();
         shell::Shell::new(self.integrity).app_pid(app)
+    }
+
+    fn picture_window(&mut self, handle: u32) -> Result<Rgb, ProviderError> {
+        dpi_aware();
+        let shell = shell::Shell::new(self.integrity);
+        let window = shell::handle(handle);
+        capture::picture(window, |child| shell.belongs(child, window))
     }
 
     fn window_target(&self, window: &WindowId) -> Option<Target> {

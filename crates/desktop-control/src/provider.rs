@@ -3,8 +3,7 @@
 use crate::action::{AppId, DesktopAction, DisplayId, ImageFormat, PixelPoint, WindowId};
 use crate::capture::{CaptureTransform, OsPoint};
 use crate::elements::{
-    no_background, BackgroundReason, BackgroundSupport, ElementHandle, ElementNode, ElementQuery,
-    ElementView, FoundElements,
+    BackgroundSupport, ElementHandle, ElementNode, ElementQuery, ElementView, FoundElements,
 };
 use crate::CaptureId;
 use dewee_device_broker::{StopLane, TargetState};
@@ -362,6 +361,48 @@ impl fmt::Debug for FolderEntry {
     }
 }
 
+/// Which window a picture is of: the process that owns it, when that process started, and
+/// the window's own handle. The session reads it before and after a picture, and keeps no
+/// picture of a window whose binding changed, so a recycled process id or window handle is
+/// never pictured as the granted application.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowBinding {
+    /// The owning process.
+    pub pid: u32,
+    /// When it started, in the platform's own unit.
+    pub started: u64,
+    /// The window's handle (X11 window, `HWND` or `CGWindowID`).
+    pub handle: u64,
+}
+
+/// A picture of one window's own content, held in memory only. It has no transform: nothing
+/// can point into it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Picture {
+    /// Encoded image format.
+    pub format: ImageFormat,
+    /// Encoded image bytes.
+    pub data: Vec<u8>,
+    /// Width of the image in pixels.
+    pub width: u32,
+    /// Height of the image in pixels.
+    pub height: u32,
+}
+
+impl fmt::Debug for Picture {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Pixels show what the window shows; never print them.
+        write!(
+            f,
+            "Picture({:?}, {}x{}, [{} bytes])",
+            self.format,
+            self.width,
+            self.height,
+            self.data.len()
+        )
+    }
+}
+
 /// A captured image, held in memory only, with how its pixels map to the OS.
 #[derive(Clone, PartialEq)]
 pub struct Frame {
@@ -439,6 +480,13 @@ pub enum ActionOutput {
     },
     /// `elements.read`: one element.
     Element(ElementView),
+    /// `elements.capture`: the picture of one window.
+    WindowPicture {
+        /// The window shown.
+        window: WindowId,
+        /// The image.
+        picture: Picture,
+    },
     /// The action ran; observe again to see its effect.
     Done,
 }
@@ -480,6 +528,9 @@ impl fmt::Debug for ActionOutput {
                 elements.len()
             ),
             Self::Element(e) => f.debug_tuple("Element").field(e).finish(),
+            Self::WindowPicture { picture, .. } => {
+                f.debug_tuple("WindowPicture").field(picture).finish()
+            }
             Self::Done => f.write_str("Done"),
         }
     }
@@ -525,9 +576,9 @@ pub trait DesktopProvider {
     fn info(&self) -> ProviderInfo;
 
     /// What it can do in the background (ADR-039 §13), with no effect and no permission
-    /// prompt. The default offers nothing, so a provider without it refuses every element
-    /// action as `unsupported_environment`; none ever falls back to the pointer, the
-    /// keyboard or the foreground.
+    /// prompt. A provider that offers nothing here has every element action refused as
+    /// `unsupported_environment`; none ever falls back to the pointer, the keyboard or the
+    /// foreground.
     ///
     /// The methods below work only through the platform's accessibility interface. None of
     /// them may activate, raise or focus an application or window, move the pointer, send a
@@ -540,16 +591,14 @@ pub trait DesktopProvider {
     /// provider answers [`ProviderError::TargetGone`], never whatever took its position. An
     /// element that a modal dialog or sheet blocks is reported as not enabled and is not
     /// acted on, although the accessibility interface would still reach it.
-    fn background_support(&self) -> BackgroundSupport {
-        BackgroundSupport::unsupported(BackgroundReason::NotImplemented)
-    }
+    ///
+    /// No element method has a default: a wrapper around a provider that did not pass one
+    /// through would lose it without a word.
+    fn background_support(&self) -> BackgroundSupport;
 
     /// Checks the accessibility permission, the lock screen and permission prompts before
     /// an element action on `app`, with no effect. Refuses `app` when it is Dewee Desktop.
-    fn preflight_elements(&mut self, app: &AppId) -> Result<(), ProviderError> {
-        let _ = app;
-        no_background()
-    }
+    fn preflight_elements(&mut self, app: &AppId) -> Result<(), ProviderError>;
 
     /// The elements of `app` matching `query`, at most `query.limit` of them, read without
     /// changing anything. A secure element is reported as one, with no value.
@@ -557,10 +606,7 @@ pub trait DesktopProvider {
         &mut self,
         app: &AppId,
         query: &ElementQuery,
-    ) -> Result<FoundElements, ProviderError> {
-        let _ = (app, query);
-        no_background()
-    }
+    ) -> Result<FoundElements, ProviderError>;
 
     /// The element `handle` names, as it is now; [`ProviderError::TargetGone`] when it no
     /// longer exists. The session reads it before every effect and refuses one whose
@@ -569,17 +615,11 @@ pub trait DesktopProvider {
         &mut self,
         app: &AppId,
         handle: &ElementHandle,
-    ) -> Result<ElementNode, ProviderError> {
-        let _ = (app, handle);
-        no_background()
-    }
+    ) -> Result<ElementNode, ProviderError>;
 
     /// Presses the element through its accessibility action, once.
     /// [`ProviderError::FailedAfterStart`] when it may have happened.
-    fn press_element(&mut self, app: &AppId, handle: &ElementHandle) -> Result<(), ProviderError> {
-        let _ = (app, handle);
-        no_background()
-    }
+    fn press_element(&mut self, app: &AppId, handle: &ElementHandle) -> Result<(), ProviderError>;
 
     /// Sets the element's whole value through its accessibility interface, never by typing.
     /// [`ProviderError::FailedAfterStart`] when it may have changed.
@@ -588,19 +628,40 @@ pub trait DesktopProvider {
         app: &AppId,
         handle: &ElementHandle,
         value: &str,
-    ) -> Result<(), ProviderError> {
-        let _ = (app, handle, value);
-        no_background()
-    }
+    ) -> Result<(), ProviderError>;
+
+    /// The binding of `window`, one of `app`'s windows, when a picture of its own content
+    /// can be taken now, with no effect and no permission prompt. Refuses a window that is
+    /// not `app`'s, is closed, minimised, hidden or cannot be rendered
+    /// ([`ProviderError::TargetGone`]), a protected surface, Dewee Desktop's own windows
+    /// ([`ProviderError::OwnWindow`]), and a missing screen recording permission
+    /// ([`ProviderError::OsPermissionMissing`]), which stops pictures only.
+    ///
+    fn bind_window(
+        &mut self,
+        app: &AppId,
+        window: &WindowId,
+    ) -> Result<WindowBinding, ProviderError>;
+
+    /// A picture of the window `binding` names, at most `max_width` pixels wide, encoded as
+    /// `format` (`quality` 1 to 100 for JPEG). It is made from that window's own content,
+    /// never cut out of the screen, so nothing lying over it appears; it does not activate,
+    /// raise, move or focus anything. A window that renders blank or not at all is
+    /// [`ProviderError::TargetGone`], never a picture of what is behind or above it.
+    fn picture_window(
+        &mut self,
+        app: &AppId,
+        binding: &WindowBinding,
+        max_width: Option<u32>,
+        format: ImageFormat,
+        quality: u8,
+    ) -> Result<Picture, ProviderError>;
 
     /// Whether the person is using `app` now: it is in front, or has had their pointer or
     /// keys in the last moments. The session refuses a background control action on it as
     /// the retryable `busy`, so the person comes first. A provider that cannot tell answers
     /// true.
-    fn person_using(&mut self, app: &AppId) -> bool {
-        let _ = app;
-        true
-    }
+    fn person_using(&mut self, app: &AppId) -> bool;
 
     /// Checks permissions, lock state, secure input and permission prompts before an
     /// action, with no effect.
@@ -680,35 +741,27 @@ pub trait DesktopProvider {
     /// where an app's id depends on how it was started, a workspace rule naming one of
     /// them reaches the others too. Only ever used to restrict. No effect. Empty where an
     /// application has one id.
-    fn app_aliases(&self, _apps: &[AppId]) -> Vec<Vec<AppId>> {
-        Vec::new()
-    }
+    fn app_aliases(&self, apps: &[AppId]) -> Vec<Vec<AppId>>;
 
     /// Every key the application `app` goes by now, so that two commands which would reach
     /// the same application never run at once: `app:<id>` for each id it appears under and
     /// `pid:<n>` for each of its processes and theirs that could be acted on by another
-    /// name. Read without a call into the application. `None`, the default, when it cannot
-    /// be told: its command then runs alone.
-    fn app_identity(&self, _app: &AppId) -> Option<Vec<String>> {
-        None
-    }
+    /// name. Read without a call into the application. `None` when it cannot be told: its
+    /// command then runs alone.
+    fn app_identity(&self, app: &AppId) -> Option<Vec<String>>;
 
     /// The path of the document the window `window` of `app` shows, so that element writes
     /// to one document never run at once, whatever application they go through. Read from
-    /// what the system holds, without waiting on the application. `None`, the default, when
-    /// it cannot be told: the write is then held to its window.
-    fn window_document(&self, _app: &AppId, _window: &WindowId) -> Option<String> {
-        None
-    }
+    /// what the system holds, without waiting on the application. `None` when it cannot
+    /// be told: the write is then held to its window.
+    fn window_document(&self, app: &AppId, window: &WindowId) -> Option<String>;
 
     /// How element commands on different applications can run at the same time: each lane
-    /// gets a provider of its own, made on its own thread. `None`, the default, runs them
+    /// gets a provider of its own, made on its own thread. `None` runs them
     /// one at a time on the broker's thread. A provider returns lanes only where a slow or
     /// hung application was shown not to hold the others back, and every one of its calls
     /// into an application is bounded in time.
-    fn element_lanes(&self) -> Option<ElementLanes> {
-        None
-    }
+    fn element_lanes(&self) -> Option<ElementLanes>;
 }
 
 #[cfg(test)]

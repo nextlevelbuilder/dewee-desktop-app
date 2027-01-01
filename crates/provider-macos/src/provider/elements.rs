@@ -10,6 +10,7 @@ use dewee_desktop_control::{
     ElementQuery, ElementRole, FoundElements, Permission, ProviderError, SessionType, WindowId,
 };
 use dewee_device_broker::LaneState;
+use dewee_device_protocol::ELEMENT_CAPTURE_ACTION;
 use std::cell::Cell;
 use std::collections::hash_map::{DefaultHasher, Entry};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -666,9 +667,13 @@ impl<B: Backend> MacProvider<B> {
         let Some(os) = self.backend.os_release() else {
             return BackgroundSupport::unsupported(BackgroundReason::NotImplemented);
         };
+        let mut actions = ElementAction::NAMES.to_vec();
+        if !self.backend.pictures_windows() {
+            actions.retain(|a| *a != ELEMENT_CAPTURE_ACTION);
+        }
         let mut support = if self.backend.accessibility_granted() {
             BackgroundSupport {
-                actions: ElementAction::NAMES.to_vec(),
+                actions,
                 reason: None,
                 os_version: None,
                 os_build: None,

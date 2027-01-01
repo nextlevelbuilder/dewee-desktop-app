@@ -922,6 +922,20 @@ fn the_person_comes_first() {
 #[test]
 fn background_support_says_what_is_missing() {
     let mut p = provider(FakeTree::new());
+    // Where one window cannot be captured alone, no picture is offered.
+    let support = p.background_support();
+    assert_eq!(
+        support.actions,
+        [
+            "elements.find",
+            "elements.read",
+            "elements.press",
+            "elements.set_value"
+        ]
+    );
+    p.backend.pictures = true;
+    // Nor does a missing Screen Recording permission take the other actions away.
+    p.backend.no_screen_recording = true;
     let support = p.background_support();
     assert_eq!(support.actions, ElementAction::NAMES);
     assert_eq!(support.os_version.as_deref(), Some("15.0"));
@@ -1193,4 +1207,81 @@ fn an_application_is_named_by_its_id_and_its_process() {
         ])
     );
     assert_eq!(p.app_identity(&app()), None);
+}
+
+/// The editor with two windows on screen, `MAIN` and "71", and pictures possible.
+fn pictured() -> MacProvider<TestBackend> {
+    let mut p = provider(FakeTree::new());
+    p.backend.pictures = true;
+    p.backend.show(APP, PID, &[MAIN, "71"]);
+    p
+}
+
+#[test]
+fn a_picture_is_of_one_window_of_the_application_from_its_own_content() {
+    let mut p = pictured();
+    let main = WindowId::new(MAIN).unwrap();
+    let bound = p.bind_window(&app(), &main).unwrap();
+    assert_eq!((bound.pid, bound.handle), (303, 70));
+    let picture = p
+        .picture_window(&app(), &bound, Some(200), ImageFormat::Png, 80)
+        .unwrap();
+    assert_eq!((picture.width, picture.height), (200, 150));
+    assert_eq!(picture.data, [1, 2, 3]);
+    assert_eq!(p.backend.pictured.len(), 1);
+    assert_eq!(
+        p.backend.pictured[0].source,
+        crate::backend::CaptureSource::Window(70)
+    );
+    // Nothing of the person's was touched.
+    assert!(p.backend.posted.is_empty());
+}
+
+#[test]
+fn a_picture_is_refused_of_anything_but_a_live_window_of_the_application() {
+    let main = WindowId::new(MAIN).unwrap();
+    let missing = ProviderError::OsPermissionMissing(Permission::ScreenRecording);
+    for (set, error) in [
+        (
+            (|b: &mut TestBackend| b.pictures = false) as fn(&mut TestBackend),
+            ProviderError::UnsupportedEnvironment,
+        ),
+        (|b| b.locked = true, ProviderError::ScreenLocked),
+        (|b| b.prompt = true, ProviderError::PermissionPrompt),
+        (|b| b.no_screen_recording = true, missing),
+    ] {
+        let mut p = pictured();
+        set(&mut p.backend);
+        assert_eq!(p.bind_window(&app(), &main), Err(error));
+    }
+
+    let mut p = pictured();
+    // Another application's window, and one that is not on screen.
+    for other in ["20", "99"] {
+        assert_eq!(
+            p.bind_window(&app(), &WindowId::new(other).unwrap()),
+            Err(ProviderError::TargetGone)
+        );
+    }
+    // The pid was used again by the time the picture is taken.
+    let bound = p.bind_window(&app(), &main).unwrap();
+    p.backend.restarted = 1;
+    assert_eq!(
+        p.picture_window(&app(), &bound, None, ImageFormat::Png, 80),
+        Err(ProviderError::TargetGone)
+    );
+    assert!(p.backend.pictured.is_empty());
+
+    // A window that draws nothing is the backend's to refuse.
+    let mut p = pictured();
+    p.backend.picture_error = Some(ProviderError::TargetGone);
+    let bound = p.bind_window(&app(), &main).unwrap();
+    assert_eq!(
+        p.picture_window(&app(), &bound, None, ImageFormat::Png, 80),
+        Err(ProviderError::TargetGone)
+    );
+
+    // Dewee's own processes are never pictured.
+    let mut p = pictured().own_processes(OwnProcesses::new(&[PID]));
+    assert_eq!(p.bind_window(&app(), &main), Err(ProviderError::OwnWindow));
 }

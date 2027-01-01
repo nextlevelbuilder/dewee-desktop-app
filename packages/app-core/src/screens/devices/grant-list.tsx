@@ -51,6 +51,7 @@ const ACTION_KEYS: Readonly<Record<string, Key>> = {
   "elements.read": "action.elements.read",
   "elements.press": "action.elements.press",
   "elements.set_value": "action.elements.set_value",
+  "elements.capture": "action.elements.capture",
 };
 
 const SHOWN_AGENTS = 3;

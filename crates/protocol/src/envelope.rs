@@ -700,9 +700,11 @@ pub fn parse_command(bytes: &[u8]) -> Result<ParsedCommand, ProtocolError> {
 /// capture, which may be up to [`MAX_CAPTURE_RESULT_BYTES`], and one carrying file content
 /// (`content_base64`, strict standard base64 of at most [`crate::MAX_FILE_BYTES`] bytes),
 /// which may be up to [`crate::MAX_FILE_MESSAGE_BYTES`]. A successful output that
-/// names `capture_id` or `image` is a capture and must carry both: `capture_id` and
-/// `image: {mime, data_base64}`, with `mime` `image/png` or `image/jpeg` and
-/// `data_base64` the strict standard base64 of 1 to [`MAX_CAPTURE_IMAGE_BYTES`] bytes.
+/// names `capture_id` or `image` is a capture and must carry `image: {mime, data_base64}`,
+/// with `mime` `image/png` or `image/jpeg` and `data_base64` the strict standard base64 of
+/// 1 to [`MAX_CAPTURE_IMAGE_BYTES`] bytes, and its `capture_id`, or the `window_id` of a
+/// window picture, which has none ([`crate::validate_output`] confines that shape to
+/// `elements.capture`).
 pub fn parse_device_message(bytes: &[u8]) -> Result<DeviceMessage, ProtocolError> {
     let value = gate(bytes, MAX_CAPTURE_RESULT_BYTES)?;
     let capture = capture_output(&value)?;
@@ -741,12 +743,15 @@ fn capture_output(value: &Value) -> Result<bool, ProtocolError> {
         return Ok(false);
     }
     let bad = ProtocolError::invalid("capture output needs capture_id and a bounded image");
-    let id = output
-        .get("capture_id")
-        .and_then(Value::as_str)
-        .ok_or(bad)?;
-    if CommandId::new(id).is_err() {
-        return Err(bad);
+    // A window picture names its window instead of a capture.
+    if output.contains_key("capture_id") || !output.contains_key("window_id") {
+        let id = output
+            .get("capture_id")
+            .and_then(Value::as_str)
+            .ok_or(bad)?;
+        if CommandId::new(id).is_err() {
+            return Err(bad);
+        }
     }
     let image = output.get("image").and_then(Value::as_object).ok_or(bad)?;
     let mime = image.get("mime").and_then(Value::as_str);

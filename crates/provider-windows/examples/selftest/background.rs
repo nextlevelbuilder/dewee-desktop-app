@@ -16,9 +16,9 @@ use std::process::{Child, Command, Stdio};
 pub(super) const APP: &str = "dewee-bg-fixture.exe";
 
 /// The background fixture's process.
-struct Second {
+pub(super) struct Second {
     child: Child,
-    window: u32,
+    pub(super) window: u32,
     folder: PathBuf,
 }
 
@@ -100,7 +100,11 @@ fn outcome(result: Result<ActionOutput, RunError>) -> String {
 }
 
 impl Runner {
-    fn elements(&mut self, scope: &Scope, args: Value) -> Result<Vec<ElementView>, String> {
+    pub(super) fn elements(
+        &mut self,
+        scope: &Scope,
+        args: Value,
+    ) -> Result<Vec<ElementView>, String> {
         match self.send(scope, "elements.find", args) {
             Ok(ActionOutput::Elements { elements, .. }) => Ok(elements),
             Ok(other) => Err(format!("unexpected {other:?}")),
@@ -555,7 +559,7 @@ impl Runner {
         record(
             "background support",
             to_outcome(check(
-                support.actions.len() == 4,
+                support.actions.len() == 5,
                 format!(
                     "{:?}, Windows {:?} build {:?}",
                     support.actions, support.os_version, support.os_build
@@ -593,6 +597,7 @@ impl Runner {
         // foreground command, so they hand control back.
         std::thread::sleep(Duration::from_millis(3_500));
         self.resume();
+        self.pictures(&app, &second, record);
         let step = self.background_password(&app, &second);
         record("background password field", to_outcome(step));
         let step = self.background_modal(&app, &second);

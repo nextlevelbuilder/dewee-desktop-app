@@ -75,6 +75,7 @@ Requirements for any provider:
 - A provider result is not proof of effect. Work in flight at a stop is `outcome_unknown` until re-observed.
 - No elevated or `uiAccess` component, and nothing installed as a service, scheduled task or autostart entry.
 - Capture is scoped to what the grant names: a window, a display or the full screen. A window grant never falls back to a screen-region or desktop-duplication capture. Captures stay in memory and are not written to disk. Semantic output for a window grant is filtered to the granted process.
+- A background application grant may picture one of that application's windows (`elements.capture`) only with its own consent, from the window's own content and bound to the owning process, its start time and the window handle before and after. On Wayland it is not built: the portal lets the person pick any window, so the broker cannot verify it belongs to the granted application ([how each system does it](../COMPUTER-USE.md#window-pictures)).
 - No network egress by default; a provider's egress is shown with a per-process method and a positive control before it ships.
 - No dependency with an open advisory without a recorded exception.
 

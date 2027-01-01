@@ -44,7 +44,7 @@ use dewee_device_broker::{
 };
 use dewee_device_protocol::{
     ActionName, CommandId, DeviceId, GrantId, OutgoingMessage, PrincipalId, RequestId, ResourceRef,
-    TenantId,
+    TenantId, ELEMENT_CAPTURE_ACTION,
 };
 use dewee_relay_url::RelayUrl;
 use rustls::client::danger::ServerCertVerifier;
@@ -543,7 +543,12 @@ fn selected(rule: &DeviceRule) -> impl Iterator<Item = Rule> + '_ {
                 Some(_) => files,
                 None => true,
             };
-            fits && rule.action.as_deref().map_or(true, |a| a == *name)
+            // As the Gateway matches it: a rule written against screen captures also
+            // rules window pictures, which are pictures of the same applications.
+            let named = rule.action.as_deref().map_or(true, |a| {
+                a == *name || (a == "screen.capture" && *name == ELEMENT_CAPTURE_ACTION)
+            });
+            fits && named
                 && rule
                     .capability
                     .map_or(true, |c| capability == Some(c.capability()))
@@ -684,6 +689,15 @@ mod tests {
         assert!(!selected_by(low).contains(&"observe.wait".to_owned()));
         let low = serde_json::json!({"effect": "deny", "risk": "low"});
         assert!(selected_by(low).contains(&"observe.wait".to_owned()));
+        // A rule on screen captures rules window pictures too, and not the other way round.
+        assert_eq!(
+            selected_by(serde_json::json!({"effect": "deny", "action": "screen.capture"})),
+            ["screen.capture", "elements.capture"]
+        );
+        assert_eq!(
+            selected_by(serde_json::json!({"effect": "deny", "action": "elements.capture"})),
+            ["elements.capture"]
+        );
         // An application rules no clipboard or files; a folder rules only files.
         let app = selected_by(serde_json::json!({"effect": "deny", "resource": "app:a.b"}));
         assert!(app.contains(&"screen.capture".to_owned()));
@@ -727,7 +741,8 @@ mod tests {
             let rule: DeviceRule =
                 serde_json::from_value(serde_json::json!({"effect": "deny", "action": name}))
                     .unwrap();
-            assert_eq!(selected(&rule).count(), 1, "no rule reaches {name}");
+            let reached = if name == "screen.capture" { 2 } else { 1 };
+            assert_eq!(selected(&rule).count(), reached, "no rule reaches {name}");
         }
     }
 

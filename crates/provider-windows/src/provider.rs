@@ -9,8 +9,8 @@ use crate::state::parse_window_id;
 use dewee_desktop_control::{
     ActionOutput, AppId, BackgroundSupport, Button, CaptureTarget, DesktopAction, DesktopProvider,
     DisplayInfo, ElementHandle, ElementLanes, ElementNode, ElementQuery, FocusConstraint,
-    FoundElements, Frame, ImageFormat, Key, Modifier, OsPoint, ProviderError, ProviderInfo, Region,
-    WindowId, WindowInfo,
+    FoundElements, Frame, ImageFormat, Key, Modifier, OsPoint, Picture, ProviderError,
+    ProviderInfo, Region, WindowBinding, WindowId, WindowInfo,
 };
 use dewee_device_broker::{LaneState, Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
@@ -761,6 +761,25 @@ impl<B: Backend> DesktopProvider for WinProvider<B> {
         self.check_elements(app)
     }
 
+    fn bind_window(
+        &mut self,
+        app: &AppId,
+        window: &WindowId,
+    ) -> Result<WindowBinding, ProviderError> {
+        self.bind_picture(app, window)
+    }
+
+    fn picture_window(
+        &mut self,
+        app: &AppId,
+        binding: &WindowBinding,
+        max_width: Option<u32>,
+        format: ImageFormat,
+        quality: u8,
+    ) -> Result<Picture, ProviderError> {
+        self.take_picture(app, binding, max_width, format, quality)
+    }
+
     fn find_elements(
         &mut self,
         app: &AppId,
@@ -969,6 +988,18 @@ impl<B: Backend> DesktopProvider for WinProvider<B> {
         self.capture(target, *region, Some(max_width), ImageFormat::Jpeg, quality)
     }
 
+    /// An application here goes by one id.
+    fn app_aliases(&self, _apps: &[AppId]) -> Vec<Vec<AppId>> {
+        Vec::new()
+    }
+
+    /// Without lanes, commands run one at a time and no lock on an application is needed.
+    /// Which document a window shows is not read here: a write is held to its window.
+    fn window_document(&self, _app: &AppId, _window: &WindowId) -> Option<String> {
+        None
+    }
+
+    /// Element commands run one at a time on the broker's thread.
     fn release_all(&mut self) {
         for event in self.held.release_events() {
             // Best effort: one failure must not keep the rest held.
