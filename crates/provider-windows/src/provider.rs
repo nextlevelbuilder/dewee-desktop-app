@@ -21,14 +21,14 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
 
 mod elements;
 mod focus;
 
 use focus::Focus;
+pub use focus::SecureCheck;
 #[cfg(test)]
-use focus::{FOCUS_HOLD_MS, FOCUS_MOVE_LIMIT_MS, FOCUS_SETTLE_MS};
+use focus::{FOCUS_HOLD_MS, FOCUS_MOVE_LIMIT_MS, FOCUS_REST_LIMIT_MS, FOCUS_SETTLE_MS};
 
 /// The provider's name, as the broker reports it on attach.
 pub const PROVIDER_NAME: &str = "windows-native";
@@ -50,19 +50,26 @@ const FOCUS_POLL_MS: u64 = 25;
 /// a moment to describe its fields.
 const PASSWORD_ANSWER_LIMIT_MS: u64 = 1_500;
 
-/// The wait for an answer about a password field: bounded by the pauses made and by the
-/// clock, as each ask of a program that hangs takes a while itself.
-struct AnswerWait(Instant);
+/// The wait for an answer about a password field: bounded by the clock, as each ask of a
+/// program that hangs takes a while itself, and not over before the second ask, as one
+/// slow ask on a busy computer does not make a program that gives no answer.
+struct AnswerWait {
+    since_ms: u64,
+    asks: u32,
+}
 
 impl AnswerWait {
-    fn new() -> Self {
-        Self(Instant::now())
+    fn new(now_ms: u64) -> Self {
+        Self {
+            since_ms: now_ms,
+            asks: 0,
+        }
     }
 
-    /// No more asking, after `paused_ms` of pauses.
-    fn over(&self, paused_ms: u64) -> bool {
-        paused_ms >= PASSWORD_ANSWER_LIMIT_MS
-            || self.0.elapsed() >= Duration::from_millis(PASSWORD_ANSWER_LIMIT_MS)
+    /// Counts an ask that did not settle it, and says whether that was the last one.
+    fn over(&mut self, now_ms: u64) -> bool {
+        self.asks += 1;
+        self.asks > 1 && now_ms.saturating_sub(self.since_ms) >= PASSWORD_ANSWER_LIMIT_MS
     }
 }
 
@@ -91,6 +98,8 @@ pub struct WinProvider<B: Backend> {
     secure: Shared<VecDeque<ElementHandle>>,
     /// Where the focus may have gone since it was last known.
     focus: Focus,
+    /// The check that last refused keys or text as into a password field.
+    refused_by: Option<SecureCheck>,
 }
 
 /// The lane given to [`WinProvider::interrupt_on`] is no longer running.
@@ -140,6 +149,7 @@ impl<B: Backend> WinProvider<B> {
             activating: Shared::default(),
             secure: Shared::default(),
             focus: Focus::default(),
+            refused_by: None,
         }
     }
 
@@ -162,6 +172,11 @@ impl<B: Backend> WinProvider<B> {
     /// The backend.
     pub fn backend(&self) -> &B {
         &self.backend
+    }
+
+    /// Which check last refused keys or text as into a password field.
+    pub fn last_secure_check(&self) -> Option<SecureCheck> {
+        self.refused_by
     }
 
     fn interrupted(&self) -> bool {
@@ -257,16 +272,19 @@ impl<B: Backend> WinProvider<B> {
     /// Before a keyboard action starts: no password field has focus, waiting for the
     /// focused program to say so. Every key and piece of text is checked again as it goes.
     fn preflight_password(&mut self) -> Result<(), ProviderError> {
-        let wait = AnswerWait::new();
-        let mut waited = 0;
+        let mut wait = AnswerWait::new(self.backend.now_ms());
         loop {
-            match self.backend.password_focused() {
+            let check = match self.backend.password_focused() {
                 Some(false) => return Ok(()),
-                None if !wait.over(waited) && !self.interrupted() => {}
-                _ => return Err(ProviderError::SecureInput),
+                None if !wait.over(self.backend.now_ms()) && !self.interrupted() => None,
+                Some(true) => Some(SecureCheck::PasswordFocusedAtStart),
+                None => Some(SecureCheck::NoAnswerAtStart),
+            };
+            if let Some(check) = check {
+                self.note_secure(check);
+                return Err(ProviderError::SecureInput);
             }
             self.backend.sleep_ms(FOCUS_POLL_MS);
-            waited += FOCUS_POLL_MS;
         }
     }
 
@@ -419,7 +437,8 @@ impl<B: Backend> WinProvider<B> {
         // The next command's checks must see where a last Tab or Enter went. A program may
         // also move the focus on as text arrives, from one digit's field to the next.
         if moving {
-            self.settle_focus(before_move);
+            // What it finds is asked again before the next input.
+            let _ = self.settle_focus(before_move);
         } else {
             self.focus_may_move(progress.into, None);
         }
@@ -462,7 +481,7 @@ impl<B: Backend> WinProvider<B> {
         self.focus_may_move(from, vk);
         // Waited out as within a typed text: the next command may type where it went.
         if vk.is_some_and(|vk| vk == keys::TAB || vk == keys::RETURN) {
-            self.settle_focus(false);
+            let _ = self.settle_focus(false);
         }
         Ok(())
     }

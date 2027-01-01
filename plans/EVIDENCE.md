@@ -408,3 +408,11 @@ Refs #583. 2027-01-01: **no physical computer**, and no gate or slice status abo
 - GTK 4 (4.14) was probed by hand on the same display: its password entry was refused; a plain entry set to hide its text was typed into, as it is not marked. Over AT-SPI such an entry has the role, states and attributes of a visible one, and its text reads back unmasked.\n- After review, only Tab and Escape are pressed into a password field (Backspace, Delete, the arrows, select all, copy and cut are refused), and a middle click is refused on Wayland; both are covered by deterministic tests that failed first.
 - The decision that a program publishing no accessibility tree is typed into is recorded on #583; the owner may tighten it.
 - **NOT TESTED**: a physical computer, a real Gateway, a Wayland compositor, Qt, Firefox, Electron, LibreOffice, Flatpak or Snap applications.
+
+## Computer Use: ordinary typing refused on a loaded Windows (CI virtual machines only)
+
+Refs #580. 2027-01-01: **no physical computer**, and no gate or slice status above changes.
+
+- Cause: the wait for a focus move ended in `secure_input` when its asks and pauses ran past 1.05 s, though the element had never changed. Traced on `windows-latest` with 8 busy processes: one refusal in 1,800 trials, the element reported the same before and after and taking no password (run 53139661839).
+- A/B on `windows-latest` (run 53154839348, six jobs each), typing two letters after bringing the window forward, under a harsher load made for this run (12 high priority processes busy for part of the time, so the test is woken late): before the fix 482 of 4,659 typings refused (479 `focus_never_rested`, 3 for lack of an answer), with the fix 0 of 4,846. The load and the loop are not in the tree.
+- The same runs had `windows.focus` answered `busy` in both variants under that load, before any typing was tried. Those are not counted above, and their cause is **not proven**.

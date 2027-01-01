@@ -9,7 +9,7 @@ use dewee_desktop_control::{
 };
 use dewee_provider_shared::Unanswered;
 use dewee_provider_shared::{CaptureSource, DRAG_STEPS};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 const EDITOR: &str = "editor.exe";
 const OTHER: &str = "other.exe";
@@ -78,6 +78,12 @@ struct TestBackend {
     /// first of them that reaches zero is left unanswered.
     stop_during_hit_test: bool,
     stop_during_focus_ask: Cell<Option<u32>>,
+    /// What the next asks about the focus are answered, before the usual answer is given.
+    reports: RefCell<VecDeque<FocusReport>>,
+    /// How long each ask about the focus takes, and how much longer than asked each pause,
+    /// as on a busy computer.
+    ask_ms: u64,
+    oversleep_ms: u64,
     /// While that move is not reported yet, which element has focus cannot be told.
     unreadable_while_moving: bool,
     /// No element can be told from another, before the move or during it.
@@ -164,6 +170,9 @@ impl TestBackend {
             hit_test_unanswered: false,
             stop_during_hit_test: false,
             stop_during_focus_ask: Cell::new(None),
+            reports: RefCell::default(),
+            ask_ms: 0,
+            oversleep_ms: 0,
             unreadable_while_moving: false,
             no_element_ids: false,
             focus_unreadable: false,
@@ -280,6 +289,10 @@ impl Backend for TestBackend {
                 self.lane.stop();
             }
         }
+        self.slept.set(self.slept.get() + self.ask_ms);
+        if let Some(report) = self.reports.borrow_mut().pop_front() {
+            return report;
+        }
         FocusReport {
             element: self.element(),
             password: self.password_answer(),
@@ -367,7 +380,7 @@ impl Backend for TestBackend {
         Ok(())
     }
     fn sleep_ms(&mut self, ms: u64) {
-        self.slept.set(self.slept.get() + ms);
+        self.slept.set(self.slept.get() + ms + self.oversleep_ms);
         self.sleeps.push((self.sent.len(), ms));
     }
     fn automation_available(&self) -> bool {
@@ -762,6 +775,168 @@ fn a_click_is_waited_for_before_text_follows_it() {
         Err(ProviderError::SecureInput)
     );
     assert_eq!(p.backend.sent.len(), sent);
+}
+
+/// What a program answers when the element numbered `element` has the focus.
+fn on(element: u64) -> FocusReport {
+    FocusReport {
+        element: Some(element),
+        password: Some(false),
+    }
+}
+
+/// A provider that has just clicked in the field that keeps the focus.
+fn clicked_where_focus_is(set: impl FnOnce(&mut TestBackend)) -> WinProvider<TestBackend> {
+    let mut p = provider_with(set);
+    p.perform(
+        &click(Button::Left, 1, Vec::new()),
+        &[IN_EDITOR],
+        &FocusConstraint::Device,
+    )
+    .unwrap();
+    p
+}
+
+#[test]
+fn a_busy_computer_does_not_make_a_focus_that_stayed_one_that_never_rested() {
+    // Wherever the slow asks and late wake-ups put the clock when the wait for a move is
+    // about to end, what is reported decides.
+    for (ask_ms, oversleep_ms) in (0..=150).flat_map(|late| [(0, late), (125, late)]) {
+        let busy = |b: &mut TestBackend| {
+            b.ask_ms = ask_ms;
+            b.oversleep_ms = oversleep_ms;
+        };
+        let mut p = clicked_where_focus_is(busy);
+        p.perform(&type_text("ok"), &[], &FocusConstraint::Device)
+            .unwrap_or_else(|e| {
+                panic!(
+                    "{e:?} ({:?}), asks {ask_ms} ms, late {oversleep_ms} ms",
+                    p.last_secure_check()
+                )
+            });
+        // A Tab in an editor, which is not seen to move the focus either.
+        let mut p = provider_with(|b| {
+            busy(b);
+            b.keeps = true;
+        });
+        p.perform(&type_text("a\tb"), &[], &FocusConstraint::Device)
+            .unwrap_or_else(|e| panic!("{e:?}, asks {ask_ms} ms, late {oversleep_ms} ms"));
+        assert_eq!(typed(&p), "a\tb");
+    }
+}
+
+#[test]
+fn a_move_that_is_not_reported_again_is_asked_about_again() {
+    for again in [FocusReport::default(), on(3)] {
+        // The first ask takes past the wait for a move, and the one after it differs.
+        let mut p = clicked_where_focus_is(|_| {});
+        p.backend.ask_ms = FOCUS_MOVE_LIMIT_MS;
+        p.backend
+            .reports
+            .borrow_mut()
+            .extend([on(2), again, on(2), on(2), on(2)]);
+        p.perform(&type_text("ok"), &[], &FocusConstraint::Device)
+            .unwrap_or_else(|e| panic!("{e:?} after {again:?}"));
+        assert_eq!(typed(&p), "ok");
+    }
+}
+
+#[test]
+fn a_focus_that_never_rests_gets_nothing() {
+    let moving = |p: &mut WinProvider<TestBackend>, other: FocusReport| {
+        p.backend.ask_ms = 100;
+        p.backend
+            .reports
+            .borrow_mut()
+            .extend((0..200).map(|n| if n % 2 == 0 { on(2) } else { other }));
+    };
+    // Another element each time, and one that then gives no answer.
+    for other in [on(3), FocusReport::default()] {
+        let mut p = clicked_where_focus_is(|_| {});
+        moving(&mut p, other);
+        let sent = p.backend.sent.len();
+        let before = p.backend.slept.get();
+        assert_eq!(
+            p.perform(&type_text("secret"), &[], &FocusConstraint::Device),
+            Err(ProviderError::SecureInput)
+        );
+        assert_eq!(p.last_secure_check(), Some(SecureCheck::FocusNeverRested));
+        assert_eq!(p.backend.sent.len(), sent);
+        let waited = p.backend.slept.get() - before;
+        assert!(waited <= FOCUS_REST_LIMIT_MS + 1_000, "{waited}");
+    }
+}
+
+#[test]
+fn one_slow_ask_without_an_answer_is_asked_again() {
+    // Before the action.
+    let mut p = provider_with(|b| b.ask_ms = 2_000);
+    p.backend
+        .reports
+        .borrow_mut()
+        .push_back(FocusReport::default());
+    p.preflight(&type_text("ok")).unwrap();
+    // And before its text, after a wait for a move that took most of a second itself.
+    let mut p = clicked_where_focus_is(|_| {});
+    p.backend.ask_ms = 600;
+    p.backend.reports.borrow_mut().extend([
+        on(1),
+        on(1),
+        FocusReport::default(),
+        FocusReport::default(),
+    ]);
+    p.perform(&type_text("ok"), &[], &FocusConstraint::Device)
+        .unwrap();
+    assert_eq!(typed(&p), "ok");
+}
+
+#[test]
+fn each_refusal_says_which_check_made_it() {
+    let refused = |set: fn(&mut TestBackend), action: DesktopAction| {
+        let mut p = provider_with(set);
+        let result = p
+            .preflight(&action)
+            .and_then(|()| p.perform(&action, &[], &FocusConstraint::Device).map(drop));
+        assert!(result.is_err(), "{action:?}");
+        p.last_secure_check()
+    };
+    assert_eq!(
+        refused(|b| b.password = Some(true), type_text("x")),
+        Some(SecureCheck::PasswordFocusedAtStart)
+    );
+    assert_eq!(
+        refused(|b| b.password = None, type_text("x")),
+        Some(SecureCheck::NoAnswerAtStart)
+    );
+    assert_eq!(
+        refused(|_| {}, type_text("a\tb")),
+        Some(SecureCheck::KeyNotSeenToMove)
+    );
+    assert_eq!(
+        refused(|b| b.no_element_ids = true, type_text("x")),
+        Some(SecureCheck::NoAnswer)
+    );
+    assert_eq!(
+        refused(
+            |b| b.then = Some((3, Then::PasswordField)),
+            type_text("a\tb")
+        ),
+        Some(SecureCheck::KeyNotSeenToMove)
+    );
+    assert_eq!(
+        refused(
+            |b| {
+                b.keeps = true;
+                b.then = Some((3, Then::PasswordField));
+            },
+            type_text("a\tb")
+        ),
+        Some(SecureCheck::PasswordFocused)
+    );
+    let mut p = clicked_where_focus_is(|b| b.password_field = Some(IN_EDITOR));
+    p.perform(&type_text("x"), &[], &FocusConstraint::Device)
+        .unwrap_err();
+    assert_eq!(p.last_secure_check(), Some(SecureCheck::PasswordClicked));
 }
 
 #[test]
