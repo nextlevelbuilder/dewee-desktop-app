@@ -22,7 +22,7 @@ export function securityHeaders(appViewOrigin: string | null): Record<string, st
       "font-src 'self'",
       "img-src 'self' data: blob:",
       "media-src blob:",
-      "connect-src 'self'",
+      "connect-src 'self' https://*.livekit.cloud wss://*.livekit.cloud",
       "worker-src 'self'",
       "manifest-src 'self'",
       `frame-src ${appViewOrigin ?? "'none'"}`,

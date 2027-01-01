@@ -301,6 +301,9 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
           model={model}
           header={
             <RoomHeader
+              liveTarget={
+                listed && sessionsQ.isSuccess && chat.historyStatus === "success" && chat.ownSessionKey === listed.key ? target : undefined
+              }
               title={title}
               room={room}
               taskCount={taskCount}

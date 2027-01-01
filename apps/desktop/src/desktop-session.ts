@@ -144,6 +144,7 @@ export interface ClientRelay {
   history(request: { workspaceId: string; sessionKey: string; cursor?: string; limit?: number }, options?: ReadOptions): Promise<unknown>;
   /** Whether a run is in flight in one conversation: the server's `{running, run_id}`. */
   runStatus(request: { workspaceId: string; sessionKey: string }, options?: ReadOptions): Promise<unknown>;
+  live(request: { workspaceId: string; operation: string; body: Record<string, unknown> }): Promise<unknown>;
   abort(request: { workspaceId: string; sessionKey: string; runId?: string; agentKey?: string }): Promise<unknown>;
   /**
    * The usage group's reads: the workspace's usage for a period (`from`/`to` UTC dates or
@@ -797,6 +798,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     sessions: (request, options) => read("client_sessions", { request }, options?.signal),
     history: (request, options) => read("client_history", { request }, options?.signal),
     runStatus: (request, options) => read("client_run_status", { request }, options?.signal),
+    live: (request) => relay("client_live", { request }),
     abort: (request) => relay("client_abort", { request }),
     usage: (request, options) => read("client_usage", { request }, options?.signal),
     usageQuota: (workspaceId, options) => read("client_usage_quota", { workspaceId }, options?.signal),

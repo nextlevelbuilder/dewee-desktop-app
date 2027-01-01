@@ -31,10 +31,10 @@ use crate::auth::session::{
     ConnectorRequest, DeviceGrantRevokeRequest, DeviceRevokeRequest, HistoryRequest, Host,
     InstalledRequest, InteractionRequest, InteractionResolveRequest, InteractionsRequest,
     KnowledgeDocumentRequest, KnowledgeDocumentsRequest, KnowledgeEntitiesRequest,
-    KnowledgeSearchRequest, ManagedServerView, RunStatusRequest, RunTimelineRequest, ServerView,
-    SessionManager, SessionSnapshot, SessionView, SessionsRequest, SignedOutNotice, StreamRequest,
-    TeamTaskRequest, TeamTaskReviewRequest, TeamTasksRequest, TraceRequest, UsageRequest,
-    WorkTaskRequest, WorkTaskStopRequest, CALLBACK_TIMEOUT,
+    KnowledgeSearchRequest, LiveRequest, ManagedServerView, RunStatusRequest, RunTimelineRequest,
+    ServerView, SessionManager, SessionSnapshot, SessionView, SessionsRequest, SignedOutNotice,
+    StreamRequest, TeamTaskRequest, TeamTaskReviewRequest, TeamTasksRequest, TraceRequest,
+    UsageRequest, WorkTaskRequest, WorkTaskStopRequest, CALLBACK_TIMEOUT,
 };
 use crate::auth::setup_actions::{SetupActionRespondRequest, SetupActionsRequest};
 use crate::auth::sources::SourcesRequest;
@@ -1037,6 +1037,14 @@ pub fn client_cancel(session: State<'_, Session>, request_id: String) {
     if let Ok(manager) = session.relay() {
         manager.cancel_read(&request_id);
     }
+}
+
+#[tauri::command]
+pub async fn client_live(
+    session: State<'_, Session>,
+    request: LiveRequest,
+) -> Result<Value, ClientError> {
+    session.relay()?.live(&request).await
 }
 
 #[tauri::command]

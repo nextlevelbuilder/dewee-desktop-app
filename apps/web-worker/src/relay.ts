@@ -22,6 +22,7 @@ import { DEVBOX_ACTION_BODY_MAX, devboxActionBody, isDevboxAction, isDevboxId } 
 import { DEVICE_REVOKE_BODY_MAX, isDeviceRevokeKey, isDeviceRouteId } from "@dewee/core/device-routes";
 import { KNOWLEDGE_ADD_BODY_MAX, knowledgeAddBody } from "@dewee/core/knowledge-add";
 import { KNOWLEDGE_SEARCH_BODY_MAX, knowledgeSearchBody } from "@dewee/core/knowledge-search";
+import { liveBody } from "@dewee/core/live";
 import { isRoomBody, isRoomOperation } from "@dewee/core/room-routes";
 import { isSessionKey, sessionKeySegment } from "@dewee/core/session-key";
 import {
@@ -711,6 +712,16 @@ export async function resolveOperation(request: Request, path: string, search: U
     };
   }
 
+  if (tail === "live/start" || tail === "live/status" || tail === "live/stop") {
+    if (method !== "POST") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    const raw = await readBody(request, 4096);
+    if (raw instanceof Response) return raw;
+    const name = tail === "live/start" ? "live.start" : tail === "live/status" ? "live.status" : "live.stop";
+    const body = liveBody(name, raw);
+    if (!body) return badRequest();
+    return { name, method: "POST", upstreamPath: `${base}/${tail}`, body, stream: false };
+  }
   const chat: Record<string, Shape> = { "chat/history": HISTORY, "chat/stream": STREAM, "chat/abort": ABORT };
   const shape = Object.hasOwn(chat, tail) ? chat[tail] : undefined;
   if (!shape) return notFound();
