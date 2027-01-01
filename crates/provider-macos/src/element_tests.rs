@@ -1156,8 +1156,9 @@ fn vault(secure: bool) -> FakeTree {
 #[test]
 fn element_lanes_share_the_handles_and_the_password_fields() {
     let mut p = provider(vault(true));
-    assert!(p.element_lanes().is_none(), "a backend that makes no lanes");
     p.backend.lane_tree = Some(|| vault(false));
+    assert!(p.element_lanes().is_none(), "none are offered as it ships");
+    let mut p = p.element_lane_count(2);
     let lanes = p.element_lanes().unwrap();
     assert_eq!(lanes.count, 2);
     let found = find(&mut p);

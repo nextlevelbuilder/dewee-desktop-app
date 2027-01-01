@@ -11,8 +11,19 @@
 use super::super::common::{ms, percentile, trials, Report, Rng, STOP_P95_LIMIT_MS};
 use super::{now, Rig, DEVICE, EPOCH, WAIT};
 use dewee_desktop_control::ElementRole;
+use dewee_device_host::broker::StopSwitch;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+
+/// How often the stop hotkey's press has been taken in full.
+static TRIPS: AtomicUsize = AtomicUsize::new(0);
+
+/// What every OS's stop hotkey does in this run: the stop, counted once it has returned.
+pub fn trip(switch: &StopSwitch) {
+    switch.trip();
+    TRIPS.fetch_add(1, Ordering::SeqCst);
+}
 
 /// How long application A's main thread is held for.
 pub const HANG: Duration = Duration::from_secs(12);
@@ -398,9 +409,19 @@ fn stop_step(rig: &mut Rig, apps: &mut dyn Apps) -> Result<String, String> {
         rig.one(&under, "elements.find", json!({}))?.1
     };
     let span = u64::try_from(whole.as_millis()).unwrap_or(1_000);
-    for _ in 0..trials {
-        let on_a = rig.background_grant(apps.id(2), "session-a")?;
-        let on_b = rig.background_grant(apps.id(3), "session-b")?;
+    let mut taken = TRIPS.load(Ordering::SeqCst);
+    for trial in 0..trials {
+        // A grant refused here means a stop reached the broker after its resume.
+        let since = |e: String| {
+            let fired = TRIPS.load(Ordering::SeqCst) - taken;
+            format!("trial {trial}: {e}; the hotkey fired {fired} times for the press before")
+        };
+        let on_a = rig
+            .background_grant(apps.id(2), "session-a")
+            .map_err(since)?;
+        let on_b = rig
+            .background_grant(apps.id(3), "session-b")
+            .map_err(since)?;
         let first = rig.element(&on_a, "elements.find", json!({}))?;
         let second = rig.element(&on_b, "elements.find", json!({}))?;
         let wait = Duration::from_millis(rng.between(5, (span * 3 / 4).max(6)));
@@ -409,6 +430,7 @@ fn stop_step(rig: &mut Rig, apps: &mut dyn Apps) -> Result<String, String> {
             rig.pump()?;
             std::thread::sleep(Duration::from_micros(500));
         }
+        taken = TRIPS.load(Ordering::SeqCst);
         let pressed = Instant::now();
         apps.stop_hotkey()?;
         let answers = rig.answers(&[&first, &second])?;
@@ -431,12 +453,19 @@ fn stop_step(rig: &mut Rig, apps: &mut dyn Apps) -> Result<String, String> {
                 return Err(format!("answered {codes:?} after the stop"));
             }
         }
+        // The lanes see the stop before it is written to the journal. A person resumes long
+        // after that, so this waits for the hotkey's work to be done.
+        rig.until("stop taken in full", WAIT, |_| {
+            (TRIPS.load(Ordering::SeqCst) > taken).then_some(())
+        })?;
         // Nothing more runs until the person resumes.
         let after = rig.element(&on_a, "elements.find", json!({}))?;
         let refused = rig.answers(&[&after])?.remove(0);
         if refused.code() == "succeeded" {
             return Err("a command ran after the stop".into());
         }
+        // Only a state written from here on answers this resume.
+        rig.seen = rig.out.lines.lock().map_err(|e| e.to_string())?.len();
         rig.say(json!({"type": "resume"}))?;
         rig.line(|l| l["type"] == "state" && l["stopped"] == false)?;
         // The stop fenced what was granted: the Gateway moves the lease on before it

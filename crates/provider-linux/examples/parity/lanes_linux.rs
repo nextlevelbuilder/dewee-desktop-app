@@ -106,7 +106,7 @@ fn scenario(report: &mut Report) -> Result<(), String> {
     let mut apps = Fixtures { a, b, c, ids, desk };
     let mut rig = Rig::start("linux", |setup: ProviderSetup<'_>| {
         let switch = setup.switch.clone();
-        let system = X11System::connect(move || switch.trip()).map_err(|e| e.to_string())?;
+        let system = X11System::connect(move || lanes::trip(&switch)).map_err(|e| e.to_string())?;
         if let Some(problem) = system.hotkey_problem() {
             return Err(problem);
         }

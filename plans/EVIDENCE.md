@@ -329,17 +329,17 @@ Run in a Linux container (4 logical processors). The X server runs are on Xvfb w
 
 ## Computer Use: element lanes on macOS and Windows (CI virtual machines only)
 
-PR #581, head `f7405be4`, hosted runners (`macos-15-intel`, `windows-latest`), `DEWEE_SELFTEST_LANES=1`: the broker's own loop and relay over the real provider with a stand-in Gateway, 40 stop trials. macOS run 53065899716 job 164321728387; Windows job 164321728128. All seven checks passed on both.
+PR #581, hosted runners (`macos-15-intel`, `windows-latest`), `DEWEE_SELFTEST_LANES=1`: the broker's own loop and relay over the real provider with a stand-in Gateway, 40 stop trials. **Windows offers two lanes; macOS offers none.**
 
-| Check | macOS | Windows |
+Stop hotkey to both lanes answered, p50 / p95 / max in ms, limit p95 250 ms:
+
+| Head | macOS | Windows |
 |---|---|---|
-| Action on B while A's main thread hangs | 342 ms (A answered `target_unavailable` after 1113 ms) | 438 ms (A answered `target_unavailable` after 1087 ms) |
-| Reads of two applications: each alone, then at once | 636 and 647 ms, 753 ms for both | 3478 and 3455 ms, 3603 ms for both |
-| Four presses on one application | in order | in order |
-| Person's typing, focus, pointer, clipboard | unchanged, 368 of 368 keys | unchanged, 1422 of 1422 keys |
-| Stop hotkey to both lanes answered, p50 / p95 / max (limit p95 250 ms) | 51.9 / 228.2 / 238.2 ms | 60.4 / 73.5 / 95.3 ms |
+| `f7405be4` (run 53065899716) | 51.9 / 228.2 / 238.2, passed | 60.4 / 73.5 / 95.3, passed |
+| `e148403e` | 72.9 / 277.6 / 333.3, **failed** | 39.3 / 64.2 / 83.3, passed |
+| `45ef372e` | 53.1 / 254.2 / 562.6, **failed** | 38.8 / 65.8 / 68.5, passed |
 
-- macOS passes with little room: p95 is 22 ms under the limit.
-- The Linux X11 lanes step of the same run **failed** its stop check after six passed: a grant asked for right after a resume was refused as `stopped`, and the run then timed out waiting for the consent line. The stop step and the Linux product code are unchanged by this work, the same tree passed on #576, and it did not reproduce in the Linux container (150 trials twice, and 150 with CPU burners on two cores). The cause is **not known**.
+- The other checks passed on both in every run: B acted on while A's main thread hung, reads of two applications overlapped (Windows 3603 ms at once against 3478 and 3455 ms alone; macOS 753 ms against 636 and 647 ms), one application's commands in order, the person's typing, focus, pointer and clipboard unchanged, and, from `45ef372e`, a queued write refused once a modal dialog opened over its window.
+- Between `e148403e` and `45ef372e` a macOS application is looked up by its bundle id instead of listing every running application twice. That took the slowest such lookup from 295 ms to 28 ms and the single-lane element stop p95 from 80.9 to 16.5 ms idle and 156.7 to 100.8 ms loaded, but the stop with two lanes still missed the limit. In that run no provider call in the stop step explains the tail; where the time goes is **not known**.
+- The Linux X11 stop check **failed** in two of four runs of this change (`f7405be4`, `45ef372e`; passed on `e148403e`): a grant asked for right after a resume was refused as `stopped`. The stop step and the Linux product code are the same as on `dev`, and about 900 trials in the Linux container did not reproduce it. The cause is **not proven**. The run now resumes only once the hotkey's work has returned, accepts only a state written after the resume, and says how often the hotkey fired if it happens again. One thing seen while looking: the lanes see a stop before it is written to the journal, and the broker is told of it only after that write.
 - **NOT TESTED**: a physical computer, a real Gateway.
-

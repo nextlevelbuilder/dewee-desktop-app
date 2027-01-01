@@ -201,7 +201,7 @@ fn scenario(
         let switch = setup.switch.clone();
         let backend = System::new();
         let held = backend
-            .register_stop_hotkey(move || switch.trip())
+            .register_stop_hotkey(move || lanes::trip(&switch))
             .map_err(|e| e.to_string())?;
         *registered.lock().unwrap_or_else(PoisonError::into_inner) = Some(held);
         // The fixtures are processes this one started; only for them, none counts as

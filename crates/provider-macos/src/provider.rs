@@ -26,9 +26,10 @@ mod elements;
 /// The provider's name, as the broker reports it on attach.
 pub const PROVIDER_NAME: &str = "macos-native";
 
-/// How many element lanes a backend that makes them gets: element commands on two
-/// applications at once.
-const ELEMENT_LANES: usize = 2;
+/// How many element commands run at once, each on an application of its own. One, so there
+/// are no lanes: with two, a stop took more than 250 ms at the 95th percentile in two of
+/// three runs on a hosted Mac.
+const ELEMENT_LANES: usize = 1;
 /// Pause between two steps of a drag, so apps see a movement.
 const DRAG_STEP_MS: u64 = 8;
 /// Longest single sleep of `observe.wait`, so a stop ends it early.
@@ -80,6 +81,8 @@ pub struct MacProvider<B: Backend> {
     /// The elements background actions handed out, one table for the provider and its
     /// element lanes.
     handles: elements::Shared,
+    /// How many element lanes are offered; fewer than two is none.
+    lanes: usize,
 }
 
 /// The bundle id of the system process that shows `CFUserNotification` alerts, Dewee
@@ -116,6 +119,7 @@ impl<B: Backend> MacProvider<B> {
             interrupt: None,
             own: OwnProcesses::of_this_process(),
             handles: elements::Shared::default(),
+            lanes: ELEMENT_LANES,
         }
     }
 
@@ -156,6 +160,14 @@ impl<B: Backend> MacProvider<B> {
     /// example when the stop hotkey stops the device lane during a long typed text.
     pub fn interrupt_on(mut self, lane: Arc<StopLane>) -> Self {
         self.interrupt = Some(lane);
+        self
+    }
+
+    /// Offers `count` element lanes in place of [`ELEMENT_LANES`]. For tests and the
+    /// self-test only, which measure what two would do.
+    #[cfg(any(test, feature = "selftest"))]
+    pub fn element_lane_count(mut self, count: usize) -> Self {
+        self.lanes = count;
         self
     }
 
@@ -795,10 +807,13 @@ impl<B: Backend> DesktopProvider for MacProvider<B> {
     }
 
     fn element_lanes(&self) -> Option<ElementLanes> {
+        if self.lanes < 2 {
+            return None;
+        }
         let backend = self.backend.element_backend()?;
         let (own, handles) = (self.own.clone(), self.handles.clone());
         Some(ElementLanes {
-            count: ELEMENT_LANES,
+            count: self.lanes,
             factory: Arc::new(move |interrupt| {
                 let backend = backend().ok_or(ProviderError::UnsupportedEnvironment)?;
                 let mut lane = MacProvider::new(backend).interrupt_on(interrupt);

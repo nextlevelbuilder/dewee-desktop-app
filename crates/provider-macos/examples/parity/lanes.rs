@@ -2,6 +2,9 @@
 //! element actions on two applications at once through the whole broker, on AppKit windows
 //! of child processes, while a further child's window has the keyboard focus and is typed
 //! into, standing for the person. It needs the Accessibility permission.
+//!
+//! macOS offers no lanes as it ships: a stop with two at work took more than 250 ms at the
+//! 95th percentile on a hosted runner. This run asks for two, and CI does not run it.
 
 use super::elements::{self, look, type_as_the_person, PRESS_ME};
 use super::{press_stop, run_until, Fixture, HotkeySlot, Log, Session, Tap};
@@ -84,7 +87,7 @@ pub(crate) fn run(main: MainThreadMarker) -> ExitCode {
     let pressed = Arc::clone(&slot);
     let hotkey = match StopHotkey::register(main, move || {
         if let Some(switch) = pressed.lock().ok().and_then(|slot| slot.clone()) {
-            switch.trip();
+            lanes::trip(&switch);
         }
     }) {
         Ok(h) => h,
@@ -166,6 +169,7 @@ fn scenario(report: &mut Report, slot: SwitchSlot) -> Result<(), String> {
         // Dewee's own.
         let tap = Tap { inner: system, log };
         Ok(MacProvider::new(tap)
+            .element_lane_count(2)
             .own_processes(OwnProcesses::new(&[]))
             .interrupt_on(setup.switch.interrupt_lane()))
     })?;

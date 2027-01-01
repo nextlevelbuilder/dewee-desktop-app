@@ -194,14 +194,14 @@ A lock is a path from the desktop down to the deepest thing the command names: a
 
 ### Two applications at once
 
-A provider that can work on two applications independently gets element lanes: threads with a provider each, on which background element commands run. The broker declares their number as `max_concurrent`, so the Gateway may send that many. **Linux on X11, macOS and Windows offer two.** Linux on Wayland offers no lane and declares one, as before.
+A provider that can work on two applications independently gets element lanes: threads with a provider each, on which background element commands run. The broker declares their number as `max_concurrent`, so the Gateway may send that many. **Linux on X11 and Windows offer two.** Linux on Wayland and macOS offer no lane and declare one, as before.
 
 - One command runs on an application at a time, looking included, and the commands of one application run in the order they arrived. An application is locked by every id it goes by and every process that publishes its elements or shows its windows, so an alias and a multi-process application conflict with themselves. One whose processes cannot be told runs alone.
 - A command that uses the whole desktop (input, capture, window or application control) waits until every lane is free, and no element command starts while it waits.
 - The broker's own thread keeps the grants, the policy, the journal and the stop. A lane asks it immediately before its effect, so a stop, pause, revoke, lease fence or lost connection that came first is refused there, and a stop ends every lane.
 - A lane whose provider fails in the middle of an effect answers `outcome_unknown`, is not retried, and is replaced by a new provider for the next command.
-- On macOS the lanes share the element handles, so an id is the same on every lane and a field one lane saw as secure is secure to all. On Windows they share the password fields seen and the controls that brought their application forward.
-- A lane on macOS or Windows posts no input. Every call it makes into an application has a time limit, so an application that hangs holds its own lane and no other.
+- On Windows the lanes share the password fields seen and the controls that brought their application forward, and post no input. Every call a lane makes into an application has a time limit, so an application that hangs holds its own lane and no other.
+- The macOS provider has lanes too, sharing its element handles, but offers none: on a hosted Mac the stop with two lanes at work took 228, 278 and 254 ms at the 95th percentile over three runs, against a limit of 250 ms. `DEWEE_SELFTEST_LANES=1` on a Mac asks for two and measures them; CI does not run it.
 - CI runs the same checks on a hosted runner of each OS that offers lanes (`DEWEE_SELFTEST_LANES=1`, workflows "Computer Use VM" and "Computer Use on Windows"): a press on one application succeeds while another application's main thread hangs, two sessions read two applications at once, one application's commands stay in order, the person's focus, typing, pointer and clipboard are unchanged, a write waiting for a lane is refused once a modal dialog opens over its window, and the stop hotkey ends both lanes within the 250 ms limit (p95). These are virtual machines, not a person's computer.
 
 ### What each provider implements next
