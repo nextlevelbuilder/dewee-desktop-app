@@ -284,12 +284,28 @@ impl ElementJob {
                 limit: *limit,
             };
             let found = provider.find_elements(app, &query).map_err(refusal)?;
-            let mut nodes = found.elements;
             // Nothing outside the application, or the window asked for, is handed out.
-            nodes.retain(|n| {
-                window.as_ref().map_or(true, |w| n.window == *w)
-                    && window_of(provider, &n.window, app)
-            });
+            // Each window is asked about once: the OS lists the screen again for every
+            // answer, and one window holds many elements. A stop ends the asking.
+            let mut asked: Vec<(WindowId, bool)> = Vec::new();
+            let mut nodes = Vec::new();
+            for node in found.elements {
+                if window.as_ref().is_some_and(|w| node.window != *w) {
+                    continue;
+                }
+                let of_app = match asked.iter().find(|(w, _)| *w == node.window) {
+                    Some((_, of_app)) => *of_app,
+                    None => {
+                        self.still_allowed()?;
+                        let of_app = window_of(provider, &node.window, app);
+                        asked.push((node.window.clone(), of_app));
+                        of_app
+                    }
+                };
+                if of_app {
+                    nodes.push(node);
+                }
+            }
             let truncated = found.truncated || nodes.len() > *limit;
             nodes.truncate(*limit);
             return Ok(ElementOutcome::Found(nodes, truncated));
