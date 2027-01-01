@@ -24,6 +24,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 mod elements;
+mod focus;
+
+use focus::Focus;
+#[cfg(test)]
+use focus::{FOCUS_HOLD_MS, FOCUS_MOVE_LIMIT_MS, FOCUS_SETTLE_MS};
 
 /// The provider's name, as the broker reports it on attach.
 pub const PROVIDER_NAME: &str = "windows-native";
@@ -38,13 +43,6 @@ const WAIT_SLICE_MS: u64 = 50;
 /// Pause between two pieces of typed text, so a stop or the person's input lands while the
 /// rest can still be held back.
 const PIECE_PAUSE_MS: u64 = 5;
-/// Pause after Tab or Enter, which move the focus: the next check must see where it went,
-/// or the text after a user name could be typed into the password field that follows.
-const FOCUS_SETTLE_MS: u64 = 100;
-/// The longest a Tab or Enter is given to move the keyboard focus.
-/// Some programs, browsers among them, report the new field late, and until then the field
-/// left behind would be the one checked.
-const FOCUS_MOVE_LIMIT_MS: u64 = 1_000;
 /// Pause between two asks where the focus is.
 const FOCUS_POLL_MS: u64 = 25;
 /// The longest the focused program is given to say whether its field takes a password,
@@ -76,7 +74,8 @@ impl AnswerWait {
 /// keyboard since the action began, that the desktop is the person's own and unlocked, that
 /// no permission prompt is up, and that the window with keyboard focus (or under the point)
 /// is allowed by the command's [`FocusConstraint`], is not Dewee Desktop's and is not
-/// elevated; before keys and text also that no password field has focus. A person who acts
+/// elevated; before keys and text also that the focus has settled and is on an element that
+/// takes no password (see the `focus` module). A person who acts
 /// before the first event ends the action as [`ProviderError::TakenOver`] with nothing
 /// sent. Whatever ends an action, every key and button it pressed is released.
 #[derive(Debug)]
@@ -90,6 +89,15 @@ pub struct WinProvider<B: Backend> {
     activating: Shared<Vec<elements::Activates>>,
     /// Password fields seen so far: one whose text is later revealed stays one.
     secure: Shared<VecDeque<ElementHandle>>,
+    /// Where the focus may have gone since it was last known.
+    focus: Focus,
+}
+
+/// The lane given to [`WinProvider::interrupt_on`] is no longer running.
+fn stop_asked(interrupt: &Option<Arc<StopLane>>) -> bool {
+    interrupt
+        .as_ref()
+        .is_some_and(|lane| lane.state() != LaneState::Running)
 }
 
 /// What the provider and its element lanes remember together. Locked for one look or entry
@@ -110,10 +118,14 @@ impl<T> Shared<T> {
 }
 
 /// Where an action stands: before any input was sent, a refusal means nothing happened.
+#[derive(Clone, Copy)]
 struct Progress {
     started: bool,
     /// The person's input seen before the action, when it is watched.
     mark: Option<u64>,
+    /// The element the text or keys checked last went to, until this action moves the
+    /// focus.
+    into: Option<u64>,
 }
 
 impl<B: Backend> WinProvider<B> {
@@ -127,6 +139,7 @@ impl<B: Backend> WinProvider<B> {
             own,
             activating: Shared::default(),
             secure: Shared::default(),
+            focus: Focus::default(),
         }
     }
 
@@ -152,9 +165,7 @@ impl<B: Backend> WinProvider<B> {
     }
 
     fn interrupted(&self) -> bool {
-        self.interrupt
-            .as_ref()
-            .is_some_and(|lane| lane.state() != LaneState::Running)
+        stop_asked(&self.interrupt)
     }
 
     /// The person used the mouse or keyboard since the action began, or the watch for that
@@ -243,29 +254,6 @@ impl<B: Backend> WinProvider<B> {
         Ok(())
     }
 
-    /// [`Self::guard_keys`] for keys that could enter or submit something: never into a
-    /// password field, or where that cannot be ruled out.
-    fn guard_text(
-        &mut self,
-        focus: &FocusConstraint,
-        progress: &Progress,
-    ) -> Result<(), ProviderError> {
-        let wait = AnswerWait::new();
-        let mut waited = 0;
-        loop {
-            // Asked again after every pause: the wait must not outlast a stop, the person
-            // or a change of window.
-            self.guard_keys(focus, progress)?;
-            match self.backend.password_focused() {
-                Some(false) => return Ok(()),
-                None if !wait.over(waited) => {}
-                _ => return Err(self.refusal(ProviderError::SecureInput, progress)),
-            }
-            self.backend.sleep_ms(FOCUS_POLL_MS);
-            waited += FOCUS_POLL_MS;
-        }
-    }
-
     /// Before a keyboard action starts: no password field has focus, waiting for the
     /// focused program to say so. Every key and piece of text is checked again as it goes.
     fn preflight_password(&mut self) -> Result<(), ProviderError> {
@@ -296,6 +284,23 @@ impl<B: Backend> WinProvider<B> {
         Ok(())
     }
 
+    /// Before a drag's button goes down: [`Self::guard_point`] for `from` and, under a
+    /// constraint, for every point of the way to `to`.
+    fn guard_path(
+        &mut self,
+        focus: &FocusConstraint,
+        from: OsPoint,
+        to: OsPoint,
+        progress: &Progress,
+    ) -> Result<(), ProviderError> {
+        if *focus != FocusConstraint::Device {
+            for at in drag_path(from, to, DRAG_STEPS) {
+                self.guard_point(focus, at, progress)?;
+            }
+        }
+        self.guard_point(focus, from, progress)
+    }
+
     /// The start of an action under `focus`: nothing sent yet, and the constrained app
     /// running.
     fn start(&self, focus: &FocusConstraint) -> Result<Progress, ProviderError> {
@@ -314,6 +319,7 @@ impl<B: Backend> WinProvider<B> {
         Ok(Progress {
             started: false,
             mark: self.backend.human_input_mark(),
+            into: None,
         })
     }
 
@@ -386,26 +392,23 @@ impl<B: Backend> WinProvider<B> {
 
     fn type_text(&mut self, text: &str, focus: &FocusConstraint) -> Result<(), ProviderError> {
         let mut progress = self.start(focus)?;
-        // The Tab or Enter just sent, the element it was sent to, and whether text came
-        // before it.
-        let mut moving = None;
-        let mut stayed = Vec::new();
-        let mut after_text = false;
+        self.focus.stayed.clear();
+        // Text came before the Tab or Enter just sent, and one was just sent.
+        let (mut after_text, mut before_move, mut moving) = (false, false, false);
         for piece in typing_pieces(text) {
-            match moving.take() {
-                Some((vk, from, after_text)) => {
-                    self.settle_focus(vk, from, after_text, &mut stayed);
-                }
-                None if progress.started => self.backend.sleep_ms(PIECE_PAUSE_MS),
-                None => {}
+            if !std::mem::take(&mut moving) && progress.started {
+                self.backend.sleep_ms(PIECE_PAUSE_MS);
             }
-            self.guard_text(focus, &progress)?;
+            self.guard_text(focus, &mut progress, before_move)?;
             match piece {
                 Piece::Key(vk) => {
-                    let from = self.backend.focused_element();
+                    // The element the check just made: asking again could wait on the
+                    // program with no check for a stop before the key.
+                    let from = progress.into;
                     self.tap(vk, false, &mut progress)?;
-                    moving = Some((vk, from, after_text));
-                    after_text = false;
+                    self.focus_may_move(from, Some(vk));
+                    progress.into = None;
+                    (before_move, after_text, moving) = (after_text, false, true);
                 }
                 Piece::Text(text) => {
                     self.post(InputEvent::Unicode { text }, &mut progress)?;
@@ -413,51 +416,14 @@ impl<B: Backend> WinProvider<B> {
                 }
             }
         }
-        // The next command's checks must see where a last Tab or Enter went.
-        if let Some((vk, from, after_text)) = moving {
-            self.settle_focus(vk, from, after_text, &mut stayed);
+        // The next command's checks must see where a last Tab or Enter went. A program may
+        // also move the focus on as text arrives, from one digit's field to the next.
+        if moving {
+            self.settle_focus(before_move);
+        } else {
+            self.focus_may_move(progress.into, None);
         }
         Ok(())
-    }
-
-    /// After the key `vk` was sent to the element `from`: waits until the focus is seen on
-    /// another element, so that the next check is of where it went. Focus that cannot be
-    /// told, before the key or after it, has not been seen to move. Where it stays, as in an editor, the wait runs out
-    /// and `stayed` counts it: the same key to the same element is spared the wait once
-    /// that happened and text came in between (`after_text`), or once it happened twice.
-    /// Two such keys in a row are not spared after one, as the first may only have taken a
-    /// suggestion and the second move on.
-    fn settle_focus(
-        &mut self,
-        vk: u16,
-        from: Option<u64>,
-        after_text: bool,
-        stayed: &mut Vec<(u16, u64)>,
-    ) {
-        self.backend.sleep_ms(FOCUS_SETTLE_MS);
-        let times = from.map_or(0, |from| {
-            stayed.iter().filter(|s| **s == (vk, from)).count()
-        });
-        if times >= 2 || (times == 1 && after_text) {
-            return;
-        }
-        let mut waited = FOCUS_SETTLE_MS;
-        loop {
-            // With either element unknown, no move has been seen.
-            let now = self.backend.focused_element();
-            let moved = matches!((from, now), (Some(from), Some(now)) if now != from);
-            if moved || self.interrupted() {
-                return;
-            }
-            if waited >= FOCUS_MOVE_LIMIT_MS {
-                if let (Some(from), Some(_)) = (from, now) {
-                    stayed.push((vk, from));
-                }
-                return;
-            }
-            self.backend.sleep_ms(FOCUS_POLL_MS);
-            waited += FOCUS_POLL_MS;
-        }
     }
 
     fn key_press(
@@ -471,22 +437,32 @@ impl<B: Backend> WinProvider<B> {
             None => None,
         };
         let mut progress = self.start(focus)?;
+        self.focus.stayed.clear();
+        // Checked before the first key; `press_modifiers` takes the progress for its
+        // guard, so the element checked is carried in a copy.
+        let mut into = None;
         let pressed = self.press_modifiers(modifiers, &mut progress, &mut |p, pr| {
-            p.guard_text(focus, pr)
+            let mut checked = Progress { into, ..*pr };
+            p.guard_text(focus, &mut checked, false)?;
+            into = checked.into;
+            Ok(())
         })?;
-        // The Tab or Enter sent, and the element it was sent to.
-        let mut moving = None;
+        progress.into = into;
+        let mut sent = None;
         if let Some((vk, extended)) = code {
-            self.guard_text(focus, &progress)?;
-            if vk == keys::TAB || vk == keys::RETURN {
-                moving = Some((vk, self.backend.focused_element()));
-            }
+            self.guard_text(focus, &mut progress, false)?;
+            sent = Some((vk, progress.into));
             self.tap(vk, extended, &mut progress)?;
         }
         self.release_modifiers(&pressed, &mut progress)?;
+        let (vk, from) = match sent {
+            Some((vk, from)) => (Some(vk), from),
+            None => (None, into),
+        };
+        self.focus_may_move(from, vk);
         // Waited out as within a typed text: the next command may type where it went.
-        if let Some((vk, from)) = moving {
-            self.settle_focus(vk, from, false, &mut Vec::new());
+        if vk.is_some_and(|vk| vk == keys::TAB || vk == keys::RETURN) {
+            self.settle_focus(false);
         }
         Ok(())
     }
@@ -506,15 +482,21 @@ impl<B: Backend> WinProvider<B> {
             self.guard_keys(focus, &progress)?;
         }
         self.post(InputEvent::MouseMove { at }, &mut progress)?;
+        // Asked with nothing held, as the program may take long to answer.
+        let target = self.click_target(at, &progress)?;
         // A modifier is a key event: it goes to the window with keyboard focus, so that
         // window is checked, as is the one the click lands on.
         let pressed = self.press_modifiers(modifiers, &mut progress, &mut |p, pr| {
             p.guard_keys(focus, pr)?;
             p.guard_point(focus, at, pr)
         })?;
+        let mut target = Some(target);
         for _ in 0..count {
             self.guard_point(focus, at, &progress)?;
             self.post(InputEvent::MouseDown { button, at }, &mut progress)?;
+            if let Some(target) = target.take() {
+                self.clicked(target);
+            }
             self.post(InputEvent::MouseUp { button }, &mut progress)?;
         }
         self.release_modifiers(&pressed, &mut progress)
@@ -605,7 +587,15 @@ impl<B: Backend> WinProvider<B> {
             .find(|w| same_app(&w.app, app))
             .ok_or(ProviderError::TargetGone)?;
         self.may_focus(&window)?;
-        self.backend.raise_window(&window.id)
+        self.raise(&window.id)
+    }
+
+    /// Brings a window forward, which moves the keyboard focus to it.
+    fn raise(&mut self, window: &WindowId) -> Result<(), ProviderError> {
+        let from = self.focus_before();
+        self.backend.raise_window(window)?;
+        self.focus_may_move(from, None);
+        Ok(())
     }
 
     fn capture(
@@ -953,7 +943,9 @@ impl<B: Backend> DesktopProvider for WinProvider<B> {
                     self.focus_app(app)?;
                 } else {
                     self.surface()?;
+                    let from = self.focus_before();
                     self.backend.open_app(app)?;
+                    self.focus_may_move(from, None);
                 }
                 ActionOutput::Done
             }
@@ -970,7 +962,7 @@ impl<B: Backend> DesktopProvider for WinProvider<B> {
                     return Err(ProviderError::TargetGone);
                 }
                 self.may_focus(&w)?;
-                self.backend.raise_window(&w.id)?;
+                self.raise(&w.id)?;
                 ActionOutput::Done
             }
         })
@@ -1098,18 +1090,18 @@ impl<B: Backend> Drag for Dragging<'_, B> {
         // With the button held, a stop or the person taking over releases it wherever the
         // pointer has got to, and a drop there is input to what lies under it: under a
         // constraint, nothing but what it allows may be on the path.
-        if *self.focus != FocusConstraint::Device {
-            for at in drag_path(from, self.to, DRAG_STEPS) {
-                p.guard_point(self.focus, at, &self.progress)?;
-            }
-        }
-        p.guard_point(self.focus, from, &self.progress)?;
+        p.guard_path(self.focus, from, self.to, &self.progress)?;
         p.post(InputEvent::MouseMove { at: from }, &mut self.progress)?;
         let button = MouseButton::Left;
+        let target = p.click_target(from, &self.progress)?;
+        // The program may have taken long to answer: a window may have come up meanwhile.
+        p.guard_path(self.focus, from, self.to, &self.progress)?;
         p.post(
             InputEvent::MouseDown { button, at: from },
             &mut self.progress,
-        )
+        )?;
+        p.clicked(target);
+        Ok(())
     }
 
     fn pause(&mut self) {

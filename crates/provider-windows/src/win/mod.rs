@@ -35,8 +35,8 @@ pub use guard::release_held_on_eof;
 pub use hotkey::{HotkeyError, StopHotkey, STOP_HOTKEY};
 
 use crate::backend::{
-    Backend, CaptureRequest, Control, ControlDetails, Desktop, ElementBackend, HeldInput,
-    InputEvent, PersonRecent, Press, Target,
+    Backend, CaptureRequest, Control, ControlDetails, Desktop, ElementBackend, FocusReport,
+    HeldInput, InputEvent, PersonRecent, Press, Target,
 };
 use crate::guard::Teller;
 use crate::image::Rgb;
@@ -45,10 +45,10 @@ use dewee_desktop_control::{
     AppId, AppInfo, Bounds, DisplayId, DisplayInfo, OsPoint, ProviderError, TakeoverSupport,
     WindowId, WindowInfo,
 };
-use dewee_provider_shared::Keeper;
+use dewee_provider_shared::{Asker, Keeper, Unanswered};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
@@ -68,6 +68,17 @@ fn dpi_aware() {
     // SAFETY: the argument is one of the documented awareness contexts; the call affects
     // only the calling thread.
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+}
+
+/// Asks UI Automation about what a click is about to land on, on a thread a stop can leave
+/// behind. One for the process, so that the thread and its client are made once, and anew
+/// only after a stop left one behind.
+fn click_asker() -> MutexGuard<'static, Asker> {
+    static ASKER: OnceLock<Mutex<Asker>> = OnceLock::new();
+    ASKER
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The value every input event this backend sends carries, so the input hooks tell them
@@ -421,12 +432,45 @@ impl Backend for System {
         asked.is_ok() && routing == MOUSEWHEEL_ROUTING_MOUSE_POS
     }
 
-    fn password_focused(&self) -> Option<bool> {
-        password::focused()
+    fn focus_report(&self) -> FocusReport {
+        password::report()
     }
 
-    fn focused_element(&self) -> Option<u64> {
-        password::focused_element()
+    fn focus_report_unless(
+        &mut self,
+        give_up: &dyn Fn() -> bool,
+    ) -> Result<FocusReport, Unanswered> {
+        click_asker().ask(|_| password::report(), give_up)
+    }
+
+    fn keeps_focus(&self, vk: u16) -> bool {
+        password::keeps_focus(vk)
+    }
+
+    fn password_at(&self, at: OsPoint) -> Option<bool> {
+        dpi_aware();
+        password::at(at)
+    }
+
+    fn password_at_unless(
+        &mut self,
+        at: OsPoint,
+        give_up: &dyn Fn() -> bool,
+    ) -> Result<Option<bool>, Unanswered> {
+        click_asker().ask(
+            move |_| {
+                // The helper thread is given physical coordinates too.
+                dpi_aware();
+                password::at(at)
+            },
+            give_up,
+        )
+    }
+
+    fn now_ms(&self) -> u64 {
+        static STARTED: OnceLock<Instant> = OnceLock::new();
+        let elapsed = STARTED.get_or_init(Instant::now).elapsed();
+        u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
     }
 
     fn cursor(&self) -> Option<OsPoint> {

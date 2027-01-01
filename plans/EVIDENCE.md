@@ -374,6 +374,16 @@ Refs #580. 2027-01-01: **no physical computer**, and no gate or slice status abo
 - The same run's one-lane element search stop under 8 CPU burners **failed**: p95 310.6 ms against 250. The slowest waited 263.5 ms after the stop for the application's process id and then 401.6 ms for its process list, asked for straight after. A search now looks the application up once. In the run with that (53106546091, `6b08198c`) the same step ran at p50 / p95 / max 4.7 / 109.7 / 131.1 ms, the one-lane parity run passed 80 of 80, and on Windows revoke to the answer under load was p95 146.8 and 151.9 ms. One passing run does not show the miss cannot recur: a single Accessibility call in flight still holds the stop.
 - **NOT TESTED**: a physical computer, a real Gateway.
 
+## Computer Use: text waits for the focus to be established (Linux container only)
+
+Refs #583. 2027-01-01: **no physical computer**, and no gate or slice status above changes.
+
+- Deterministic tests over the fake backends reproduce a late focus report and failed before the change: Windows, a report that stays on the old field past the 1 s wait after a Tab, after a click, and a move the program makes while text is typed (3 tests); macOS, secure input coming on after a click, a key, typed text, and while text is typed (2 tests).
+- From the review: a click releases an earlier hold only once the focus is seen to move; what cannot be told at the point clicked holds text for 5 s; a click's target is asked about on a thread a stop can leave behind, with nothing pressed meanwhile (deterministic tests over the fake backend).
+- The one hosted-runner failure that prompted this (`browser password field after Tab`, run 53096866303) was not reproduced, and what UI Automation answered with during it is **not known**. The provider went on typing when it had not seen a Tab move the focus; it now does not.
+- Linux (X11 and Wayland) does not check typed keys for password fields, before or after this change.
+- **NOT TESTED**: a physical computer, a real Gateway.
+
 ## #212 shared composer, local media and #214 L0 (partial)
 
 Base dev 61fcc15. Linux Chromium 154 with synthetic microphone, English component harness, 390/768/1024/1440 px. Recorded WebM, stopped, played, confirmed and detached at all widths. Ogg and WebM play/seek, video PiP and Escape cleanup at 390px. Local Worker with real response headers passed capture, mute and resume. The L0 loopback probe then failed with no ICE candidate. No provider, external media or real calls. Physical audio devices, signed desktop WebViews, Safari and authenticated staging remain unverified.

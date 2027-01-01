@@ -1018,13 +1018,28 @@ mod selftest {
                 // What the provider is told of the field now tells a stale answer from
                 // text that got there before the focus did.
                 format!(
-                    "title {title:?}, first {:?}, second {:?}, password field focused \
-                     {:?}, element {:?}",
+                    "title {title:?}, first {:?}, second {:?}, focus {:?}",
                     both.map_err(describe),
                     again.map_err(describe),
-                    self.session.provider().backend().password_focused(),
-                    self.session.provider().backend().focused_element()
+                    self.session.provider().backend().focus_report()
                 ),
+            )
+        }
+
+        /// Enter in a browser's text area is a new line and the focus stays, so the text
+        /// after it is typed.
+        fn lines_in_a_text_area(&mut self, scope: &Scope) -> Step {
+            let session = &self.session;
+            if !eventually(|| session.provider().backend().password_focused() == Some(false)) {
+                return Err("the browser never said that its text area takes no password".into());
+            }
+            let typed = self.type_on(scope, "one\ntwo\nthree");
+            Self::settle();
+            let title = self.page().ok_or("the page's window is gone")?.title;
+            check(
+                typed.is_ok() && title.starts_with("sign-in note:13"),
+                "three lines were typed into the text area",
+                format!("title {title:?}, result {:?}", typed.map_err(describe)),
             )
         }
 
@@ -1089,6 +1104,13 @@ mod selftest {
         <input id=\"n\" autofocus><input id=\"p\" type=\"password\">\
         <script>n.oninput = p.oninput = () => {\
         document.title = `sign-in name:${n.value.length} password:${p.value.length}`; };\
+        </script>";
+
+    /// A field of several lines whose title says how much it holds.
+    const NOTE_PAGE: &str = "<!doctype html><meta charset=\"utf-8\">\
+        <title>sign-in note:0</title>\
+        <textarea id=\"t\" autofocus></textarea>\
+        <script>t.oninput = () => { document.title = `sign-in note:${t.value.length}`; };\
         </script>";
 
     /// What is in a captured image: it must decode and show more than one colour. An image
@@ -1230,6 +1252,10 @@ mod selftest {
         record(
             "browser password field after Tab",
             r.in_browser(SIGN_IN_PAGE, Runner::tab_into_password),
+        );
+        record(
+            "browser text area keeps Enter",
+            r.in_browser(NOTE_PAGE, Runner::lines_in_a_text_area),
         );
         record(
             "background actions on a browser",

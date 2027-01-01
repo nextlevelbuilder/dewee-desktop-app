@@ -2,10 +2,12 @@
 //! they may land, what is refused, and what is released.
 
 use super::*;
+use crate::backend::FocusReport;
 use crate::{Control, ControlDetails, PersonRecent, Press};
 use dewee_desktop_control::{
     AppInfo, Bounds, CaptureId, DisplayId, KeyCombo, PixelPoint, TakeoverSupport,
 };
+use dewee_provider_shared::Unanswered;
 use dewee_provider_shared::{CaptureSource, DRAG_STEPS};
 use std::cell::Cell;
 
@@ -59,6 +61,23 @@ struct TestBackend {
     /// Which release of which key makes that move: the key, and how many releases of it
     /// kept the focus before this one.
     moving_key: (u16, usize),
+    /// A click makes that move instead of a key.
+    moving_click: bool,
+    /// The program moves the focus on its own once this many events were sent: to another
+    /// field at once, and on to a password field after this much waiting.
+    moves_itself: Option<(usize, u64)>,
+    /// The focused element takes Tab and Enter as text, as an editor or console does.
+    keeps: bool,
+    /// The element here is a password field.
+    password_field: Option<OsPoint>,
+    /// Each click puts the focus on another element.
+    click_moves_focus: bool,
+    /// Whether what is at a point takes a password cannot be told.
+    hit_test_unanswered: bool,
+    /// A stop lands while this many more asks of the program are being answered: the
+    /// first of them that reaches zero is left unanswered.
+    stop_during_hit_test: bool,
+    stop_during_focus_ask: Cell<Option<u32>>,
     /// While that move is not reported yet, which element has focus cannot be told.
     unreadable_while_moving: bool,
     /// No element can be told from another, before the move or during it.
@@ -137,6 +156,14 @@ impl TestBackend {
             password_unanswered: Cell::new(0),
             tab_reported_after_ms: None,
             moving_key: (keys::TAB, 0),
+            moving_click: false,
+            moves_itself: None,
+            keeps: false,
+            password_field: None,
+            click_moves_focus: false,
+            hit_test_unanswered: false,
+            stop_during_hit_test: false,
+            stop_during_focus_ask: Cell::new(None),
             unreadable_while_moving: false,
             no_element_ids: false,
             focus_unreadable: false,
@@ -246,25 +273,38 @@ impl Backend for TestBackend {
     fn wheel_follows_pointer(&self) -> bool {
         !self.wheel_to_focus
     }
-    fn password_focused(&self) -> Option<bool> {
-        if self.tab_reported() {
-            return Some(true);
+    fn focus_report(&self) -> FocusReport {
+        if let Some(asks) = self.stop_during_focus_ask.get() {
+            self.stop_during_focus_ask.set(asks.checked_sub(1));
+            if asks == 0 {
+                self.lane.stop();
+            }
         }
-        if let Some(left) = self.password_unanswered.get().checked_sub(1) {
-            self.password_unanswered.set(left);
-            return None;
+        FocusReport {
+            element: self.element(),
+            password: self.password_answer(),
         }
-        self.password
     }
-    fn focused_element(&self) -> Option<u64> {
-        if self.no_element_ids && !self.tab_reported() {
-            return None;
+    fn keeps_focus(&self, _vk: u16) -> bool {
+        self.keeps
+    }
+    fn password_at(&self, at: OsPoint) -> Option<bool> {
+        (!self.hit_test_unanswered).then_some(self.password_field == Some(at))
+    }
+    fn password_at_unless(
+        &mut self,
+        at: OsPoint,
+        give_up: &dyn Fn() -> bool,
+    ) -> Result<Option<bool>, Unanswered> {
+        if self.stop_during_hit_test {
+            self.lane.stop();
+            assert!(give_up(), "a stop ends the wait for the program");
+            return Err(Unanswered);
         }
-        match (self.tab_reported(), self.waited_since_move()) {
-            (true, _) => Some(2),
-            (false, Some(_)) if self.unreadable_while_moving => None,
-            _ => Some(1),
-        }
+        Ok(self.password_at(at))
+    }
+    fn now_ms(&self) -> u64 {
+        self.slept.get()
     }
     fn cursor(&self) -> Option<OsPoint> {
         self.ui.cursor
@@ -393,6 +433,41 @@ impl Backend for TestBackend {
 }
 
 impl TestBackend {
+    fn password_answer(&self) -> Option<bool> {
+        if self.tab_reported() || self.moved_itself() == Some(true) {
+            return Some(true);
+        }
+        if let Some(left) = self.password_unanswered.get().checked_sub(1) {
+            self.password_unanswered.set(left);
+            return None;
+        }
+        self.password
+    }
+
+    fn element(&self) -> Option<u64> {
+        let clicks = self
+            .sent
+            .iter()
+            .filter(|e| matches!(e, InputEvent::MouseUp { .. }))
+            .count();
+        if self.click_moves_focus && clicks > 0 {
+            return Some(100 + clicks as u64);
+        }
+        match self.moved_itself() {
+            Some(false) => return Some(3),
+            Some(true) => return Some(4),
+            None => {}
+        }
+        if self.no_element_ids && !self.tab_reported() {
+            return None;
+        }
+        match (self.tab_reported(), self.waited_since_move()) {
+            (true, _) => Some(2),
+            (false, Some(_)) if self.unreadable_while_moving => None,
+            _ => Some(1),
+        }
+    }
+
     /// Whether `what` has come about, an element having been read since it was set up.
     fn read_brought(&self, what: elements::DuringRead) -> bool {
         self.ui.read_happened.get() && self.ui.during_read == Some(what)
@@ -409,19 +484,34 @@ impl TestBackend {
     fn waited_since_move(&self) -> Option<u64> {
         self.tab_reported_after_ms?;
         let (key, kept) = self.moving_key;
+        let click = self.moving_click;
         let (sent, _) = self
             .sent
             .iter()
             .enumerate()
-            .filter(|(_, e)| matches!(e, InputEvent::KeyUp { vk, .. } if *vk == key))
+            .filter(|(_, e)| match e {
+                InputEvent::MouseUp { .. } => click,
+                InputEvent::KeyUp { vk, .. } => !click && *vk == key,
+                _ => false,
+            })
             .nth(kept)?;
-        Some(
-            self.sleeps
-                .iter()
-                .filter(|(events, _)| *events > sent)
-                .map(|(_, ms)| ms)
-                .sum(),
-        )
+        Some(self.waited_after(sent + 1))
+    }
+
+    /// How long was waited once `events` events had been sent.
+    fn waited_after(&self, events: usize) -> u64 {
+        self.sleeps
+            .iter()
+            .filter(|(sent, _)| *sent >= events)
+            .map(|(_, ms)| ms)
+            .sum()
+    }
+
+    /// Where a move the program made on its own has got to: whether the password field is
+    /// reported yet.
+    fn moved_itself(&self) -> Option<bool> {
+        let (events, after) = self.moves_itself?;
+        (self.sent.len() >= events).then(|| self.waited_after(events) >= after)
     }
 }
 
@@ -518,7 +608,7 @@ fn vietnamese_is_typed_as_given_in_bounded_pieces() {
     // Precomposed and decomposed, an emoji on the piece boundary, a tab and a Windows line
     // ending.
     let text = "Tiếng Việt có dấu, Tie\u{302}\u{301}ng Vie\u{323}\u{302}t\t\u{1F600}\r\nxong";
-    let mut p = provider();
+    let mut p = provider_with(|b| b.keeps = true);
     p.perform(&type_text(text), &[], &editor_window()).unwrap();
     assert_eq!(typed(&p), text.replace("\r\n", "\n"));
     for event in &p.backend.sent {
@@ -546,7 +636,7 @@ fn a_focus_move_reported_late_still_keeps_text_out_of_a_password_field() {
 
 #[test]
 fn where_tab_keeps_the_focus_only_the_first_one_waits_it_out() {
-    let mut p = provider();
+    let mut p = provider_with(|b| b.keeps = true);
     p.perform(&type_text("a\tb\tc\td"), &[], &FocusConstraint::Device)
         .unwrap();
     assert_eq!(typed(&p), "a\tb\tc\td");
@@ -559,6 +649,7 @@ fn a_second_enter_in_a_row_gets_the_whole_wait_again() {
     let mut p = provider_with(|b| {
         b.tab_reported_after_ms = Some(600);
         b.moving_key = (keys::RETURN, 1);
+        b.keeps = true;
     });
     assert_eq!(
         p.perform(&type_text("us\n\nsecret"), &[], &FocusConstraint::Device),
@@ -569,7 +660,7 @@ fn a_second_enter_in_a_row_gets_the_whole_wait_again() {
 
 #[test]
 fn keys_that_keep_the_focus_in_a_row_are_waited_out_at_most_twice() {
-    let mut p = provider();
+    let mut p = provider_with(|b| b.keeps = true);
     p.perform(&type_text("a\t\t\t\t\t\tb"), &[], &FocusConstraint::Device)
         .unwrap();
     assert!(p.backend.slept.get() < 2 * FOCUS_MOVE_LIMIT_MS + 4 * FOCUS_SETTLE_MS + 100);
@@ -589,16 +680,18 @@ fn focus_that_cannot_be_told_is_not_taken_as_moved() {
 }
 
 #[test]
-fn focus_that_cannot_be_told_before_the_key_is_waited_out_too() {
-    let mut p = provider_with(|b| {
-        b.tab_reported_after_ms = Some(600);
-        b.no_element_ids = true;
-    });
-    assert_eq!(
-        p.perform(&type_text("user\tsecret"), &[], &FocusConstraint::Device),
-        Err(ProviderError::FailedAfterStart)
-    );
-    assert_eq!(typed(&p), "user\t");
+fn where_no_element_can_be_told_nothing_is_typed() {
+    for action in [type_text("secret"), key(&["a"])] {
+        let mut p = provider_with(|b| b.no_element_ids = true);
+        assert_eq!(
+            p.perform(&action, &[], &FocusConstraint::Device)
+                .map(|_| ()),
+            Err(ProviderError::SecureInput),
+            "{action:?}"
+        );
+        assert!(p.backend.sent.is_empty(), "{action:?}");
+        assert!(p.backend.slept.get() <= 2_000, "{}", p.backend.slept.get());
+    }
 }
 
 #[test]
@@ -618,7 +711,7 @@ fn a_late_focus_move_is_waited_for_before_the_next_command_too() {
 
 #[test]
 fn a_tab_is_given_time_to_move_the_focus_before_the_next_check() {
-    let mut p = provider();
+    let mut p = provider_with(|b| b.keeps = true);
     p.perform(&type_text("user\tsecret"), &[], &FocusConstraint::Device)
         .unwrap();
     // "user", Tab down and up, then the wait before "secret".
@@ -631,6 +724,322 @@ fn a_tab_is_given_time_to_move_the_focus_before_the_next_check() {
     );
     assert_eq!(typed(&p), "user\t");
     assert!(all_released(&p));
+}
+
+#[test]
+fn a_focus_report_later_than_the_wait_keeps_the_rest_of_the_text_back() {
+    // The browser goes on reporting the user name field long after the Tab has put the
+    // focus into the password field.
+    let mut p = provider_with(|b| b.tab_reported_after_ms = Some(4_000));
+    assert_eq!(
+        p.perform(&type_text("user\tsecret"), &[], &FocusConstraint::Device),
+        Err(ProviderError::FailedAfterStart)
+    );
+    assert_eq!(typed(&p), "user\t");
+    let sent = p.backend.sent.len();
+    assert_eq!(
+        p.perform(&type_text("secret"), &[], &FocusConstraint::Device),
+        Err(ProviderError::SecureInput)
+    );
+    assert_eq!(p.backend.sent.len(), sent);
+}
+
+#[test]
+fn a_click_is_waited_for_before_text_follows_it() {
+    let mut p = provider_with(|b| {
+        b.tab_reported_after_ms = Some(600);
+        b.moving_click = true;
+    });
+    p.perform(
+        &click(Button::Left, 1, Vec::new()),
+        &[IN_EDITOR],
+        &FocusConstraint::Device,
+    )
+    .unwrap();
+    let sent = p.backend.sent.len();
+    assert_eq!(
+        p.perform(&type_text("secret"), &[], &FocusConstraint::Device),
+        Err(ProviderError::SecureInput)
+    );
+    assert_eq!(p.backend.sent.len(), sent);
+}
+
+#[test]
+fn focus_the_program_moves_during_typing_is_waited_for() {
+    let mut p = provider_with(|b| b.moves_itself = Some((2, 50)));
+    assert_eq!(
+        p.perform(&type_text(LONG), &[], &FocusConstraint::Device),
+        Err(ProviderError::FailedAfterStart)
+    );
+    assert_eq!(typed(&p), LONG[..40]);
+    assert!(all_released(&p));
+}
+
+#[test]
+fn a_tab_or_enter_not_seen_to_move_the_focus_ends_typing_outside_an_editor() {
+    for text in ["user\tsecret", "user\nsecret"] {
+        let mut p = provider();
+        assert_eq!(
+            p.perform(&type_text(text), &[], &FocusConstraint::Device),
+            Err(ProviderError::FailedAfterStart)
+        );
+        assert_eq!(p.backend.sent.len(), 3, "{text:?}");
+        assert!(all_released(&p));
+    }
+    // In an editor or a console the same keys are text, and typing goes on.
+    let mut p = provider_with(|b| b.keeps = true);
+    p.perform(&type_text("user\nsecret"), &[], &FocusConstraint::Device)
+        .unwrap();
+    assert_eq!(typed(&p), "user\nsecret");
+}
+
+#[test]
+fn an_unseen_tab_holds_text_back_for_a_while_and_not_for_ever() {
+    let mut p = provider();
+    p.perform(&key(&["tab"]), &[], &FocusConstraint::Device)
+        .unwrap();
+    let sent = p.backend.sent.len();
+    for action in [type_text("secret"), key(&["a"]), key(&["tab"])] {
+        assert_eq!(
+            p.perform(&action, &[], &FocusConstraint::Device)
+                .map(|_| ()),
+            Err(ProviderError::SecureInput),
+            "{action:?}"
+        );
+    }
+    assert_eq!(p.backend.sent.len(), sent);
+    p.perform(
+        &DesktopAction::Wait { ms: FOCUS_HOLD_MS },
+        &[],
+        &FocusConstraint::Device,
+    )
+    .unwrap();
+    p.perform(&type_text("secret"), &[], &FocusConstraint::Device)
+        .unwrap();
+}
+
+#[test]
+fn only_a_click_that_lands_lets_held_text_go() {
+    let held = |action: DesktopAction, points: Vec<OsPoint>, focus: FocusConstraint| {
+        let mut p = provider_with(|b| b.click_moves_focus = true);
+        p.perform(&key(&["tab"]), &[], &FocusConstraint::Device)
+            .unwrap();
+        let acted = p.perform(&action, &points, &focus).map(|_| ());
+        let typed = p
+            .perform(&type_text("hello"), &[], &FocusConstraint::Device)
+            .map(|_| ());
+        (acted, typed)
+    };
+    let click = click(Button::Left, 1, Vec::new());
+    assert_eq!(
+        held(click, vec![IN_EDITOR], FocusConstraint::Device),
+        (Ok(()), Ok(()))
+    );
+    // Bringing the window that has focus to the front moves no focus.
+    let app = AppId::new(EDITOR).unwrap();
+    let raise = DesktopAction::FocusApp { app };
+    assert_eq!(
+        held(raise, Vec::new(), FocusConstraint::Device),
+        (Ok(()), Err(ProviderError::SecureInput))
+    );
+    // A drag that is refused before the button goes down chose nothing.
+    let (acted, typed) = held(drag_action(), vec![IN_EDITOR, IN_OTHER], editor());
+    assert!(acted.is_err());
+    assert_eq!(typed, Err(ProviderError::SecureInput));
+}
+
+#[test]
+fn a_clicked_password_field_takes_nothing_however_late_the_focus_is_reported() {
+    // The program never says the focus went there.
+    let mut p = provider_with(|b| b.password_field = Some(IN_EDITOR));
+    p.perform(
+        &click(Button::Left, 1, Vec::new()),
+        &[IN_EDITOR],
+        &FocusConstraint::Device,
+    )
+    .unwrap();
+    p.perform(
+        &DesktopAction::Wait { ms: 60_000 },
+        &[],
+        &FocusConstraint::Device,
+    )
+    .unwrap();
+    let sent = p.backend.sent.len();
+    for action in [type_text("secret"), key(&["a"]), key(&["ctrl", "v"])] {
+        assert_eq!(
+            p.perform(&action, &[], &FocusConstraint::Device)
+                .map(|_| ()),
+            Err(ProviderError::SecureInput),
+            "{action:?}"
+        );
+    }
+    // Only the clicks: no key was pressed.
+    assert_eq!(typed(&p), "");
+    assert!(all_released(&p));
+    assert_eq!(p.backend.sent.len(), sent);
+    // A click somewhere else lets text go again once the focus is seen to move, and so
+    // does the person moving there.
+    p.backend.click_moves_focus = true;
+    p.perform(
+        &click(Button::Left, 1, Vec::new()),
+        &[ALSO_IN_EDITOR],
+        &FocusConstraint::Device,
+    )
+    .unwrap();
+    p.perform(&type_text("ok"), &[], &FocusConstraint::Device)
+        .unwrap();
+    let mut p = provider_with(|b| b.password_field = Some(IN_EDITOR));
+    p.perform(
+        &click(Button::Left, 1, Vec::new()),
+        &[IN_EDITOR],
+        &FocusConstraint::Device,
+    )
+    .unwrap();
+    p.backend.mark = Some(1);
+    p.perform(&type_text("ok"), &[], &FocusConstraint::Device)
+        .unwrap();
+}
+
+#[test]
+fn a_click_that_leaves_the_focus_where_it_was_lets_nothing_go() {
+    let there = |p: &mut WinProvider<TestBackend>, at: OsPoint, button: Button| {
+        p.perform(
+            &click(button, 1, Vec::new()),
+            &[at],
+            &FocusConstraint::Device,
+        )
+        .unwrap();
+    };
+    // After a click on a password field whose focus the program never reports.
+    for button in [Button::Left, Button::Right, Button::Middle] {
+        let mut p = provider_with(|b| b.password_field = Some(IN_EDITOR));
+        there(&mut p, IN_EDITOR, Button::Left);
+        there(&mut p, ALSO_IN_EDITOR, button);
+        let sent = p.backend.sent.len();
+        assert_eq!(
+            p.perform(&type_text("secret"), &[], &FocusConstraint::Device),
+            Err(ProviderError::SecureInput),
+            "{button:?}"
+        );
+        assert_eq!(p.backend.sent.len(), sent);
+    }
+    // After a Tab that was not seen to move the focus.
+    let mut p = provider();
+    p.perform(&key(&["tab"]), &[], &FocusConstraint::Device)
+        .unwrap();
+    there(&mut p, IN_EDITOR, Button::Left);
+    let sent = p.backend.sent.len();
+    assert_eq!(
+        p.perform(&type_text("secret"), &[], &FocusConstraint::Device),
+        Err(ProviderError::SecureInput)
+    );
+    assert_eq!(p.backend.sent.len(), sent);
+}
+
+#[test]
+fn a_click_in_another_window_does_not_let_a_password_window_go() {
+    let mut p = provider_with(|b| {
+        b.password_field = Some(IN_EDITOR);
+        b.click_moves_focus = true;
+    });
+    for at in [IN_EDITOR, IN_OTHER] {
+        p.perform(
+            &click(Button::Left, 1, Vec::new()),
+            &[at],
+            &FocusConstraint::Device,
+        )
+        .unwrap();
+    }
+    // Back in the editor, without a click there.
+    assert_eq!(
+        p.perform(&type_text("secret"), &[], &FocusConstraint::Device),
+        Err(ProviderError::SecureInput)
+    );
+    p.backend.focused = Some(1);
+    p.perform(&type_text("ok"), &[], &FocusConstraint::Device)
+        .unwrap();
+}
+
+#[test]
+fn a_click_on_what_cannot_be_told_holds_text_back_for_a_while() {
+    let mut p = provider_with(|b| b.hit_test_unanswered = true);
+    p.perform(
+        &click(Button::Left, 1, Vec::new()),
+        &[IN_EDITOR],
+        &FocusConstraint::Device,
+    )
+    .unwrap();
+    let sent = p.backend.sent.len();
+    assert_eq!(
+        p.perform(&type_text("secret"), &[], &FocusConstraint::Device),
+        Err(ProviderError::SecureInput)
+    );
+    assert_eq!(p.backend.sent.len(), sent);
+    p.perform(
+        &DesktopAction::Wait { ms: FOCUS_HOLD_MS },
+        &[],
+        &FocusConstraint::Device,
+    )
+    .unwrap();
+    p.perform(&type_text("ok"), &[], &FocusConstraint::Device)
+        .unwrap();
+}
+
+#[test]
+fn a_stop_while_a_click_target_is_asked_about_presses_nothing() {
+    let drag = drag_action();
+    let cases = [
+        (
+            click(Button::Left, 1, vec![Modifier::Shift]),
+            vec![IN_EDITOR],
+        ),
+        (drag, vec![IN_EDITOR, ALSO_IN_EDITOR]),
+    ];
+    for (action, points) in cases {
+        let mut p = provider_with(|b| b.stop_during_hit_test = true);
+        assert_eq!(
+            p.perform(&action, &points, &FocusConstraint::Device)
+                .map(|_| ()),
+            Err(ProviderError::FailedAfterStart),
+            "{action:?}"
+        );
+        // Only the pointer was moved: no key and no button went down.
+        assert!(
+            matches!(p.backend.sent[..], [InputEvent::MouseMove { .. }]),
+            "{:?}",
+            p.backend.sent
+        );
+    }
+}
+
+#[test]
+fn a_stop_while_the_focus_is_asked_about_sends_no_more() {
+    // The program answers after the stop has landed.
+    let mut p = provider_with(|b| b.stop_during_focus_ask.set(Some(0)));
+    assert_eq!(
+        p.perform(&type_text("secret"), &[], &FocusConstraint::Device),
+        Err(ProviderError::TargetGone)
+    );
+    assert!(p.backend.sent.is_empty());
+    // Before the second piece of text.
+    let mut p = provider_with(|b| b.stop_during_focus_ask.set(Some(1)));
+    assert_eq!(
+        p.perform(&type_text(LONG), &[], &FocusConstraint::Device),
+        Err(ProviderError::FailedAfterStart)
+    );
+    assert_eq!(typed(&p), LONG[..20]);
+    assert!(all_released(&p));
+}
+
+#[test]
+fn a_stop_ends_the_wait_for_a_focus_move() {
+    let mut p = provider();
+    p.backend.then = Some((3, Then::Stop));
+    assert_eq!(
+        p.perform(&type_text("user\tsecret"), &[], &FocusConstraint::Device),
+        Err(ProviderError::FailedAfterStart)
+    );
+    assert!(p.backend.slept.get() < FOCUS_SETTLE_MS + 100);
 }
 
 #[test]
