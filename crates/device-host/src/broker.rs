@@ -310,14 +310,18 @@ impl StopSwitch {
     pub fn trip(&self) {
         // Every lane before anything that could wait.
         self.interrupt_all();
-        self.device_lane().stop();
-        self.0.tripped.store(true, Ordering::SeqCst);
-        {
-            let mut control = self.control();
-            control.held = true;
-            self.cut(&mut control, |_, _| Some(FailureCode::Stopped));
-        }
-        (self.0.on_trip)();
+        // The journal write comes last: the broker hears of the stop without waiting for
+        // the disk, and no disk write lies between the stop and that news for a resume to
+        // slip into.
+        self.device_lane().stop_then(|| {
+            self.0.tripped.store(true, Ordering::SeqCst);
+            {
+                let mut control = self.control();
+                control.held = true;
+                self.cut(&mut control, |_, _| Some(FailureCode::Stopped));
+            }
+            (self.0.on_trip)();
+        });
     }
 
     fn control(&self) -> MutexGuard<'_, Control> {
@@ -2242,6 +2246,7 @@ impl<P: DesktopProvider> Broker<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dewee_device_broker::{JournalRecord, LoadError, MemoryJournal};
 
     /// The reader reads ahead of the broker's thread: pins it read after a `connect`
     /// apply to the relay that `connect` starts later.
@@ -2256,5 +2261,58 @@ mod tests {
         let current = Arc::new(AtomicBool::new(false));
         switch.guard_socket(vec![CertificatePin([1; 32])], Arc::clone(&current));
         assert!(!current.load(Ordering::SeqCst));
+    }
+
+    /// A journal whose append waits while the test holds `disk`.
+    #[derive(Debug, Default)]
+    struct SlowJournal {
+        inner: MemoryJournal,
+        disk: Mutex<()>,
+    }
+
+    impl StoreJournal for SlowJournal {
+        fn load(&self) -> Result<Vec<JournalRecord>, LoadError> {
+            self.inner.load()
+        }
+
+        fn append(&self, record: &JournalRecord) -> Result<(), JournalError> {
+            let _disk = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
+            self.inner.append(record)
+        }
+
+        fn replace(&self, records: &[JournalRecord]) -> Result<(), JournalError> {
+            self.inner.replace(records)
+        }
+
+        fn set_aside_corrupt(&self, now_ms: u64) -> Result<(), JournalError> {
+            self.inner.set_aside_corrupt(now_ms)
+        }
+    }
+
+    #[test]
+    fn the_broker_hears_of_a_stop_before_the_stop_is_written() {
+        let (tell, heard) = std::sync::mpsc::channel();
+        let switch = StopSwitch::new(move || {
+            let _ = tell.send(());
+        });
+        let journal = Arc::new(SlowJournal::default());
+        let shared: Arc<dyn StoreJournal> = journal.clone();
+        let (store, _, _) = open_store(&shared, 0, GrantStore::open).unwrap();
+        switch.set_device_lane(store.device_lane());
+        let written = journal.inner.records().len();
+        let disk = journal.disk.lock().unwrap();
+        let stopper = std::thread::spawn({
+            let switch = switch.clone();
+            move || switch.trip()
+        });
+        heard
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("told while the disk is busy");
+        assert!(switch.take_trip());
+        assert_eq!(store.device_lane().state(), LaneState::Stopped);
+        assert_eq!(journal.inner.records().len(), written);
+        drop(disk);
+        stopper.join().unwrap();
+        assert!(journal.inner.records().len() > written);
     }
 }
