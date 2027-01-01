@@ -379,7 +379,7 @@ Refs #580. 2027-01-01: **no physical computer**, and no gate or slice status abo
 Refs #583. 2027-01-01: **no physical computer**, and no gate or slice status above changes.
 
 - Deterministic tests over the fake backends reproduce a late focus report and failed before the change: Windows, a report that stays on the old field past the 1 s wait after a Tab, after a click, and a move the program makes while text is typed (3 tests); macOS, secure input coming on after a click, a key, typed text, and while text is typed (2 tests).
-- From the review: a click releases an earlier hold only once the focus is seen to move; what cannot be told at the point clicked holds text for 5 s; UI Automation is asked on a thread a stop can leave behind, with nothing pressed while a click's target is asked about (deterministic tests over the fake backend).
+- From the review: a click releases an earlier hold only once the focus is seen to move; what cannot be told at the point clicked holds text for 5 s; a click's target is asked about on a thread a stop can leave behind, with nothing pressed meanwhile (deterministic tests over the fake backend).
 - The one hosted-runner failure that prompted this (`browser password field after Tab`, run 53096866303) was not reproduced, and what UI Automation answered with during it is **not known**. The provider went on typing when it had not seen a Tab move the focus; it now does not.
 - Linux (X11 and Wayland) does not check typed keys for password fields, before or after this change.
 - **NOT TESTED**: a physical computer, a real Gateway.

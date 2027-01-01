@@ -226,7 +226,8 @@ pub struct System {
     elevated_by_uac: bool,
     /// The backend of an element lane, which sends no input.
     lane: bool,
-    /// Asks UI Automation about the input's target, on a thread a stop can leave behind.
+    /// Asks UI Automation what a click is about to land on, and where the focus was before
+    /// input that can move it, on a thread a stop can leave behind.
     asker: Asker,
     /// For the self-test's measurements: told of each event sent.
     #[cfg(feature = "selftest")]
@@ -437,14 +438,6 @@ impl Backend for System {
 
     fn keeps_focus(&self, vk: u16) -> bool {
         password::keeps_focus(vk)
-    }
-
-    fn keeps_focus_unless(
-        &mut self,
-        vk: u16,
-        give_up: &dyn Fn() -> bool,
-    ) -> Result<bool, Unanswered> {
-        self.asker.ask(move |_| password::keeps_focus(vk), give_up)
     }
 
     fn password_at(&self, at: OsPoint) -> Option<bool> {

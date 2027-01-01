@@ -118,7 +118,7 @@ Text and keys are not sent into a password field. The check asks what has focus,
 - After a Tab or Enter it waits up to 1 s to see another element. If none is seen and the field does not take that key as text, where the focus is is unknown: the rest of the text is not typed (`outcome_unknown`), and further text is refused `secure_input` until another element is reported (also after a click, as a click can leave the focus where it was) or 5 s have passed. A field takes the key as text when it is a console, a Win32 edit control of several lines, a document no web engine draws, or, for Enter only, a field that says it holds several lines, such as a browser's text area.
 - A newly reported element must still be reported 50 ms later. An element that changes between two pieces of text, without the provider having moved it, must come to rest before the next piece.
 - A click on a password field holds back all keys and text for that window until a later click elsewhere in it is seen to move the focus, or the person uses the mouse or keyboard, whatever the program reports meanwhile. Where what was clicked cannot be told, the hold ends by itself after 5 s.
-- A stop does not wait for a program's answer about the focus or about what is at the point clicked.
+- A click or drag asks what is at its point, and where the focus was, before anything is pressed, and a stop does not wait for the answer. The checks before a key or a piece of text are waited for, each call for up to 1 s.
 
 The price: a Tab or Enter that leaves the focus in a single-line field ends the text there; so does a Tab in a code editor drawn by a web engine. The agent looks, then sends the rest.
 

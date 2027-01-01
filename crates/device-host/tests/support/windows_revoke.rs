@@ -295,7 +295,11 @@ impl Drive {
         self.peer.ok(&ack, json!({}));
         let started = Instant::now();
         while !lock(&self.sent).underway {
-            assert!(started.elapsed() < WAIT, "trial {n}: nothing was typed");
+            assert!(
+                started.elapsed() < WAIT,
+                "trial {n}: nothing was typed; the Gateway had {:?}",
+                self.peer.requests
+            );
             self.peer.pump(Duration::from_millis(1));
         }
         let wait = Duration::from_millis(self.between(10, 500));

@@ -6,6 +6,7 @@ use crate::keys;
 use dewee_desktop_control::OsPoint;
 use std::cell::OnceCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::mem::ManuallyDrop;
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
@@ -41,9 +42,16 @@ pub(super) fn automation() -> Option<IUIAutomation2> {
     Some(automation)
 }
 
+/// [`automation`], never released.
+fn client() -> Option<ManuallyDrop<IUIAutomation2>> {
+    automation().map(ManuallyDrop::new)
+}
+
 thread_local! {
-    /// COM objects stay on the thread that made them.
-    static AUTOMATION: OnceCell<Option<IUIAutomation2>> = const { OnceCell::new() };
+    /// COM objects stay on the thread that made them. Never released: a thread left behind
+    /// by a stop ends later by itself, and a COM call as a thread ends can deadlock.
+    static AUTOMATION: OnceCell<Option<ManuallyDrop<IUIAutomation2>>> =
+        const { OnceCell::new() };
 }
 
 /// The Win32 edit control with keyboard focus, and its window style.
@@ -76,7 +84,7 @@ pub(super) fn report() -> FocusReport {
     let hidden = edit_hides_text();
     let mut report = AUTOMATION
         .with(|cell| {
-            let automation = cell.get_or_init(automation).as_ref()?;
+            let automation = cell.get_or_init(client).as_deref()?;
             // SAFETY: calls on a live COM object of this thread; each returns an error instead
             // of an element or property it cannot give.
             unsafe {
@@ -153,7 +161,7 @@ pub(super) fn keeps_focus(vk: u16) -> bool {
         return true;
     }
     AUTOMATION.with(|cell| {
-        let Some(automation) = cell.get_or_init(automation).as_ref() else {
+        let Some(automation) = cell.get_or_init(client).as_deref() else {
             return false;
         };
         // SAFETY: calls on a live COM object of this thread; each returns an error instead
@@ -190,7 +198,7 @@ pub(super) fn at(at: OsPoint) -> Option<bool> {
         y: at.y.floor() as i32,
     };
     AUTOMATION.with(|cell| {
-        let automation = cell.get_or_init(automation).as_ref()?;
+        let automation = cell.get_or_init(client).as_deref()?;
         // SAFETY: calls on a live COM object of this thread; each returns an error instead
         // of an element or property it cannot give.
         unsafe {

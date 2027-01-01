@@ -317,7 +317,7 @@ pub trait Backend: 'static {
     fn focus_report(&self) -> FocusReport;
     /// [`Backend::focus_report`], left [`Unanswered`] once `give_up` says so: the program
     /// answers when it gets to it, and a stop does not wait for that. The default asks on
-    /// this thread and waits, as do the two like it below.
+    /// this thread and waits, as does the one like it below.
     fn focus_report_unless(
         &mut self,
         give_up: &dyn Fn() -> bool,
@@ -333,15 +333,6 @@ pub trait Backend: 'static {
     /// The element with keyboard focus takes the key `vk`, Tab or Enter, as text: a
     /// console, or an editor of several lines. False when that cannot be told.
     fn keeps_focus(&self, vk: u16) -> bool;
-    /// [`Backend::keeps_focus`], left [`Unanswered`] once `give_up` says so.
-    fn keeps_focus_unless(
-        &mut self,
-        vk: u16,
-        give_up: &dyn Fn() -> bool,
-    ) -> Result<bool, Unanswered> {
-        let _ = give_up;
-        Ok(self.keeps_focus(vk))
-    }
     /// The element at `at` is a password field; `None` when it cannot be told.
     fn password_at(&self, at: OsPoint) -> Option<bool>;
     /// [`Backend::password_at`], left [`Unanswered`] once `give_up` says so.

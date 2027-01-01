@@ -2,8 +2,7 @@
 //! may land, what is refused, and what must be released. Nothing here calls the OS.
 
 use crate::backend::{
-    Backend, CaptureRequest, Desktop, FocusReport, HeldInput, InputEvent, MouseButton, Target,
-    MAX_UNICODE_UNITS,
+    Backend, CaptureRequest, Desktop, HeldInput, InputEvent, MouseButton, Target, MAX_UNICODE_UNITS,
 };
 use crate::keys;
 use crate::state::parse_window_id;
@@ -169,15 +168,6 @@ impl<B: Backend> WinProvider<B> {
         stop_asked(&self.interrupt)
     }
 
-    /// What has keyboard focus. A stop does not wait for the program to say: nothing is
-    /// then known, which refuses input.
-    fn report_focus(&mut self) -> FocusReport {
-        let interrupt = &self.interrupt;
-        self.backend
-            .focus_report_unless(&|| stop_asked(interrupt))
-            .unwrap_or_default()
-    }
-
     /// The person used the mouse or keyboard since the action began, or the watch for that
     /// was lost.
     fn taken_over(&self, progress: &Progress) -> bool {
@@ -270,7 +260,7 @@ impl<B: Backend> WinProvider<B> {
         let wait = AnswerWait::new();
         let mut waited = 0;
         loop {
-            match self.report_focus().password {
+            match self.backend.password_focused() {
                 Some(false) => return Ok(()),
                 None if !wait.over(waited) && !self.interrupted() => {}
                 _ => return Err(ProviderError::SecureInput),

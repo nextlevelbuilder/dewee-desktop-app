@@ -71,9 +71,14 @@ pub(super) struct Focus {
 }
 
 impl<B: Backend> WinProvider<B> {
-    /// The element with focus now, for input about to be sent that can move it.
+    /// The element with focus now, for input about to be sent that can move it. A stop
+    /// does not wait for the program to say.
     pub(super) fn focus_before(&mut self) -> Option<u64> {
-        self.report_focus().element
+        let interrupt = &self.interrupt;
+        self.backend
+            .focus_report_unless(&|| stop_asked(interrupt))
+            .ok()
+            .and_then(|report| report.element)
     }
 
     /// Remembers that input was sent to the element `from` that can have moved the focus:
@@ -204,10 +209,10 @@ impl<B: Backend> WinProvider<B> {
             self.backend.sleep_ms(first);
         }
         let seen = loop {
-            let now = self.report_focus().element;
+            let now = self.backend.focus_report().element;
             if another(from, now) {
                 self.backend.sleep_ms(FOCUS_STABLE_MS);
-                if self.report_focus().element == now {
+                if self.backend.focus_report().element == now {
                     break true;
                 }
             } else if spared || since(&self.backend) >= FOCUS_MOVE_LIMIT_MS {
@@ -227,7 +232,7 @@ impl<B: Backend> WinProvider<B> {
             _ if seen => true,
             // Clicking the field that has focus, or a key that moves nothing, is ordinary.
             None => true,
-            Some(vk) if self.keeps_focus(vk) => {
+            Some(vk) if self.backend.keeps_focus(vk) => {
                 if let Some(from) = from {
                     self.focus.stayed.push((vk, from));
                 }
@@ -239,14 +244,6 @@ impl<B: Backend> WinProvider<B> {
             self.focus.moved = None;
         }
         believed
-    }
-
-    /// [`Backend::keeps_focus`], not taken to where a stop did not wait for the answer.
-    fn keeps_focus(&mut self, vk: u16) -> bool {
-        let interrupt = &self.interrupt;
-        self.backend
-            .keeps_focus_unless(vk, &|| stop_asked(interrupt))
-            .unwrap_or(false)
     }
 
     /// Before keys that could enter or submit something, and before each piece of text:
@@ -270,7 +267,7 @@ impl<B: Backend> WinProvider<B> {
             if !settled {
                 return Err(self.refusal(ProviderError::SecureInput, progress));
             }
-            let report = self.report_focus();
+            let report = self.backend.focus_report();
             if self.held_by_password_click(report) {
                 return Err(self.refusal(ProviderError::SecureInput, progress));
             }

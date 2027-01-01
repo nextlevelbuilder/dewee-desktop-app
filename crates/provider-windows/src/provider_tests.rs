@@ -77,7 +77,7 @@ struct TestBackend {
     /// A stop lands while this many more asks of the program are being answered: the
     /// first of them that reaches zero is left unanswered.
     stop_during_hit_test: bool,
-    stop_during_focus_ask: Option<u32>,
+    stop_during_focus_ask: Cell<Option<u32>>,
     /// While that move is not reported yet, which element has focus cannot be told.
     unreadable_while_moving: bool,
     /// No element can be told from another, before the move or during it.
@@ -163,7 +163,7 @@ impl TestBackend {
             click_moves_focus: false,
             hit_test_unanswered: false,
             stop_during_hit_test: false,
-            stop_during_focus_ask: None,
+            stop_during_focus_ask: Cell::new(None),
             unreadable_while_moving: false,
             no_element_ids: false,
             focus_unreadable: false,
@@ -274,6 +274,12 @@ impl Backend for TestBackend {
         !self.wheel_to_focus
     }
     fn focus_report(&self) -> FocusReport {
+        if let Some(asks) = self.stop_during_focus_ask.get() {
+            self.stop_during_focus_ask.set(asks.checked_sub(1));
+            if asks == 0 {
+                self.lane.stop();
+            }
+        }
         FocusReport {
             element: self.element(),
             password: self.password_answer(),
@@ -296,20 +302,6 @@ impl Backend for TestBackend {
             return Err(Unanswered);
         }
         Ok(self.password_at(at))
-    }
-    fn focus_report_unless(
-        &mut self,
-        give_up: &dyn Fn() -> bool,
-    ) -> Result<FocusReport, Unanswered> {
-        if let Some(asks) = self.stop_during_focus_ask {
-            self.stop_during_focus_ask = asks.checked_sub(1);
-            if asks == 0 {
-                self.lane.stop();
-                assert!(give_up(), "a stop ends the wait for the program");
-                return Err(Unanswered);
-            }
-        }
-        Ok(self.focus_report())
     }
     fn now_ms(&self) -> u64 {
         self.slept.get()
@@ -1022,14 +1014,15 @@ fn a_stop_while_a_click_target_is_asked_about_presses_nothing() {
 
 #[test]
 fn a_stop_while_the_focus_is_asked_about_sends_no_more() {
-    let mut p = provider_with(|b| b.stop_during_focus_ask = Some(0));
+    // The program answers after the stop has landed.
+    let mut p = provider_with(|b| b.stop_during_focus_ask.set(Some(0)));
     assert_eq!(
         p.perform(&type_text("secret"), &[], &FocusConstraint::Device),
         Err(ProviderError::TargetGone)
     );
     assert!(p.backend.sent.is_empty());
     // Before the second piece of text.
-    let mut p = provider_with(|b| b.stop_during_focus_ask = Some(1));
+    let mut p = provider_with(|b| b.stop_during_focus_ask.set(Some(1)));
     assert_eq!(
         p.perform(&type_text(LONG), &[], &FocusConstraint::Device),
         Err(ProviderError::FailedAfterStart)
