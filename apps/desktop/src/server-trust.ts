@@ -23,7 +23,12 @@ export function createServerTrustHost(
       if (!list) throw new Error("Unexpected answer from server_trust_list");
       return list;
     },
-    review: (origin) => ask("server_trust_review", origin),
+    async review(origin) {
+      const outcome = await ask("server_trust_review", origin);
+      // The certificate may have been fixed, or installed on this computer, while the window was open.
+      if (outcome !== "already-open") refusal?.recheck();
+      return outcome;
+    },
     async remove(origin) {
       const outcome = await ask("server_trust_remove", origin);
       // The warning names a requirement that no longer stands; the next request checks again.

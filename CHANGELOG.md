@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Dewee Desktop, in builds that pin certificates: when a pinned server's certificate stops matching while you are signed in, the app now says so and offers **Review certificate**, instead of acting as if the server did not answer. You stay signed in.
+- Dewee Desktop, in builds that pin certificates: when a pinned server's certificate stops matching, or this computer stops trusting it, while you are signed in, the app now says so and offers **Review certificate**, instead of acting as if the server did not answer. You stay signed in.
 
 - Computer Use, still off by default: text typed after the agent presses a button or sets a field in the background now waits for what that may have opened, so it does not land in a password field that has just taken the focus. On Windows, typing also recovers without a restart after UI Automation could not be started once.
 

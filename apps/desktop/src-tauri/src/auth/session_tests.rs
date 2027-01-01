@@ -37,8 +37,8 @@ use super::session::{
     KnowledgeSearchRequest, ManagedServerView, RunStatusRequest, RunTimelineRequest,
     SessionManager, SessionSnapshot, SessionView, SessionsRequest, SignedOutNotice, StreamRequest,
     TeamTaskRequest, TeamTaskReviewRequest, TeamTasksRequest, TraceRequest, UsageRequest,
-    WorkTaskRequest, WorkTaskStopRequest, CERTIFICATE_CHANGED, NO_ANSWER, SECURE_STORE,
-    UNEXPECTED_ANSWER,
+    WorkTaskRequest, WorkTaskStopRequest, CERTIFICATE_CHANGED, CERTIFICATE_UNTRUSTED, NO_ANSWER,
+    SECURE_STORE, UNEXPECTED_ANSWER,
 };
 use super::setup_actions::{SetupActionRespondRequest, SetupActionsRequest};
 use super::store::memory::MemoryStore;
@@ -4612,6 +4612,37 @@ async fn only_a_build_with_tls_pinning_hands_the_relay_socket_its_pin() {
         Vec::new()
     };
     assert_eq!(h.manager.relay_pins(&issuer, &ws_url), expected);
+}
+
+/// The same, when the operating system refuses the certificate before the pin is looked at.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_signed_in_call_the_system_refuses_on_a_pinned_server_says_it_is_not_trusted() {
+    let world = World::new();
+    let stranger = world.untrusted_server();
+    let issuer = Issuer::parse(&stranger.origin()).unwrap();
+    let h = Harness::elsewhere(
+        Browser::Ignore,
+        pinned_by_organization_to(issuer.as_str(), world.pin()),
+        Elsewhere {
+            api: world.api(),
+            issuer: issuer.clone(),
+            pinning: true,
+        },
+    )
+    .await;
+    let record = AccountRecord::new(issuer.as_str(), "u1", "Mai", None);
+    Accounts::new(Arc::new(h.store.clone()))
+        .save_active(&record, &Secret::new("refresh-1".to_string()))
+        .unwrap();
+    h.manager.restore().await;
+
+    let refused = h.manager.workspaces(None).await.unwrap_err();
+    assert_eq!(
+        refused.details,
+        Some(json!({ "relay_code": CERTIFICATE_UNTRUSTED, "certificate_untrusted": true }))
+    );
+    assert!(stranger.requests().is_empty(), "nothing reached it");
+    assert_eq!(h.stored_tokens(), 1, "the stored account is kept");
 }
 
 /// A restored sign-in whose server stops matching its pin: the call says so apart from "no

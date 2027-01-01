@@ -26,13 +26,26 @@ export interface TrustList {
 
 export type TrustOutcome = "closed" | "pinned" | "removed" | "already-open";
 
-/** The signed-in server whose pinned authority refused a request, as long as that stands. */
+/**
+ * Why the host refused the signed-in pinned server's certificate. `changed`: it no longer runs
+ * through the required authority. `untrusted`: this computer does not trust it.
+ */
+export type CertificateProblem = "changed" | "untrusted";
+
+export interface CertificateWarning {
+  origin: string;
+  problem: CertificateProblem;
+}
+
+/** The signed-in server whose certificate refused a request, as long as that stands. */
 export interface CertificateRefusal {
-  /** That server's origin, or null. */
-  get(): string | null;
+  /** The same object until it changes (a `useSyncExternalStore` snapshot), or null. */
+  get(): CertificateWarning | null;
   subscribe(listener: () => void): () => void;
-  /** Drops it once the requirement on `origin` is gone. */
+  /** Drops it once the requirement on `origin` is gone; what was already sent no longer counts. */
   forget(origin: string): void;
+  /** While a warning stands, asks the server again so that a fixed certificate takes it down. */
+  recheck(): void;
 }
 
 export interface ServerTrustHost {

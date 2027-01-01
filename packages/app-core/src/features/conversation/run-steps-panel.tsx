@@ -9,6 +9,7 @@ import { focusedControl } from "../../shared/focused-control";
 import { useRetryInPlace } from "../../shared/retry-action";
 import { shellMessages } from "../../shell/messages";
 import { laneMessages } from "../agents/messages";
+import { useCertificateWarning } from "../start/use-certificate-warning";
 import { canQuery, useRunTimeline } from "../work/hooks";
 import { workMessages } from "../work/messages";
 import { SignInAgain, TechDetails } from "../work/parts";
@@ -41,6 +42,7 @@ function GatedSteps({ reason }: { reason: GateReason | undefined }) {
   const tw = useT(workMessages);
   const ts = useT(shellMessages);
   const { capabilities } = useRuntime();
+  const refused = useCertificateWarning() !== null;
   switch (reason) {
     case "pending":
       return <Skeleton lines={3} />;
@@ -52,8 +54,8 @@ function GatedSteps({ reason }: { reason: GateReason | undefined }) {
       return (
         <StateNotice
           tone="bad"
-          title={t("uncheckedTitle")}
-          body={t("uncheckedBody")}
+          title={refused ? ts("capCertificateTitle") : t("uncheckedTitle")}
+          body={refused ? ts("capCertificateBody") : t("uncheckedBody")}
           action={
             capabilities.refresh ? (
               <button type="button" className="btn btn-sm" onClick={() => capabilities.refresh?.()}>

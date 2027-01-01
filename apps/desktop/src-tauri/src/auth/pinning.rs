@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{DigitallySignedStruct, SignatureScheme};
+use rustls::{CertificateError, DigitallySignedStruct, OtherError, SignatureScheme};
 
 use super::issuer::Issuer;
 
@@ -47,6 +47,89 @@ impl Observation {
             now: self.now,
         }
     }
+}
+
+/// What `MarkingVerifier` puts in place of the reason a base verifier refused a certificate.
+#[derive(Debug)]
+struct OsRefusal;
+
+impl std::fmt::Display for OsRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the operating system refused the certificate")
+    }
+}
+
+impl std::error::Error for OsRefusal {}
+
+/// The base verifier, unchanged in what it accepts and refuses. It only marks a refused
+/// certificate, so that a pinned origin's client can say why a request was not sent.
+#[derive(Debug)]
+pub struct MarkingVerifier(pub Arc<dyn ServerCertVerifier>);
+
+impl ServerCertVerifier for MarkingVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        self.0
+            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+            .map_err(|error| match error {
+                rustls::Error::InvalidCertificate(_) => rustls::Error::InvalidCertificate(
+                    CertificateError::Other(OtherError(Arc::new(OsRefusal))),
+                ),
+                other => other,
+            })
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.0.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.0.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.supported_verify_schemes()
+    }
+}
+
+/// Whether a `MarkingVerifier`'s refusal is behind `error`.
+pub fn os_refused(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut next = Some(error);
+    while let Some(error) = next {
+        if let Some(rustls::Error::InvalidCertificate(CertificateError::Other(other))) =
+            error.downcast_ref::<rustls::Error>()
+        {
+            if other.0.is::<OsRefusal>() {
+                return true;
+            }
+        }
+        if let Some(inner) = error
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+        {
+            if os_refused(inner) {
+                return true;
+            }
+        }
+        next = error.source();
+    }
+    false
 }
 
 /// Records what a server presents and what the base verifier says about it, then refuses
@@ -205,7 +288,7 @@ mod tests {
     use dewee_tls_pin::PinRefusal;
     use rustls::client::WebPkiServerVerifier;
     use rustls::crypto::CryptoProvider;
-    use rustls::{CertificateError, OtherError, RootCertStore};
+    use rustls::RootCertStore;
     use sha2::{Digest, Sha256};
     use x509_cert::der::{Decode, Encode};
     use x509_cert::Certificate;

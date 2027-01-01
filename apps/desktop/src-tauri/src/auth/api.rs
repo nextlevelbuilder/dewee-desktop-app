@@ -18,7 +18,9 @@ use tokio::sync::watch;
 use super::issuer::Issuer;
 use super::managed::CertificatePin;
 use super::media::UploadMeta;
-use super::pinning::{pin_refusal, Observation, PinnedVerifier, RecordingVerifier};
+use super::pinning::{
+    os_refused, pin_refusal, MarkingVerifier, Observation, PinnedVerifier, RecordingVerifier,
+};
 use super::secret::Secret;
 
 pub const CLIENT_ID: &str = "dewee-desktop";
@@ -75,6 +77,9 @@ pub enum ApiError {
     /// The server's chain did not run through a CA pinned for its origin, so the
     /// connection was refused before any request was sent.
     CertificateChanged,
+    /// The operating system refused the certificate of a pinned origin, before the pin was
+    /// looked at, so the connection was refused before any request was sent.
+    CertificateUntrusted,
 }
 
 impl ApiError {
@@ -84,7 +89,8 @@ impl ApiError {
             ApiError::Network
             | ApiError::NotSent
             | ApiError::Unreadable
-            | ApiError::CertificateChanged => None,
+            | ApiError::CertificateChanged
+            | ApiError::CertificateUntrusted => None,
         }
     }
 }
@@ -273,8 +279,8 @@ impl Tls {
     /// An origin's clients: the base verifier narrowed to `pins`.
     fn pinned_clients(&self, pins: &[CertificatePin]) -> Result<Clients, String> {
         let config = || -> Result<rustls::ClientConfig, String> {
-            let verifier =
-                PinnedVerifier::new(self.base_verifier()?, pins.to_vec(), &self.provider);
+            let base = Arc::new(MarkingVerifier(self.base_verifier()?));
+            let verifier = PinnedVerifier::new(base, pins.to_vec(), &self.provider);
             self.config(Arc::new(verifier))
         };
         Ok(Clients {
@@ -285,10 +291,13 @@ impl Tls {
     }
 }
 
-/// A request that got no answer: refused by an origin's pin, or no answer at all.
+/// A request that got no answer: refused by an origin's pin, refused by the operating system
+/// on a pinned origin, or no answer at all.
 fn send_error(error: reqwest::Error) -> ApiError {
     if pin_refusal(&error).is_some() {
         ApiError::CertificateChanged
+    } else if os_refused(&error) {
+        ApiError::CertificateUntrusted
     } else {
         ApiError::Network
     }

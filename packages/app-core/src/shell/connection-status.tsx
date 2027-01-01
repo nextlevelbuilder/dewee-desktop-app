@@ -1,3 +1,4 @@
+import { useCertificateWarning } from "../features/start/use-certificate-warning";
 import { useConnectionState, useRuntime, useT } from "../runtime";
 import { useAppStatus } from "./app-status";
 import { shellMessages } from "./messages";
@@ -11,22 +12,25 @@ export function useConnectionStatus(): { label: string; tone: Tone } {
   const t = useT(shellMessages);
   const { transport } = useRuntime();
   const state = useConnectionState();
+  const refused = useCertificateWarning() !== null;
   const degraded = useAppStatus((s) => Object.keys(s.degraded).length > 0);
   // The fixture transport never connects to anything; it must not look connected.
   const [label, tone]: [string, Tone] =
     transport.kind === "fixture"
       ? [t("demoConnection"), "neutral"]
-      : state === "connected"
-        ? degraded
-          ? [t("degradedIndicator"), "warn"]
-          : [t("connected"), "ok"]
-        : state === "connecting"
-          ? [t("connecting"), "warn"]
-          : state === "reconnecting"
-            ? [t("reconnecting"), "warn"]
-            : state === "offline"
-              ? [t("offline"), "bad"]
-              : [t("signedOut"), "neutral"];
+      : refused
+        ? [t("certificateProblem"), "bad"]
+        : state === "connected"
+          ? degraded
+            ? [t("degradedIndicator"), "warn"]
+            : [t("connected"), "ok"]
+          : state === "connecting"
+            ? [t("connecting"), "warn"]
+            : state === "reconnecting"
+              ? [t("reconnecting"), "warn"]
+              : state === "offline"
+                ? [t("offline"), "bad"]
+                : [t("signedOut"), "neutral"];
   return { label, tone };
 }
 

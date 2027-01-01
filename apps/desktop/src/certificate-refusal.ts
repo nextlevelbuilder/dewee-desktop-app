@@ -1,57 +1,81 @@
-import type { CertificateRefusal, SignInSession } from "@dewee/app-core";
+import type { CertificateProblem, CertificateRefusal, CertificateWarning, SignInSession } from "@dewee/app-core";
 
-/** Whether the host's failure says the server's pinned authority refused the request. */
-function refusedByPin(error: unknown): boolean {
-  if (typeof error !== "object" || error === null) return false;
-  const details = (error as { details?: unknown }).details;
-  return typeof details === "object" && details !== null && (details as { certificate_changed?: unknown }).certificate_changed === true;
+function detailsOf(error: unknown): { certificate_changed?: unknown; certificate_untrusted?: unknown; status?: unknown } {
+  const details = typeof error === "object" && error !== null ? (error as { details?: unknown }).details : undefined;
+  return typeof details === "object" && details !== null ? details : {};
+}
+
+/** Why the host's failure says the certificate was refused, or null when it says no such thing. */
+function problemOf(details: ReturnType<typeof detailsOf>): CertificateProblem | null {
+  if (details.certificate_changed === true) return "changed";
+  return details.certificate_untrusted === true ? "untrusted" : null;
 }
 
 /**
  * What the relay's answers say about the signed-in server's certificate. A refused request
- * raises it; only an answer to a request sent after the last refusal takes it down, so one
- * that was already on its way cannot hide it. The host alone decides what is trusted, and
- * only the server's origin, which the session already shows, is kept here.
+ * raises the warning. It comes down when a request sent after the last refusal reaches the
+ * server, with an answer or with the server's own error, so one already on its way cannot hide
+ * it. The host alone decides what is trusted, and only the server's origin, which the session
+ * already shows, is kept here.
+ *
+ * `probe` is a harmless request through the same relay, for `recheck`.
  */
-export function createCertificateRefusal(session: () => SignInSession) {
+export function createCertificateRefusal(session: () => SignInSession, probe: () => Promise<unknown>) {
   const listeners = new Set<() => void>();
-  let origin: string | null = null;
+  let warning: CertificateWarning | null = null;
   let sent = 0;
   let refusedUpTo = 0;
-  const set = (next: string | null) => {
-    if (next === origin) return;
-    origin = next;
+  /** Requests numbered up to here were sent under a requirement or an account that is gone. */
+  let staleUpTo = 0;
+  const set = (next: CertificateWarning | null) => {
+    if (next?.origin === warning?.origin && next?.problem === warning?.problem) return;
+    warning = next;
     for (const listener of [...listeners]) listener();
   };
   const accountOf = (current: SignInSession) => (current.status === "signed-in" ? current.account : null);
+  const drop = () => {
+    staleUpTo = sent;
+    set(null);
+  };
   const refusal: CertificateRefusal = {
-    get: () => origin,
+    get: () => warning,
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    forget(removed) {
-      if (removed === origin) set(null);
+    forget(origin) {
+      if (accountOf(session())?.origin === origin) drop();
+    },
+    recheck() {
+      // Its answer or failure is followed like any other request's.
+      if (warning) void probe().catch(() => undefined);
     },
   };
   return {
     ...refusal,
     /** The account changed: what was said of the previous one's server no longer shows. */
-    clear: () => set(null),
+    clear: drop,
     /** Follows one request to the server; its answer or failure passes through unchanged. */
     follow<T>(request: Promise<T>): Promise<T> {
       const turn = ++sent;
       const account = accountOf(session());
-      const current = () => account !== null && accountOf(session())?.id === account.id;
+      const current = () => turn > staleUpTo && account !== null && accountOf(session())?.id === account.id;
+      const reached = () => {
+        if (turn > refusedUpTo && current()) set(null);
+      };
       return request.then(
         (answer) => {
-          if (turn > refusedUpTo && current()) set(null);
+          reached();
           return answer;
         },
         (error: unknown) => {
-          if (refusedByPin(error) && current()) {
+          const details = detailsOf(error);
+          const problem = problemOf(details);
+          if (problem && account?.origin && current()) {
             refusedUpTo = sent;
-            set(account?.origin ?? null);
+            set({ origin: account.origin, problem });
+          } else if (typeof details.status === "number") {
+            reached();
           }
           throw error;
         },

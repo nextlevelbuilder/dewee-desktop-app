@@ -56,18 +56,18 @@ const BY_CODE: ReadonlyMap<string | undefined, ControlFailure> = new Map([
   ["rate_limited", "limited"],
 ]);
 
-function detailsOf(err: unknown): { reason?: unknown; certificate_changed?: unknown } {
+function detailsOf(err: unknown): { reason?: unknown; certificate_changed?: unknown; certificate_untrusted?: unknown } {
   return (err instanceof RpcError && err.details) || {};
 }
 
 /**
  * Only a clear refusal, or a host that knows the action never left it, says that nothing happened.
- * A certificate that is not the pinned one ends the connection before anything is sent. No answer,
+ * A certificate that is refused ends the connection before anything is sent. No answer,
  * one that can't be read, a server failure and any code that can't rule it out leave the result
  * unknown.
  */
 export function controlFailure(err: unknown, connection: ConnectionState): ControlFailure {
-  if (detailsOf(err).certificate_changed === true) return "certificate";
+  if (detailsOf(err).certificate_changed === true || detailsOf(err).certificate_untrusted === true) return "certificate";
   if (clientReasonOf(err) === "incomplete-request") return "notSent";
   const code = relayCodeOf(err);
   const known = BY_CODE.get(code);

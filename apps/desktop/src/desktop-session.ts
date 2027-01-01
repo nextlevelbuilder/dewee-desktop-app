@@ -551,7 +551,10 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
   let chat: DesktopChat | null = null;
   /** Set with the relay; a session change before that has no map to drop. */
   let capabilities: ServerCapabilities | null = null;
-  const certificate = createCertificateRefusal(() => current.session);
+  const certificate = createCertificateRefusal(
+    () => current.session,
+    () => clientRelay.workspaces(),
+  );
 
   /** The last workspace list read for the signed-in account. */
   let listing: WorkspaceListing | null = null;
@@ -603,7 +606,6 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     // The list belongs to one account: another one, or none, never sees it.
     if (!sameAccount(session, before)) {
       opening = null;
-      certificate.clear();
       // The host opens nothing for an account that is no longer the active one.
       openings.end();
       openings = newOpenings();
@@ -612,6 +614,8 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     opening = null;
     // Nor is the previous account's or workspace's capability map shown any longer.
     capabilities?.sync();
+    // After the map: its read for the new account is already on the way.
+    if (!sameAccount(session, before)) certificate.clear();
     // The transport reports the new state before anyone hears of the change.
     states.emit(stateOf(current.session));
     for (const listener of [...listeners]) {
@@ -967,6 +971,10 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     },
   });
   capabilities = map;
+  // A read refused for the certificate left the map unread; read it again once the warning is gone.
+  certificate.subscribe(() => {
+    if (certificate.get() === null && current.session.status === "signed-in" && map.reason("chat") === "unreachable") map.refresh();
+  });
   const workspaceList: WorkspaceListSource = {
     get: () => listing,
     subscribe(listener) {

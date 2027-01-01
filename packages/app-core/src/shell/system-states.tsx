@@ -1,9 +1,11 @@
 import { formatTime, type Vars } from "@dewee/core";
 import { Button, logoUrl, Skeleton, StateNotice } from "@dewee/ui";
-import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { DESKTOP_RELEASES_URL } from "../features/start/build-info";
 import { ReviewCertificate } from "../features/start/review-certificate";
+import type { CertificateProblem } from "../features/start/server-trust";
+import { useCertificateWarning } from "../features/start/use-certificate-warning";
 import { useWorkspaceWatch } from "../features/start/workspace-watch";
 import { useLocale, useRuntime, useT } from "../runtime";
 import { useSignOutAction } from "./account-menu";
@@ -338,11 +340,11 @@ function WorkspaceReadyBanner() {
 }
 
 /** A banner whose own buttons make it go: the focus then moves to the page's heading. */
-function FocusReturningBanner({ children }: { children: ReactNode }) {
+function FocusReturningBanner({ children, tone }: { children: ReactNode; tone?: "bad" }) {
   const banner = useRef<HTMLDivElement>(null);
   useHeadingFocusAfter(banner);
   return (
-    <div className="sysbanner" ref={banner}>
+    <div className={tone ? `sysbanner ${tone}` : "sysbanner"} ref={banner}>
       {children}
     </div>
   );
@@ -378,32 +380,35 @@ function SignOutBanner() {
   );
 }
 
-/** The signed-in server whose certificate the host refused, as `{origin, host}`, or null. */
-function useRefusedCertificate(): { origin: string; host: string } | null {
-  const refusal = useRuntime().serverTrust?.refusal;
-  const subscribe = useCallback((listener: () => void) => refusal?.subscribe(listener) ?? (() => {}), [refusal]);
-  const snapshot = () => refusal?.get() ?? null;
-  const origin = useSyncExternalStore(subscribe, snapshot, snapshot);
-  return origin ? { origin, host: new URL(origin).host } : null;
+const CERTIFICATE_TEXT = {
+  changed: ["certificateChangedTitle", "certificateChangedBody"],
+  untrusted: ["certificateUntrustedTitle", "certificateUntrustedBody"],
+} as const satisfies Record<CertificateProblem, readonly [ShellKey, ShellKey]>;
+
+/** The standing certificate warning in words, or null. */
+function useCertificateText(t: T): { origin: string; title: string; body: string } | null {
+  const warning = useCertificateWarning();
+  if (!warning) return null;
+  const [title, body] = CERTIFICATE_TEXT[warning.problem];
+  return { origin: warning.origin, title: t(title), body: t(body, { host: new URL(warning.origin).host }) };
 }
 
 /**
- * The signed-in server's certificate stopped matching the authority required for it. It
- * offers the host's certificate window and nothing else: nothing is trusted from here, and
- * the account stays.
+ * The signed-in server's certificate was refused. It offers the host's certificate window and
+ * nothing else: nothing is trusted from here, and the account stays.
  */
 function CertificateBanner() {
   const t = useT(shellMessages);
-  const refused = useRefusedCertificate();
+  const refused = useCertificateText(t);
   if (!refused) return null;
   return (
-    <div className="sysbanner bad">
-      <b className="s13">{t("certificateChangedTitle")}</b>
+    <FocusReturningBanner tone="bad">
+      <b className="s13">{refused.title}</b>
       <span className="grow" style={{ minWidth: 220, overflowWrap: "anywhere" }}>
-        {t("certificateChangedBody", { host: refused.host })}
+        {refused.body}
       </span>
       <ReviewCertificate key={refused.origin} origin={refused.origin} />
-    </div>
+    </FocusReturningBanner>
   );
 }
 
@@ -418,7 +423,7 @@ function useAnnouncement(t: T): string {
   const signOutFailed = useSession((s) => s.signOutFailed);
   const { opened } = useWorkspaceWatch();
   const offer = useReadyOffer();
-  const refused = useRefusedCertificate();
+  const refused = useCertificateText(t);
   const [text, setText] = useState("");
   const until = rateLimit?.until;
   const auto = rateLimit?.autoRetry;
@@ -426,7 +431,7 @@ function useAnnouncement(t: T): string {
   // biome-ignore lint/correctness/useExhaustiveDependencies: announce only when the state identity changes, not every second
   useEffect(() => {
     const parts: string[] = [];
-    if (refused) parts.push(`${t("certificateChangedTitle")}: ${t("certificateChangedBody", { host: refused.host })}`);
+    if (refused) parts.push(`${refused.title}: ${refused.body}`);
     if (until !== undefined) {
       const time = formatWait(Math.max(1, Math.ceil((until - Date.now()) / 1000)), t);
       parts.push(auto ? t("rateLimitedAnnounceAuto", { time }) : t("rateLimitedAnnounceManual", { time }));
@@ -441,7 +446,7 @@ function useAnnouncement(t: T): string {
     if (opened) parts.push(t("workspaceOpened", { name: isolatedName(opened.name || t("workspaceUnnamed")) }));
     if (offer) parts.push(t("workspaceReady", { name: isolatedName(offer.name || t("workspaceUnnamed")) }));
     setText(parts.join(" "));
-  }, [until, auto, areas, failed, late, signOutFailed, opened, offer?.id, refused?.origin, locale]);
+  }, [until, auto, areas, failed, late, signOutFailed, opened, offer?.id, refused?.body, locale]);
   return text;
 }
 

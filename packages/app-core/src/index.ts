@@ -22,7 +22,9 @@ export {
   parseManagedServer,
 } from "./features/start/managed-server";
 export {
+  type CertificateProblem,
   type CertificateRefusal,
+  type CertificateWarning,
   parseTrustList,
   parseTrustOutcome,
   type ServerTrustHost,

@@ -13,6 +13,7 @@ export function ReviewCertificate({ origin, primary }: { origin: string; primary
   const [state, setState] = useState<"idle" | "open" | "pinned" | "already-open" | "failed">("idle");
   if (!serverTrust) return null;
   const review = () => {
+    if (state === "open") return;
     setState("open");
     serverTrust.review(origin).then(
       (outcome) => {
@@ -24,7 +25,13 @@ export function ReviewCertificate({ origin, primary }: { origin: string; primary
   };
   return (
     <div className="col" style={{ gap: 4, alignItems: "flex-start" }}>
-      <Button type="button" variant={primary ? "primary" : "secondary"} small disabled={state === "open"} onClick={review}>
+      <Button
+        type="button"
+        variant={primary ? "primary" : "secondary"}
+        small
+        aria-disabled={state === "open" || undefined}
+        onClick={review}
+      >
         {t("reviewCertificate")}
       </Button>
       <span className="small muted" role="status">

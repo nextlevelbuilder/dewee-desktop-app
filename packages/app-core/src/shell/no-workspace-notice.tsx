@@ -2,6 +2,7 @@ import { consoleNewWorkspaceUrl, consoleWorkspaceUrl, type WaitingWorkspace, typ
 import { Button, Chip, StateNotice } from "@dewee/ui";
 import { type ReactNode, useId, useRef } from "react";
 import { useNamedConsoleOrigin } from "../features/start/sign-in-adapter";
+import { useCertificateWarning } from "../features/start/use-certificate-warning";
 import { useWorkspaceWatch } from "../features/start/workspace-watch";
 import { useRuntime, useT } from "../runtime";
 import { isolatedName } from "./isolated-name";
@@ -95,6 +96,7 @@ interface ListedNoticeProps extends Pick<WorkspaceListing, "waiting" | "empty"> 
 function ListedNotice({ waiting, empty, stuck, offers = [] }: ListedNoticeProps) {
   const t = useT(shellMessages);
   const { checking, result, over, check } = useWorkspaceWatch();
+  const refused = useCertificateWarning() !== null;
   const origin = useNamedConsoleOrigin();
   const clearScopedData = useClearWorkspaceData();
   const titleId = useId();
@@ -162,7 +164,8 @@ function ListedNotice({ waiting, empty, stuck, offers = [] }: ListedNoticeProps)
           {t(empty ? "retry" : "checkAgain")}
         </Button>
         <span role="status" className="sub small">
-          {result && t(stuck && result === "same" ? "checkSameHere" : CHECK_END[result])}
+          {result &&
+            t(refused && result === "failed" ? "capCertificateBody" : stuck && result === "same" ? "checkSameHere" : CHECK_END[result])}
         </span>
       </div>
     </section>

@@ -109,7 +109,12 @@ export function uploadProblem(err: unknown): { problem: AttachmentProblem; retry
   // A server without this code refuses the type as a plain refusal, explained as "refused".
   const refusal = typeRefusal(err);
   if (refusal) return { problem: refusal };
-  if (field(details, "certificate_changed") === true || field(details, "certificateChanged") === true) return { problem: "certificate" };
+  if (
+    field(details, "certificate_changed") === true ||
+    field(details, "certificate_untrusted") === true ||
+    field(details, "certificateChanged") === true
+  )
+    return { problem: "certificate" };
   if (relayCode === "client_unavailable" || relayCode === "client_api_unavailable" || (typeof code === "string" && OFF_CODES.has(code)))
     return { problem: "off" };
   if (code === "INVALID_REQUEST") return { problem: "refused" };
