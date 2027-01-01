@@ -143,6 +143,8 @@ impl ElementJob {
     ) -> Result<ElementOutcome, RunError> {
         let control = self.is_control();
         provider.preflight_elements(&self.app).map_err(refusal)?;
+        // The preflight asks the OS about the application, and so does what follows.
+        self.still_allowed()?;
         let bound = match &self.action {
             ElementAction::Capture { window, .. } => {
                 Some(provider.bind_window(&self.app, window).map_err(refusal)?)
