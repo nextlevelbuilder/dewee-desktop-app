@@ -3,13 +3,13 @@
 use crate::action::{AppId, DesktopAction, DisplayId, ImageFormat, PixelPoint, WindowId};
 use crate::capture::{CaptureTransform, OsPoint};
 use crate::elements::{
-    no_background, BackgroundReason, BackgroundSupport, ElementHandle, ElementNode, ElementQuery,
-    ElementView, FoundElements,
+    BackgroundSupport, ElementHandle, ElementNode, ElementQuery, ElementView, FoundElements,
 };
 use crate::CaptureId;
-use dewee_device_broker::TargetState;
+use dewee_device_broker::{StopLane, TargetState};
 use dewee_device_protocol::{CommandEnvelope, FailureCode, TargetId};
 use std::fmt;
+use std::sync::Arc;
 
 /// Where one command's input may land, which the session derives from the command's
 /// granted resource and its target. A provider checks it immediately before every key
@@ -536,6 +536,33 @@ impl fmt::Debug for ActionOutput {
     }
 }
 
+/// The most element lanes one broker runs: the Gateway's bound on an installation's
+/// `max_concurrent`.
+pub const MAX_ELEMENT_LANES: usize = 8;
+
+/// Makes the provider one element lane works with. It is called on the lane's own thread,
+/// with the stop lane that ends that provider's actions between two input events.
+pub type ElementLaneFactory =
+    dyn Fn(Arc<StopLane>) -> Result<Box<dyn DesktopProvider>, ProviderError> + Send + Sync;
+
+/// How a provider runs element commands on threads of their own.
+#[derive(Clone)]
+pub struct ElementLanes {
+    /// How many commands, each on a different application, may run at once: 1 to
+    /// [`MAX_ELEMENT_LANES`].
+    pub count: usize,
+    /// Makes one lane's provider.
+    pub factory: Arc<ElementLaneFactory>,
+}
+
+impl fmt::Debug for ElementLanes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ElementLanes")
+            .field("count", &self.count)
+            .finish_non_exhaustive()
+    }
+}
+
 /// An OS provider. The broker owns every authority, scope and stop check; a provider only
 /// carries out an action it is handed, on the OS's public, consented APIs.
 ///
@@ -564,16 +591,14 @@ pub trait DesktopProvider {
     /// provider answers [`ProviderError::TargetGone`], never whatever took its position. An
     /// element that a modal dialog or sheet blocks is reported as not enabled and is not
     /// acted on, although the accessibility interface would still reach it.
-    fn background_support(&self) -> BackgroundSupport {
-        BackgroundSupport::unsupported(BackgroundReason::NotImplemented)
-    }
+    ///
+    /// No element method has a default: a wrapper around a provider that did not pass one
+    /// through would lose it without a word.
+    fn background_support(&self) -> BackgroundSupport;
 
     /// Checks the accessibility permission, the lock screen and permission prompts before
     /// an element action on `app`, with no effect. Refuses `app` when it is Dewee Desktop.
-    fn preflight_elements(&mut self, app: &AppId) -> Result<(), ProviderError> {
-        let _ = app;
-        no_background()
-    }
+    fn preflight_elements(&mut self, app: &AppId) -> Result<(), ProviderError>;
 
     /// The elements of `app` matching `query`, at most `query.limit` of them, read without
     /// changing anything. A secure element is reported as one, with no value.
@@ -581,10 +606,7 @@ pub trait DesktopProvider {
         &mut self,
         app: &AppId,
         query: &ElementQuery,
-    ) -> Result<FoundElements, ProviderError> {
-        let _ = (app, query);
-        no_background()
-    }
+    ) -> Result<FoundElements, ProviderError>;
 
     /// The element `handle` names, as it is now; [`ProviderError::TargetGone`] when it no
     /// longer exists. The session reads it before every effect and refuses one whose
@@ -593,17 +615,11 @@ pub trait DesktopProvider {
         &mut self,
         app: &AppId,
         handle: &ElementHandle,
-    ) -> Result<ElementNode, ProviderError> {
-        let _ = (app, handle);
-        no_background()
-    }
+    ) -> Result<ElementNode, ProviderError>;
 
     /// Presses the element through its accessibility action, once.
     /// [`ProviderError::FailedAfterStart`] when it may have happened.
-    fn press_element(&mut self, app: &AppId, handle: &ElementHandle) -> Result<(), ProviderError> {
-        let _ = (app, handle);
-        no_background()
-    }
+    fn press_element(&mut self, app: &AppId, handle: &ElementHandle) -> Result<(), ProviderError>;
 
     /// Sets the element's whole value through its accessibility interface, never by typing.
     /// [`ProviderError::FailedAfterStart`] when it may have changed.
@@ -612,10 +628,7 @@ pub trait DesktopProvider {
         app: &AppId,
         handle: &ElementHandle,
         value: &str,
-    ) -> Result<(), ProviderError> {
-        let _ = (app, handle, value);
-        no_background()
-    }
+    ) -> Result<(), ProviderError>;
 
     /// The binding of `window`, one of `app`'s windows, when a picture of its own content
     /// can be taken now, with no effect and no permission prompt. Refuses a window that is
@@ -624,9 +637,6 @@ pub trait DesktopProvider {
     /// ([`ProviderError::OwnWindow`]), and a missing screen recording permission
     /// ([`ProviderError::OsPermissionMissing`]), which stops pictures only.
     ///
-    /// Neither picture method has a default: [`Self::background_support`] is passed through
-    /// by every wrapper around a provider, and one that did not pass these through would
-    /// declare pictures and then refuse each one.
     fn bind_window(
         &mut self,
         app: &AppId,
@@ -651,10 +661,7 @@ pub trait DesktopProvider {
     /// keys in the last moments. The session refuses a background control action on it as
     /// the retryable `busy`, so the person comes first. A provider that cannot tell answers
     /// true.
-    fn person_using(&mut self, app: &AppId) -> bool {
-        let _ = app;
-        true
-    }
+    fn person_using(&mut self, app: &AppId) -> bool;
 
     /// Checks permissions, lock state, secure input and permission prompts before an
     /// action, with no effect.
@@ -734,9 +741,14 @@ pub trait DesktopProvider {
     /// where an app's id depends on how it was started, a workspace rule naming one of
     /// them reaches the others too. Only ever used to restrict. No effect. Empty where an
     /// application has one id.
-    fn app_aliases(&self, _apps: &[AppId]) -> Vec<Vec<AppId>> {
-        Vec::new()
-    }
+    fn app_aliases(&self, apps: &[AppId]) -> Vec<Vec<AppId>>;
+
+    /// How element commands on different applications can run at the same time: each lane
+    /// gets a provider of its own, made on its own thread. `None` runs them
+    /// one at a time on the broker's thread. A provider returns lanes only where a slow or
+    /// hung application was shown not to hold the others back, and every one of its calls
+    /// into an application is bounded in time.
+    fn element_lanes(&self) -> Option<ElementLanes>;
 }
 
 #[cfg(test)]

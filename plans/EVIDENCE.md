@@ -315,6 +315,17 @@ Revoke while typing, through the broker's loop and relay with a stand-in Gateway
 - Self-test: 40 steps passed, among them CJK typing, right, middle and double click, pointer move, and the release of a held key and button after the process was killed, directly and through a job (2 to 19 ms after the kill). The real broker binary starts its guard, which ends after a shutdown and after a kill.
 - **NOT TESTED**: a physical computer, a real Gateway, the installed app's job around its broker, the guard with a real person's input held, lock screen, UAC and elevated windows.
 
+## Computer Use: leftovers from the revoke, web dialog and Windows reviews (container only)
+
+Run in a Linux container (4 logical processors). The X server runs are on Xvfb with openbox; the macOS and Windows changes are compiled and linted there, and macOS logic is tested over its fake backend. Hosted virtual machine results come from the CI of the change itself.
+
+- A grant that expires, or the server switching Computer Use off (heard at the refused re-attach), ends the running command; a socket that only drops leaves it running. A press or new value interrupted before it acts answers the reason. Relay and broker tests; each fails with its part removed.
+- Linux revoke self-test with the answer at the stand-in Gateway held to 250 ms (15 trials a case, 8 busy processes when loaded): answer p95 16 to 24 ms idle and 22 to 60 ms loaded. With the faster look for queued messages switched off (8 trials a case), the same run gave p95 88 to 121 ms. The stand-in Gateway now sends without Nagle's algorithm, as the Gateway does; with it, a revoke behind its cancel waited about 40 ms for an acknowledgement.
+- Asking whether another program holds the keyboard or pointer took the person's input: an X server test sends 500 keys and 500 clicks while the question is asked, and got 253 of each with the old grab and all of them with the synchronous one. This is what the "the person kept typing" step lost: it failed 2 times in the loaded local runs before the change and passed 4 loaded runs after it.
+- Linux element self-test, the Linux self-test with and without a window and compositing manager, and the parity self-test (52 steps) passed.
+- The macOS `keyboard.type under load` failure (one run of three answered `outcome_unknown`) is **not explained**: it needs a Mac. The self-test now prints what the checks before each event were told when typing fails.
+- Hosted virtual machines, on the change's own CI (8 busy processes or CPU burners when loaded; 40 trials a case), revoke to the answer at the stand-in Gateway, p95 against the 250 ms limit: Linux 7 to 13 ms idle and 14 to 41 ms loaded; macOS 8 to 36 ms idle and 61 to 147 ms loaded; Windows 71 to 76 ms idle and 181 to 237 ms loaded (largest sample 253 ms). The Windows loaded case has the least room.
+- **NOT TESTED**: a physical computer, a real Gateway, a guard process that stopped reading on Windows (the telling thread is tested over a writer that blocks).
 ## Computer Use: a picture of one window under a background grant (CI/VM and Linux container only)
 
 Refs #17. 2026-12-31: **no physical computer**, and no gate or slice status above changes. `elements.capture` on macOS 14.2+, Windows and Linux X11; not built on Wayland. The contract fixtures are copied from the Gateway change that adds the action, which is not merged yet.

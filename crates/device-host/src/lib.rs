@@ -11,6 +11,8 @@
 //!   command, turn a grant request into a consent prompt, and the person's answer into a
 //!   consent and a `computer.grant.create`.
 //! - [`host`]: the loop that ties the host's messages to the broker.
+//! - [`lanes`]: the threads that run background element commands on different applications
+//!   at the same time, where the provider offers it.
 //! - [`relay`]: the Gateway relay.
 //! - `virtual_session` (Linux): a second desktop on an X server and D-Bus bus of its own.
 //!
@@ -20,9 +22,11 @@
 //! dispatch at once, offline.
 
 pub mod broker;
+mod expiry;
 pub mod host;
 pub mod install_key;
 pub mod ipc;
+pub mod lanes;
 pub mod output;
 pub mod relay;
 #[cfg(target_os = "linux")]

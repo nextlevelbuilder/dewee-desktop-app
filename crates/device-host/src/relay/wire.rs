@@ -15,6 +15,7 @@
 
 use dewee_desktop_control::{
     BackgroundReason, BackgroundSupport, Capability, DisplayInfo, ElementAction, RuleRisk,
+    MAX_ELEMENT_LANES,
 };
 use dewee_device_broker::MAX_QUEUED_PER_SESSION;
 use dewee_device_protocol::{
@@ -86,6 +87,8 @@ pub mod codes {
     pub const RESOURCE_EXHAUSTED: &str = "RESOURCE_EXHAUSTED";
     /// A malformed request, or a method this Gateway does not have.
     pub const INVALID_REQUEST: &str = "INVALID_REQUEST";
+    /// What the request needs is off, such as Computer Use (`capability_off`).
+    pub const FAILED_PRECONDITION: &str = "FAILED_PRECONDITION";
 }
 
 /// A frame from the Gateway. Members the relay does not read (`seq`, `stateVersion`) are
@@ -473,14 +476,15 @@ pub struct CapabilitiesRequest<'a> {
     pub capabilities: &'a Capabilities,
 }
 
-/// The declaration of a `platform` broker over a provider named `provider`. The broker runs
-/// one background command at a time, so it declares that concurrency; text the Gateway
-/// would refuse is left out.
+/// The declaration of a `platform` broker over a provider named `provider`, whose element
+/// commands on different applications run `lanes` at a time (1 without element lanes);
+/// text the Gateway would refuse is left out.
 pub fn capabilities(
     platform: &str,
     provider: &str,
     broker_version: &str,
     support: &BackgroundSupport,
+    lanes: usize,
 ) -> Capabilities {
     let text = |s: &Option<String>| {
         s.clone().filter(|s| {
@@ -511,7 +515,7 @@ pub fn capabilities(
             actions,
             reason: None,
             isolation: "application",
-            max_concurrent: 1,
+            max_concurrent: lanes.clamp(1, MAX_ELEMENT_LANES) as u32,
             queue_limit: MAX_QUEUED_PER_SESSION as u32,
         }
     };
@@ -884,7 +888,10 @@ mod tests {
             "request.computer.device.capabilities.pictures.json",
         ))
         .unwrap();
-        assert_eq!(sent(&capabilities("macos", "macos", "0.1.0", &all)), want);
+        assert_eq!(
+            sent(&capabilities("macos", "macos", "0.1.0", &all, 1)),
+            want
+        );
         // A provider that takes no window pictures declares the elements alone.
         let elements = BackgroundSupport {
             actions: ElementAction::NAMES
@@ -897,7 +904,7 @@ mod tests {
         let want: Value =
             serde_json::from_slice(&fixture("request.computer.device.capabilities.json")).unwrap();
         assert_eq!(
-            sent(&capabilities("macos", "macos", "0.1.0", &elements)),
+            sent(&capabilities("macos", "macos", "0.1.0", &elements, 1)),
             want
         );
         let none = BackgroundSupport {
@@ -910,7 +917,10 @@ mod tests {
             "request.computer.device.capabilities.unsupported.json",
         ))
         .unwrap();
-        assert_eq!(sent(&capabilities("linux", "linux", "0.1.0", &none)), want);
+        assert_eq!(
+            sent(&capabilities("linux", "linux", "0.1.0", &none, 1)),
+            want
+        );
         // Actions without find and read, or names outside the table, are not declared, and
         // text the Gateway refuses is left out.
         let odd = BackgroundSupport {
@@ -919,7 +929,7 @@ mod tests {
             compositor: Some("a\nb".into()),
             ..all.clone()
         };
-        let odd = capabilities("linux", "linux", "0.1.0", &odd);
+        let odd = capabilities("linux", "linux", "0.1.0", &odd, 2);
         assert!(odd.background.actions.is_empty());
         assert_eq!(odd.background.reason, Some("not_implemented"));
         assert_eq!((odd.os.version, odd.session.compositor), (None, None));

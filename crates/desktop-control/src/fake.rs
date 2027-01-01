@@ -10,7 +10,7 @@ use crate::elements::{
     ElementRole, FoundElements, SessionType,
 };
 use crate::provider::{
-    topmost_window_at, ActionOutput, AppInfo, Bounds, DesktopProvider, DisplayInfo,
+    topmost_window_at, ActionOutput, AppInfo, Bounds, DesktopProvider, DisplayInfo, ElementLanes,
     FocusConstraint, Frame, Picture, ProviderError, ProviderInfo, TakeoverSupport, WindowBinding,
     WindowInfo,
 };
@@ -158,6 +158,9 @@ pub struct FakeProvider {
     /// Milliseconds since human input that the fake reports; by default longer than any
     /// clock has run.
     pub human_idle_ms: Option<u64>,
+    /// Run while the next press or new value is being acted on, once, before
+    /// [`Self::element_error`] is returned.
+    pub during_element_effect: Option<Hook>,
     /// When set, what `human_idle_ms` becomes while the next input action runs, once: the
     /// person using the mouse then, or the watch ending (`None`).
     pub idle_during_input: Option<Option<u64>>,
@@ -186,6 +189,11 @@ pub struct FakeProvider {
     /// When set, the next `recapture` stops this lane, once: a stop that lands while a
     /// capture is being fitted within the size limit.
     pub stop_during_recapture: Option<Arc<StopLane>>,
+    /// What `element_lanes` reports: by default none.
+    pub element_lanes: Option<ElementLanes>,
+    /// When set, every element effect is recorded here by its wire name: a test reads it
+    /// while the provider runs on another thread.
+    pub element_log: Option<Arc<Mutex<Vec<&'static str>>>>,
     /// Run by the next `preflight_elements`, once: a test holds it to model a slow call
     /// into the OS.
     pub during_element_preflight: Option<Hook>,
@@ -312,6 +320,7 @@ impl Default for FakeProvider {
             idle_during_input: None,
             input_error: None,
             during_input: None,
+            during_element_effect: None,
             during_observation: None,
             supported: DesktopAction::NAMES.to_vec(),
             takeover: TakeoverSupport::Reliable,
@@ -326,6 +335,8 @@ impl Default for FakeProvider {
             element_preflights_before_hook: 0,
             os_prompt: None,
             live_background: None,
+            element_lanes: None,
+            element_log: None,
             encoded_size: |_, _, _, _| 64,
             recaptures: Vec::new(),
             background: BackgroundSupport::unsupported(BackgroundReason::NotImplemented),
@@ -400,6 +411,14 @@ impl FakeProvider {
                 compositor: Some("fake".into()),
             },
             ..Self::default()
+        }
+    }
+
+    fn log_effect(&self, name: &'static str) {
+        if let Some(log) = &self.element_log {
+            log.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(name);
         }
     }
 
@@ -786,6 +805,10 @@ impl DesktopProvider for FakeProvider {
         })
     }
 
+    fn element_lanes(&self) -> Option<ElementLanes> {
+        self.element_lanes.clone()
+    }
+
     fn background_support(&self) -> BackgroundSupport {
         match &self.live_background {
             Some(live) => live.lock().unwrap_or_else(PoisonError::into_inner).clone(),
@@ -909,11 +932,15 @@ impl DesktopProvider for FakeProvider {
     fn press_element(&mut self, _app: &AppId, handle: &ElementHandle) -> Result<(), ProviderError> {
         self.performed.push("elements.press");
         self.check_os_prompt()?;
+        if let Some(hook) = self.during_element_effect.take() {
+            (hook.0)();
+        }
         if let Some(error) = self.element_error.take() {
             return Err(error);
         }
         self.element_at(handle)?;
         self.pressed.push(handle.0.clone());
+        self.log_effect("elements.press");
         Ok(())
     }
 
@@ -925,10 +952,14 @@ impl DesktopProvider for FakeProvider {
     ) -> Result<(), ProviderError> {
         self.performed.push("elements.set_value");
         self.check_os_prompt()?;
+        if let Some(hook) = self.during_element_effect.take() {
+            (hook.0)();
+        }
         if let Some(error) = self.element_error.take() {
             return Err(error);
         }
         self.element_at(handle)?.value = Some(value.to_owned());
+        self.log_effect("elements.set_value");
         Ok(())
     }
 

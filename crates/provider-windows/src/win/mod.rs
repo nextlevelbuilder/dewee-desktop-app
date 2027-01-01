@@ -37,6 +37,7 @@ use crate::backend::{
     Backend, CaptureRequest, Control, ControlDetails, Desktop, HeldInput, InputEvent, PersonRecent,
     Press, Target,
 };
+use crate::guard::Teller;
 use crate::image::Rgb;
 use crate::state::{parse_window_id, Activity};
 use dewee_desktop_control::{
@@ -152,11 +153,16 @@ fn displays() -> Vec<DisplayInfo> {
 #[cfg(feature = "selftest")]
 type Observer = Box<dyn Fn(&InputEvent) + Send>;
 
-/// What this backend has down, and the guard told of it.
+/// The longest a press waits for the guard to be told of it.
+const GUARD_WAIT: Duration = Duration::from_secs(1);
+
+/// What this backend has down, and who tells the guard of it.
 #[derive(Default)]
 struct Held {
     input: HeldInput,
-    guard: Option<guard::Guard>,
+    guard: Option<Teller>,
+    /// How often the stop hotkey released everything.
+    releases: u64,
 }
 
 impl Held {
@@ -164,9 +170,9 @@ impl Held {
         held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn tell_guard(&mut self) {
-        if let Some(guard) = &mut self.guard {
-            guard.tell(&crate::guard::snapshot(&self.input));
+    fn tell_guard(&self) {
+        if let Some(guard) = &self.guard {
+            guard.tell();
         }
     }
 }
@@ -188,7 +194,11 @@ impl fmt::Debug for Releaser {
 impl Releaser {
     /// Releases every key and button the backend has down.
     pub fn release(&self) {
-        let events = Held::lock(&self.held).input.release_events();
+        let events = {
+            let mut held = Held::lock(&self.held);
+            held.releases += 1;
+            held.input.release_events()
+        };
         for event in events {
             // Best effort: one failure must not keep the rest held.
             let _ = input::send(&event, self.tag);
@@ -260,9 +270,21 @@ impl System {
         &self,
         command: impl Fn() -> std::process::Command + Send + 'static,
     ) -> std::io::Result<()> {
-        let guard = guard::Guard::start(Box::new(command))?;
+        let mut guard = guard::Guard::start(Box::new(command))?;
+        // Weak: the telling thread ends, and the guard's input with it, once nothing else
+        // holds this state.
+        let state = Arc::downgrade(&self.held);
+        let teller = Teller::start(
+            move || {
+                state
+                    .upgrade()
+                    .map(|held| crate::guard::snapshot(&Held::lock(&held).input))
+                    .unwrap_or_default()
+            },
+            move |line| guard.tell(line),
+        )?;
         let mut held = Held::lock(&self.held);
-        held.guard = Some(guard);
+        held.guard = Some(teller);
         held.tell_guard();
         Ok(())
     }
@@ -442,21 +464,32 @@ impl Backend for System {
             event,
             InputEvent::KeyDown { .. } | InputEvent::MouseDown { .. }
         );
-        // And the guard told first, so it cannot either if this process is killed.
+        // Returns who is to be told, when what is held changed.
         let note = || {
             let mut held = Held::lock(&self.held);
             let before = held.input.clone();
             held.input.note(event);
-            if held.input != before {
-                held.tell_guard();
-            }
+            let guard = held.guard.clone().filter(|_| held.input != before);
+            (guard, held.releases)
         };
         if press {
-            note();
-        }
-        input::send(event, self.tag)?;
-        if !press {
-            note();
+            let (guard, releases) = note();
+            // And the guard told first, so it cannot miss the press if this process is
+            // killed. The wait holds no lock, and a guard that takes nothing gets no
+            // press sent behind it.
+            if guard.is_some_and(|g| !g.tell_and_wait(GUARD_WAIT)) {
+                return Err(ProviderError::UnsupportedEnvironment);
+            }
+            // A stop that released everything meanwhile would be followed by this press.
+            if Held::lock(&self.held).releases != releases {
+                return Err(ProviderError::TargetGone);
+            }
+            input::send(event, self.tag)?;
+        } else {
+            input::send(event, self.tag)?;
+            if let (Some(guard), _) = note() {
+                guard.tell();
+            }
         }
         #[cfg(feature = "selftest")]
         if let Some(observer) = &self.observer {

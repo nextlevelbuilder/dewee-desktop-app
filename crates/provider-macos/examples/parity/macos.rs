@@ -31,7 +31,7 @@ use dewee_device_broker::{GrantStore, LaneState, StopLane};
 use dewee_device_protocol::{FailureCode, Presence, ResourceRef};
 use dewee_provider_macos::mac::{permissions, run_until, StopHotkey, System};
 use dewee_provider_macos::{
-    AxFault, AxInfo, AxNode, AxTree, AxValue, Backend, CaptureRequest, InputEvent, KeyboardFocus,
+    AxFault, AxInfo, AxNode, AxTree, AxValue, Backend, CaptureRequest, Focused, InputEvent,
     MacProvider, OsRelease, OwnProcesses, ScreenWindow, StackedWindow,
 };
 use objc2::rc::Retained;
@@ -46,7 +46,7 @@ use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::{CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton};
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSPoint, NSRect, NSSize, NSString};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -603,6 +603,29 @@ struct Log {
     signal: Option<(Underway, mpsc::Sender<()>)>,
     /// Every call into the OS, so that a stop trial can name the one it waited for.
     calls: Vec<Call>,
+    /// What the last checks before an event were told, so that typing that ended part way
+    /// says which one ended it.
+    readings: VecDeque<(Instant, String)>,
+}
+
+/// The most [`Log::readings`] kept.
+const READINGS: usize = 16;
+
+/// Runs one check into the OS as [`timed`] does, keeping what it was told.
+fn checked<T: std::fmt::Debug>(
+    log: &Mutex<Log>,
+    name: &'static str,
+    call: impl FnOnce() -> T,
+) -> T {
+    let out = timed(log, name, call);
+    if let Ok(mut log) = log.lock() {
+        let reading = format!("{name} {out:?}");
+        log.readings.push_back((Instant::now(), reading));
+        if log.readings.len() > READINGS {
+            log.readings.pop_front();
+        }
+    }
+    out
 }
 
 /// The real backend, noting when input is posted and how long each call takes.
@@ -636,15 +659,15 @@ impl Backend for Tap {
     }
 
     fn screen_locked(&self) -> bool {
-        timed(&self.log, "screen_locked", || self.inner.screen_locked())
+        checked(&self.log, "screen_locked", || self.inner.screen_locked())
     }
 
     fn secure_input(&self) -> bool {
-        timed(&self.log, "secure_input", || self.inner.secure_input())
+        checked(&self.log, "secure_input", || self.inner.secure_input())
     }
 
     fn permission_prompt_on_screen(&self) -> bool {
-        timed(&self.log, "permission_prompt_on_screen", || {
+        checked(&self.log, "permission_prompt_on_screen", || {
             self.inner.permission_prompt_on_screen()
         })
     }
@@ -669,8 +692,8 @@ impl Backend for Tap {
         timed(&self.log, "window_at", || self.inner.window_at(at))
     }
 
-    fn keyboard_focus(&self) -> Option<KeyboardFocus> {
-        timed(&self.log, "keyboard_focus", || self.inner.keyboard_focus())
+    fn keyboard_focus(&self) -> Option<Focused> {
+        checked(&self.log, "keyboard_focus", || self.inner.keyboard_focus())
     }
 
     fn on_main_thread(&self) -> bool {
@@ -690,7 +713,7 @@ impl Backend for Tap {
     }
 
     fn seconds_since_human_input(&self) -> Option<f64> {
-        timed(&self.log, "seconds_since_human_input", || {
+        checked(&self.log, "seconds_since_human_input", || {
             self.inner.seconds_since_human_input()
         })
     }
@@ -730,7 +753,7 @@ impl Backend for Tap {
     }
 
     fn post(&mut self, event: &InputEvent, to: Option<i32>) -> Result<(), ProviderError> {
-        let posted = timed(&self.log, "post", || self.inner.post(event, to));
+        let posted = checked(&self.log, "post", || self.inner.post(event, to));
         let release = matches!(event, InputEvent::MouseUp { .. } | InputEvent::KeyUp { .. });
         if let (Ok(()), Ok(mut log)) = (&posted, self.log.lock()) {
             log.presses += usize::from(matches!(event, InputEvent::MouseDown { .. }));
@@ -917,6 +940,17 @@ struct Session {
 }
 
 impl Session {
+    /// What the checks before each event were told since `since`, last ones only.
+    fn readings_since(&self, since: Instant) -> String {
+        let Ok(log) = self.log.lock() else {
+            return "unreadable".to_owned();
+        };
+        let kept = log.readings.iter().filter(|(at, _)| *at >= since);
+        kept.map(|(at, reading)| format!("+{} ms {reading}", at.duration_since(since).as_millis()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     /// A new grant store, lane and provider: a stopped lane never runs again.
     fn open(slot: &HotkeySlot) -> Result<Self, String> {
         Self::open_with(slot, None)
@@ -1356,7 +1390,8 @@ fn type_into(
         std::thread::sleep(Duration::from_millis(50));
     }
     let started = Instant::now();
-    s.act(&aimed(aim, &id), "keyboard.type", json!({ "text": typed }))?;
+    s.act(&aimed(aim, &id), "keyboard.type", json!({ "text": typed }))
+        .map_err(|e| format!("{e}; last checks: {}", s.readings_since(started)))?;
     let took = started.elapsed().as_millis();
     std::thread::sleep(Duration::from_millis(busy_ms));
     // Read until the text is right or has stopped changing, so that slow delivery is told

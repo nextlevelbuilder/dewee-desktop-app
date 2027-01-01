@@ -9,9 +9,9 @@ use crate::ids::{window_owner, window_xid};
 use crate::keys;
 use dewee_desktop_control::{
     ActionOutput, AppId, BackgroundSupport, Button, CaptureTarget, DesktopAction, DesktopProvider,
-    DisplayInfo, ElementHandle, ElementNode, ElementQuery, FocusConstraint, FoundElements, Frame,
-    ImageFormat, Key, Modifier, OsPoint, Permission, Picture, ProviderError, ProviderInfo, Region,
-    WindowBinding, WindowId, WindowInfo,
+    DisplayInfo, ElementHandle, ElementLanes, ElementNode, ElementQuery, FocusConstraint,
+    FoundElements, Frame, ImageFormat, Key, Modifier, OsPoint, Permission, Picture, ProviderError,
+    ProviderInfo, Region, WindowBinding, WindowId, WindowInfo,
 };
 use dewee_device_broker::{LaneState, Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
@@ -909,6 +909,11 @@ impl<B: Backend> DesktopProvider for LinuxProvider<B> {
             return Err(ProviderError::UnsupportedAction);
         };
         self.capture(target, *region, Some(max_width), ImageFormat::Jpeg, quality)
+    }
+
+    /// Element commands run one at a time on the broker's thread.
+    fn element_lanes(&self) -> Option<ElementLanes> {
+        None
     }
 
     fn release_all(&mut self) {

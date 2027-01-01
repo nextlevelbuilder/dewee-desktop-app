@@ -1,16 +1,15 @@
 //! The control session: the only path from a command to a provider.
 
-use crate::action::{combine_risk, AppId, DesktopAction, ImageFormat, WindowId};
+use crate::action::{combine_risk, AppId, DesktopAction};
 use crate::capture::CaptureRegistry;
 use crate::command::check_command;
+use crate::element_job::{window_of, ElementJob, ElementOutcome};
 use crate::elements::{
-    check_elements_command, is_elements_command, ElementAction, ElementNode, ElementQuery,
-    ElementRegistry, ElementTarget, ElementView, Recorded,
+    check_elements_command, is_elements_command, ElementNode, ElementRegistry, ElementTarget,
+    ElementView,
 };
 use crate::files::{check_files_command, is_files_command, FolderProvider};
-use crate::provider::{
-    ActionOutput, DesktopProvider, FocusConstraint, Frame, Picture, ProviderError, WindowBinding,
-};
+use crate::provider::{ActionOutput, DesktopProvider, FocusConstraint, Frame, ProviderError};
 use crate::workspace_rules::{keep_out, AppRules};
 use dewee_device_broker::{
     execute_guarded, Admission, Approval, AuthorityContext, GrantStore, Policy, PolicyRequest,
@@ -164,27 +163,6 @@ impl<P: DesktopProvider> ResolveTarget for Desktop<'_, P> {
                 resolved: Resolved::Missing,
             },
         }
-    }
-}
-
-/// The [`ResolveTarget`] of an element command on `app`: the application named as its own
-/// target, else a window as the provider resolves it now.
-struct Elements<'a, P> {
-    desktop: Desktop<'a, P>,
-    app: &'a AppId,
-}
-
-impl<P: DesktopProvider> ResolveTarget for Elements<'_, P> {
-    fn resolve(&self, target: &TargetId) -> TargetState {
-        if target.as_str().strip_prefix("app:") == Some(self.app.as_str()) {
-            return TargetState {
-                target_id: target.clone(),
-                resolved: Resolved::App {
-                    app_id: self.app.as_str().to_owned(),
-                },
-            };
-        }
-        self.desktop.resolve(target)
     }
 }
 
@@ -497,33 +475,83 @@ impl<P: DesktopProvider> ControlSession<P> {
         }
     }
 
-    /// The rest of [`Self::run`] for a background element command, admitted and enabled:
-    /// the action table and mode; that the provider offers the action in the background;
-    /// the control slot for a press or a new value; that an element named was handed out
-    /// under this resource; the provider's preflight; that the person is not using the
-    /// application they would be acted on in (the retryable `busy`, so they come first);
-    /// local policy with the stricter of the Gateway's risk and the local floor, over the
-    /// digest of the command's `args`; and then, immediately before the effect, the lanes
-    /// again, the pass and any approval for these exact `args`, the full grant recheck, the
-    /// window still belonging to the application, the person again and the element read
-    /// again, unchanged. None of it takes the foreground or sends input, so takeover and
-    /// held input do not apply, and nothing falls back to them.
+    /// The rest of [`Self::run`] for a background element command, admitted and enabled, on
+    /// this thread: [`Self::element_job`], then [`ElementJob::run`] with its gate answered
+    /// here, then [`Self::finish_elements`].
     fn run_elements(
         &mut self,
         cmd: &CommandEnvelope,
-        mut ctx: AuthorityContext,
+        ctx: AuthorityContext,
         run: GuardedRun<'_>,
     ) -> Result<ActionOutput, RunError> {
+        let (store, policy) = (run.store, run.policy);
+        let job = self.element_job(cmd, &ctx, run)?;
+        let outcome = job.run(self.provider.get_mut(), &mut |target| {
+            job.gate(store, policy, &ctx, target)
+        });
+        self.finish_elements(&job, outcome)
+    }
+
+    /// The first part of a background element command, for a host that runs its provider
+    /// work on another thread (see [`ElementJob`]): the lanes and enablement, as
+    /// [`Self::run`] checks them, then [`Self::element_job`]. Anything but an element
+    /// command is `invalid_command`.
+    pub fn prepare_elements(&self, req: Request<'_>) -> Result<ElementJob, RunError> {
+        let Request {
+            cmd,
+            received,
+            ctx,
+            store,
+            policy,
+            approval,
+            gateway_risk,
+            within_session_grant,
+            takeover_promised: _,
+        } = req;
+        let clock = &received.clock;
+        let mut ctx = ctx.clone();
+        ctx.received_at_ms = received.at_ms;
+        let now = clock.now_ms();
+        // Lanes first, so a stop is reported before anything else.
+        let admission = store.admit(cmd)?;
+        if !self.enablement.allows() || !ctx.capability_enabled {
+            return Err(FailureCode::CapabilityOff.into());
+        }
+        if !is_elements_command(cmd) {
+            return Err(FailureCode::InvalidCommand.into());
+        }
+        let run = GuardedRun {
+            store,
+            policy,
+            approval,
+            gateway_risk,
+            within_session_grant,
+            admission,
+            clock,
+            now,
+        };
+        self.element_job(cmd, &ctx, run)
+    }
+
+    /// The checks of a background element command that need nothing from the application:
+    /// the action table and mode; that the provider offers the action in the background; the
+    /// control slot for a press or a new value; and that an element named was handed out
+    /// under this resource. None of it takes the foreground or sends input, so takeover and
+    /// held input do not apply.
+    fn element_job(
+        &self,
+        cmd: &CommandEnvelope,
+        ctx: &AuthorityContext,
+        run: GuardedRun<'_>,
+    ) -> Result<ElementJob, RunError> {
         let (action, app) = check_elements_command(cmd)?;
-        let control = action.access() == Access::Control;
-        let provider = self.provider.get_mut();
+        let provider = self.provider.borrow();
         if !provider.background_support().supports(action.name()) {
             return Err(FailureCode::UnsupportedEnvironment.into());
         }
-        let _control = if control {
-            Some(run.store.control_slot().begin(&cmd.command_id)?)
-        } else {
-            None
+        let control = match action.access() {
+            Access::Control => Some(run.store.control_slot().begin_background(&cmd.command_id)?),
+            Access::Observe => None,
         };
         // An element this broker did not hand out under this application is refused before
         // anything is asked of the provider or an approval is used.
@@ -535,98 +563,60 @@ impl<P: DesktopProvider> ControlSession<P> {
             ),
             None => None,
         };
-        let provider = self.provider.get_mut();
-        provider.preflight_elements(&app).map_err(refusal)?;
-        // A window that cannot be pictured is refused before the person is asked anything.
-        let bound = match &action {
-            ElementAction::Capture { window, .. } => {
-                Some(provider.bind_window(&app, window).map_err(refusal)?)
-            }
-            _ => None,
-        };
-        if control && provider.person_using(&app) {
-            return Err(FailureCode::Busy.into());
-        }
         // Under a grant of one application, its rules apply as they stand.
         let rules = AppRules::for_command(
             run.policy,
             cmd,
             &DesktopAction::OpenApp { app: app.clone() },
             |apps| provider.app_aliases(apps),
-        );
-        let pass = run.store.decide(
-            rules.policy.as_ref(),
-            &PolicyRequest {
-                command_id: cmd.command_id.clone(),
-                workspace: cmd.tenant_id.clone(),
-                agent: cmd.agent_id.clone(),
-                device: cmd.device_id.clone(),
-                resource: cmd.resource.clone(),
-                action: cmd.action.clone(),
-                risk: combine_risk(run.gateway_risk, action.risk_floor()),
-                params_digest: params_digest(&cmd.args),
-                within_session_grant: run.within_session_grant,
-            },
-            &run.admission,
-            run.approval,
-            run.now,
-        )?;
-        let cell = &self.provider;
-        let resolver = Elements {
-            desktop: Desktop(cell),
-            app: &app,
-        };
-        ctx.target = resolver.resolve(&cmd.target_id);
-        ctx.now_ms = run.clock.now_ms();
-        let deadline = cmd.local_deadline_ms(ctx.received_at_ms);
-        // Before and after a picture: the lanes still run and the deadline has not passed.
-        let keep_going = || {
-            run.store.lanes_running(cmd, &run.admission)?;
-            if run.clock.now_ms() > deadline {
-                return Err(FailureCode::DeadlineExceeded);
-            }
-            Ok(())
-        };
-        let outcome = execute_guarded(run.store, pass, &resolver, cmd, &ctx, |_grant| {
-            let provider = &mut *cell.borrow_mut();
-            if control && provider.person_using(&app) {
-                return Err(FailureCode::Busy.into());
-            }
-            if let (
-                ElementAction::Capture {
-                    window,
-                    max_width,
-                    format,
-                },
-                Some(bound),
-            ) = (&action, bound)
-            {
-                let shot = PictureRequest {
-                    app: &app,
-                    window,
-                    bound,
-                    max_width: *max_width,
-                    format: *format,
-                };
-                return picture(provider, &shot, &keep_going)
-                    .map(|p| ElementOutcome::Pictured(window.clone(), p));
-            }
-            perform_element(provider, &app, &action, recorded.as_ref())
-        })?;
+        )
+        .policy
+        .into_owned();
+        let lanes = run
+            .store
+            .admitted_lanes(cmd, &run.admission)
+            .ok_or(RunError::Refused(FailureCode::Stopped))?;
+        Ok(ElementJob {
+            cmd: cmd.clone(),
+            action,
+            app,
+            recorded,
+            admission: run.admission,
+            lanes,
+            policy: run.policy.clone(),
+            rules,
+            approval: run.approval.cloned(),
+            gateway_risk: run.gateway_risk,
+            within_session_grant: run.within_session_grant,
+            clock: run.clock.clone(),
+            received_at_ms: ctx.received_at_ms,
+            now_ms: run.now,
+            _control: control,
+        })
+    }
+
+    /// The last part of a background element command: the elements found or read get the
+    /// broker's ids.
+    pub fn finish_elements(
+        &mut self,
+        job: &ElementJob,
+        outcome: Result<ElementOutcome, RunError>,
+    ) -> Result<ActionOutput, RunError> {
+        let resource = &job.cmd.resource;
         match outcome? {
             ElementOutcome::Done => Ok(ActionOutput::Done),
             ElementOutcome::Pictured(window, picture) => {
                 Ok(ActionOutput::WindowPicture { window, picture })
             }
             ElementOutcome::Read(node) => {
-                let id = self.record_element(&cmd.resource, &node, run.now)?;
+                let id = self.record_element(resource, &node, job.now_ms)?;
                 Ok(ActionOutput::Element(ElementView::of(id, &node)))
             }
             ElementOutcome::Found(nodes, truncated) => {
                 let elements = nodes
                     .iter()
                     .map(|node| {
-                        let id = self.record_element(&cmd.resource, node, run.now)?;
+                        let id = self.record_element(resource, node, job.now_ms)?;
                         Ok(ElementView::of(id, node))
                     })
                     .collect::<Result<_, RunError>>()?;
@@ -808,139 +798,6 @@ impl ResolveTarget for Folders<'_> {
     }
 }
 
-/// What an element command's effect returns, before the elements get the broker's ids.
-enum ElementOutcome {
-    Found(Vec<ElementNode>, bool),
-    Read(ElementNode),
-    Pictured(WindowId, Picture),
-    Done,
-}
-
-/// One `elements.capture`: the window of `app` to picture and its binding as preflight saw
-/// it.
-struct PictureRequest<'a> {
-    app: &'a AppId,
-    window: &'a WindowId,
-    bound: WindowBinding,
-    max_width: Option<u32>,
-    format: ImageFormat,
-}
-
-/// Takes the picture `shot` asks for, kept only when the window is bound to the same
-/// process and is still `app`'s both before and after it. A picture over
-/// [`MAX_CAPTURE_IMAGE_BYTES`] is taken again as JPEG, lower in quality and then narrower,
-/// as a capture is (see [`fit_capture`]).
-fn picture<P: DesktopProvider>(
-    provider: &mut P,
-    shot: &PictureRequest<'_>,
-    keep_going: &dyn Fn() -> Result<(), FailureCode>,
-) -> Result<Picture, RunError> {
-    let PictureRequest {
-        app,
-        window,
-        bound,
-        max_width,
-        format,
-    } = *shot;
-    let same = |provider: &mut P| -> Result<(), RunError> {
-        keep_going()?;
-        let now = provider.bind_window(app, window).map_err(refusal)?;
-        if now != bound || !window_of(provider, window, app) {
-            return Err(FailureCode::TargetUnavailable.into());
-        }
-        Ok(())
-    };
-    let fits = |p: &Picture| (1..=MAX_CAPTURE_IMAGE_BYTES).contains(&p.data.len());
-    same(provider)?;
-    let mut taken = provider
-        .picture_window(app, &bound, max_width, format, 100)
-        .map_err(refusal)?;
-    let first_width = taken.width;
-    for attempt in 0..MAX_RECAPTURES {
-        let width = first_width >> (attempt / JPEG_QUALITIES.len());
-        if fits(&taken) || width < MIN_CAPTURE_WIDTH {
-            break;
-        }
-        same(provider)?;
-        let quality = JPEG_QUALITIES[attempt % JPEG_QUALITIES.len()];
-        taken = provider
-            .picture_window(app, &bound, Some(width), ImageFormat::Jpeg, quality)
-            .map_err(refusal)?;
-    }
-    if !fits(&taken) {
-        return Err(refusal(ProviderError::CaptureTooLarge));
-    }
-    // The window the picture shows is still the one that was granted.
-    same(provider)?;
-    Ok(taken)
-}
-
-/// Whether `window` belongs to `app` right now.
-fn window_of<P: DesktopProvider>(provider: &P, window: &WindowId, app: &AppId) -> bool {
-    let Ok(target) = TargetId::new(format!("window:{}", window.as_str())) else {
-        return false;
-    };
-    matches!(
-        provider.resolve(&target).resolved,
-        Resolved::Window { app_id } if app_id == app.as_str()
-    )
-}
-
-/// Carries out an element action on `app`. An element is read again first and refused when
-/// it is gone or changed, when a secure field would be pressed or written, or when it does
-/// not accept the action now.
-fn perform_element<P: DesktopProvider>(
-    provider: &mut P,
-    app: &AppId,
-    action: &ElementAction,
-    recorded: Option<&Recorded>,
-) -> Result<ElementOutcome, RunError> {
-    if let ElementAction::Find {
-        window,
-        role,
-        name,
-        limit,
-    } = action
-    {
-        let query = ElementQuery {
-            window: window.clone(),
-            role: *role,
-            name: name.clone(),
-            limit: *limit,
-        };
-        let found = provider.find_elements(app, &query).map_err(refusal)?;
-        let mut nodes = found.elements;
-        // Nothing outside the application, or the window asked for, is handed out.
-        nodes.retain(|n| {
-            window.as_ref().map_or(true, |w| n.window == *w) && window_of(provider, &n.window, app)
-        });
-        let truncated = found.truncated || nodes.len() > *limit;
-        nodes.truncate(*limit);
-        return Ok(ElementOutcome::Found(nodes, truncated));
-    }
-    let gone = RunError::Refused(FailureCode::TargetUnavailable);
-    let recorded = recorded.ok_or(gone)?;
-    let node = provider
-        .read_element(app, &recorded.handle)
-        .map_err(refusal)?;
-    if !recorded.still(&node) || !window_of(provider, &node.window, app) {
-        return Err(gone);
-    }
-    let effect = match action {
-        ElementAction::Read { .. } => return Ok(ElementOutcome::Read(node)),
-        _ if node.secure => return Err(FailureCode::SecureInput.into()),
-        ElementAction::Press { .. } if node.enabled && node.press => {
-            provider.press_element(app, &recorded.handle)
-        }
-        ElementAction::SetValue { value, .. } if node.enabled && node.set_value => {
-            provider.set_element_value(app, &recorded.handle, value)
-        }
-        _ => return Err(gone),
-    };
-    effect.map_err(provider_failure)?;
-    Ok(ElementOutcome::Done)
-}
-
 /// Performs `action` and then releases anything the provider may still hold. A capture
 /// over the size limit is fitted with [`fit_capture`], checking `keep_going` before each
 /// recapture.
@@ -965,13 +822,13 @@ fn perform<P: DesktopProvider>(
 }
 
 /// JPEG qualities tried, at each width, for a capture over the size limit.
-const JPEG_QUALITIES: [u8; 3] = [80, 60, 40];
+pub(crate) const JPEG_QUALITIES: [u8; 3] = [80, 60, 40];
 /// Widths tried: the capture's own, then half of it, then a quarter.
 const CAPTURE_ROUNDS: u32 = 3;
 /// The most recaptures one command makes: every quality at every width.
 pub(crate) const MAX_RECAPTURES: usize = JPEG_QUALITIES.len() * CAPTURE_ROUNDS as usize;
 /// The narrowest capture tried before giving up.
-const MIN_CAPTURE_WIDTH: u32 = 160;
+pub(crate) const MIN_CAPTURE_WIDTH: u32 = 160;
 
 fn fits(frame: &Frame) -> bool {
     (1..=MAX_CAPTURE_IMAGE_BYTES).contains(&frame.data.len())
@@ -1016,7 +873,7 @@ fn fit_capture<P: DesktopProvider>(
 
 /// A provider error as the command's result: an unknown outcome when part of the action
 /// may have happened, else a refusal with its code.
-fn provider_failure(e: ProviderError) -> RunError {
+pub(crate) fn provider_failure(e: ProviderError) -> RunError {
     if e.effect_possible() {
         RunError::OutcomeUnknown
     } else {
@@ -1024,7 +881,7 @@ fn provider_failure(e: ProviderError) -> RunError {
     }
 }
 
-fn refusal(e: ProviderError) -> RunError {
+pub(crate) fn refusal(e: ProviderError) -> RunError {
     RunError::Refused(e.code())
 }
 

@@ -10,7 +10,7 @@ use crate::lease::{GenerationWentBack, LeaseTable};
 use crate::policy::{
     decide, Approval, Policy, PolicyPass, PolicyRequest, UsedApprovals, MAX_APPROVAL_LIFETIME_MS,
 };
-use crate::stop::{restore_stop_clock, stop_clock, Admission, LaneState, StopLane};
+use crate::stop::{restore_stop_clock, stop_clock, Admission, AdmittedLanes, LaneState, StopLane};
 use dewee_device_protocol::{
     is_file_action, is_folder_resource, Access, ActionName, AgentId, CommandEnvelope, DeviceId,
     FailureCode, GrantId, Mode, Presence, PrincipalId, ResourceRef, SessionId, TargetId, TenantId,
@@ -1010,6 +1010,25 @@ impl GrantStore {
         self.state_available()
     }
 
+    /// The lanes `cmd` was admitted on, for a check off this thread immediately before the
+    /// effect: see [`AdmittedLanes::check`]. It does not replace [`crate::execute_guarded`],
+    /// which checks the grant as well.
+    pub fn admitted_lanes(
+        &self,
+        cmd: &CommandEnvelope,
+        admission: &Admission,
+    ) -> Option<AdmittedLanes> {
+        let [session, agent, resource] = self.scoped_lanes(cmd)?;
+        Some(AdmittedLanes {
+            lanes: [
+                (Arc::clone(&self.device_lane), admission.device),
+                (Arc::clone(session), admission.session),
+                (Arc::clone(agent), admission.agent),
+                (Arc::clone(resource), admission.resource),
+            ],
+        })
+    }
+
     /// The local device stop: stops the device lane, revokes every grant held, and advances
     /// the lease generation of every resource a grant was held for, so any command issued
     /// under those grants is stale. The lane stop itself needs no lock: a stop control
@@ -1382,6 +1401,11 @@ impl GrantStore {
             return refuse(FailureCode::StaleGeneration);
         }
         Ok(())
+    }
+
+    /// When the held grant `id` expires, on the broker's clock.
+    pub fn expires_at_ms(&self, id: &GrantId) -> Option<u64> {
+        self.grants.get(id).map(|g| g.expires_at_ms)
     }
 
     /// Revokes a grant. The id stays revoked even if it was not held, so a grant that

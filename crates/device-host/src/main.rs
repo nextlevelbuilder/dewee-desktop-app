@@ -187,8 +187,8 @@ mod platform {
     use super::common::{code, events, options};
     use dewee_desktop_control::{
         ActionOutput, AppId, BackgroundSupport, DesktopAction, DesktopProvider, DisplayInfo,
-        ElementHandle, ElementNode, ElementQuery, FocusConstraint, FoundElements, Frame,
-        ImageFormat, OsPoint, Picture, ProviderError, ProviderInfo, WindowBinding, WindowId,
+        ElementHandle, ElementLanes, ElementNode, ElementQuery, FocusConstraint, FoundElements,
+        Frame, ImageFormat, OsPoint, Picture, ProviderError, ProviderInfo, WindowBinding, WindowId,
     };
     use dewee_device_broker::TargetState;
     use dewee_device_host::host::{run, HostOptions, ProviderSetup};
@@ -340,6 +340,10 @@ mod platform {
 
         fn app_aliases(&self, apps: &[AppId]) -> Vec<Vec<AppId>> {
             each!(self, p => p.app_aliases(apps))
+        }
+
+        fn element_lanes(&self) -> Option<ElementLanes> {
+            each!(self, p => p.element_lanes())
         }
     }
 
@@ -495,8 +499,8 @@ mod platform {
     use super::common::{code, events_from, options};
     use dewee_desktop_control::{
         ActionOutput, AppId, BackgroundSupport, DesktopAction, DesktopProvider, DisplayInfo,
-        ElementHandle, ElementNode, ElementQuery, FocusConstraint, FoundElements, Frame,
-        ImageFormat, OsPoint, Picture, ProviderError, ProviderInfo, WindowBinding, WindowId,
+        ElementHandle, ElementLanes, ElementNode, ElementQuery, FocusConstraint, FoundElements,
+        Frame, ImageFormat, OsPoint, Picture, ProviderError, ProviderInfo, WindowBinding, WindowId,
     };
     use dewee_device_broker::TargetState;
     use dewee_device_host::host::{run, HostOptions, ProviderSetup};
@@ -661,6 +665,14 @@ mod platform {
 
         fn drawn_apps(&self) -> Option<Vec<AppId>> {
             self.provider.drawn_apps()
+        }
+
+        fn app_aliases(&self, apps: &[AppId]) -> Vec<Vec<AppId>> {
+            self.provider.app_aliases(apps)
+        }
+
+        fn element_lanes(&self) -> Option<ElementLanes> {
+            self.provider.element_lanes()
         }
     }
 

@@ -13,6 +13,8 @@ use dewee_desktop_control::{
 };
 use std::collections::BTreeSet;
 use x11rb::connection::Connection;
+use x11rb::cookie::{Cookie, VoidCookie};
+use x11rb::errors::ConnectionError;
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::res::{self, ConnectionExt as _};
 use x11rb::protocol::shape::{self, ConnectionExt as _};
@@ -20,6 +22,8 @@ use x11rb::protocol::xproto::{
     AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask, GrabMode,
     GrabStatus, InputFocus, MapState, StackMode, Window, WindowClass,
 };
+use x11rb::rust_connection::RustConnection;
+use x11rb::x11_utils::TryParse;
 use x11rb::{CURRENT_TIME, NONE};
 
 /// The pid owning a window. `res` is there when the server has X-Resource and gives the
@@ -195,51 +199,69 @@ impl Conn {
     }
 
     /// True when no other client holds the pointer. Taking and dropping a grab is the only
-    /// way X11 tells.
+    /// way X11 tells. The grab is synchronous: the server keeps what the person does
+    /// meanwhile and delivers it once the grab is dropped. An asynchronous one would take
+    /// their clicks away from the window they are in.
     pub fn pointer_free(&self) -> bool {
-        let grabbed = self
-            .conn
-            .grab_pointer(
-                false,
-                self.root,
-                EventMask::NO_EVENT,
-                GrabMode::ASYNC,
-                GrabMode::ASYNC,
-                NONE,
-                NONE,
-                CURRENT_TIME,
-            )
-            .ok()
-            .and_then(|c| c.reply().ok())
-            .map(|r| r.status);
-        if grabbed == Some(GrabStatus::SUCCESS) {
-            let _ = self.conn.ungrab_pointer(CURRENT_TIME);
-            let _ = self.conn.flush();
-            return true;
-        }
-        false
+        self.grabbed_and_dropped(
+            || {
+                self.conn.grab_pointer(
+                    false,
+                    self.root,
+                    EventMask::NO_EVENT,
+                    GrabMode::SYNC,
+                    GrabMode::ASYNC,
+                    NONE,
+                    NONE,
+                    CURRENT_TIME,
+                )
+            },
+            || self.conn.ungrab_pointer(CURRENT_TIME),
+            |reply| reply.status,
+        )
     }
 
-    /// True when no other client holds the keyboard.
+    /// True when no other client holds the keyboard. Synchronous like
+    /// [`Self::pointer_free`], so no key of the person's is lost to the question.
     pub fn keyboard_free(&self) -> bool {
-        let grabbed = self
-            .conn
-            .grab_keyboard(
-                false,
-                self.root,
-                CURRENT_TIME,
-                GrabMode::ASYNC,
-                GrabMode::ASYNC,
-            )
+        self.grabbed_and_dropped(
+            || {
+                self.conn.grab_keyboard(
+                    false,
+                    self.root,
+                    CURRENT_TIME,
+                    GrabMode::ASYNC,
+                    GrabMode::SYNC,
+                )
+            },
+            || self.conn.ungrab_keyboard(CURRENT_TIME),
+            |reply| reply.status,
+        )
+    }
+
+    /// Asks for a grab and drops it, both sent before the answer is read: a synchronous grab
+    /// holds the person's input back, so the server must not depend on anything more from
+    /// this process to let it go. A broker that stops or hangs here freezes nothing. When
+    /// the grab is refused, dropping it does nothing: it drops only this client's own.
+    /// True when the grab was given.
+    fn grabbed_and_dropped<'c, R>(
+        &'c self,
+        grab: impl FnOnce() -> Result<Cookie<'c, RustConnection, R>, ConnectionError>,
+        drop_it: impl FnOnce() -> Result<VoidCookie<'c, RustConnection>, ConnectionError>,
+        status: impl FnOnce(R) -> GrabStatus,
+    ) -> bool
+    where
+        R: TryParse,
+    {
+        // Nothing older may be left to fill the buffer between the two.
+        let _ = self.conn.flush();
+        let asked = grab();
+        let _ = drop_it();
+        let _ = self.conn.flush();
+        asked
             .ok()
-            .and_then(|c| c.reply().ok())
-            .map(|r| r.status);
-        if grabbed == Some(GrabStatus::SUCCESS) {
-            let _ = self.conn.ungrab_keyboard(CURRENT_TIME);
-            let _ = self.conn.flush();
-            return true;
-        }
-        false
+            .and_then(|cookie| cookie.reply().ok())
+            .is_some_and(|reply| status(reply) == GrabStatus::SUCCESS)
     }
 
     /// The mapped root children, topmost first.
@@ -754,6 +776,113 @@ fn display_of(displays: &[DisplayInfo], bounds: Bounds) -> Option<DisplayId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "needs an X server: run under xvfb-run"]
+    fn asking_who_holds_the_keyboard_and_pointer_loses_none_of_the_person_s_input() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use x11rb::protocol::xproto::{
+            ConnectionExt as _, CreateWindowAux, InputFocus, WindowClass, BUTTON_PRESS_EVENT,
+            BUTTON_RELEASE_EVENT, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
+        };
+        use x11rb::protocol::xtest::ConnectionExt as _;
+        use x11rb::protocol::Event;
+        const TIMES: usize = 500;
+
+        let probe = Conn::open().expect("an X server");
+        // A refused grab leaves the other client's alone: the grab dropped behind the first
+        // question was not theirs, so the second is refused too. In this test and not one
+        // of its own, which would hold the keyboard while this one types.
+        let other = Conn::open().expect("an X server");
+        let held = other
+            .conn
+            .grab_keyboard(
+                false,
+                other.root,
+                CURRENT_TIME,
+                GrabMode::ASYNC,
+                GrabMode::ASYNC,
+            )
+            .unwrap()
+            .reply()
+            .unwrap();
+        assert_eq!(held.status, GrabStatus::SUCCESS);
+        assert!(!probe.keyboard_free());
+        assert!(!probe.keyboard_free());
+        other.conn.ungrab_keyboard(CURRENT_TIME).unwrap();
+        other.conn.get_input_focus().unwrap().reply().unwrap();
+        assert!(probe.keyboard_free() && probe.pointer_free());
+        // The person's window, on a connection of its own, under the pointer and focused.
+        let person = Conn::open().expect("an X server");
+        let window = person.conn.generate_id().unwrap();
+        let events = EventMask::KEY_PRESS | EventMask::BUTTON_PRESS;
+        person
+            .conn
+            .create_window(
+                0,
+                window,
+                person.root,
+                0,
+                0,
+                200,
+                200,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                0,
+                &CreateWindowAux::new().event_mask(events),
+            )
+            .unwrap();
+        person.conn.map_window(window).unwrap();
+        person
+            .conn
+            .set_input_focus(InputFocus::PARENT, window, CURRENT_TIME)
+            .unwrap();
+        let fake = |kind: u8, detail: u8| {
+            person
+                .conn
+                .xtest_fake_input(kind, detail, CURRENT_TIME, person.root, 0, 0, 0)
+                .unwrap();
+        };
+        person
+            .conn
+            .warp_pointer(NONE, person.root, 0, 0, 0, 0, 100, 100)
+            .unwrap();
+        let sync = |c: &Conn| {
+            c.conn.get_input_focus().unwrap().reply().unwrap();
+        };
+        sync(&person);
+
+        let quit = AtomicBool::new(false);
+        let code = person.conn.setup().min_keycode + 30;
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !quit.load(Ordering::SeqCst) {
+                    probe.keyboard_free();
+                    probe.pointer_free();
+                }
+            });
+            for _ in 0..TIMES {
+                fake(KEY_PRESS_EVENT, code);
+                fake(KEY_RELEASE_EVENT, code);
+                fake(BUTTON_PRESS_EVENT, 1);
+                fake(BUTTON_RELEASE_EVENT, 1);
+                sync(&person);
+            }
+            quit.store(true, Ordering::SeqCst);
+        });
+        // The server has dropped the last grab, and then sent all it kept.
+        sync(&probe);
+        sync(&person);
+        let (mut keys, mut clicks) = (0, 0);
+        while let Some(event) = person.conn.poll_for_event().unwrap() {
+            match event {
+                Event::KeyPress(_) => keys += 1,
+                Event::ButtonPress(_) => clicks += 1,
+                _ => {}
+            }
+        }
+        assert_eq!((keys, clicks), (TIMES, TIMES));
+    }
 
     #[test]
     fn only_a_window_whose_preferred_type_is_a_menu_counts_as_a_menu() {

@@ -9,7 +9,6 @@
 
 use crate::action::{AppId, ImageFormat, WindowId};
 use crate::command::resource_names_this_device;
-use crate::provider::ProviderError;
 use dewee_device_broker::Risk;
 use dewee_device_protocol::{
     is_element_action, lower_hex, parse_command, Access, ActionName, CommandEnvelope, FailureCode,
@@ -720,11 +719,6 @@ impl ElementRegistry {
             .filter(|e| now_ms.saturating_sub(e.seen_ms) <= ELEMENT_TTL_MS)
             .cloned()
     }
-}
-
-/// The error of a provider that has no background actions.
-pub(crate) fn no_background<T>() -> Result<T, ProviderError> {
-    Err(ProviderError::UnsupportedAction)
 }
 
 #[cfg(test)]

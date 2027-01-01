@@ -17,7 +17,11 @@ use std::time::Duration;
 
 /// How long one question to an application may take, and an action or a new value, which an
 /// application carries out before it answers.
-const QUESTION_TIMEOUT: f32 = 1.0;
+pub(super) const QUESTION_TIMEOUT: f32 = 1.0;
+/// How long the focus and hit-test questions before keyboard and pointer input may take.
+/// Longer than [`QUESTION_TIMEOUT`]: an application busy for a moment answers late, and
+/// typing into it waits for that. One silent longer holds a stop no longer than this.
+pub(super) const LIVE_TIMEOUT: f32 = 4.0;
 const EFFECT_TIMEOUT: f32 = 2.0;
 
 /// The elements named so far. An [`AXUIElement`] compares equal to another for the same
@@ -48,7 +52,7 @@ impl Nodes {
     }
 }
 
-fn set_timeout(element: &AXUIElement, seconds: f32) {
+pub(super) fn set_timeout(element: &AXUIElement, seconds: f32) {
     // SAFETY: it only sets how long calls on this element wait; a negative value is the only
     // invalid one, and the callers pass positive constants.
     let _ = unsafe { element.set_messaging_timeout(seconds) };

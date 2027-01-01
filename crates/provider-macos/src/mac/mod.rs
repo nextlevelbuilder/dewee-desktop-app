@@ -17,7 +17,7 @@ pub use fixture::{own_app_id, run_until, FixtureWindow};
 pub use hotkey::{HotkeyError, StopHotkey, STOP_HOTKEY};
 
 use crate::ax::{AxTree, OsRelease};
-use crate::backend::{Backend, CaptureRequest, InputEvent, KeyboardFocus, StackedWindow};
+use crate::backend::{Backend, CaptureRequest, Focused, InputEvent, KeyboardFocus, StackedWindow};
 use crate::provider::{app_id, is_unbundled, pick_window};
 use block2::RcBlock;
 use dewee_desktop_control::{
@@ -156,7 +156,7 @@ fn process_start_micros(pid: i32) -> Option<u64> {
 /// Where keyboard input goes: the frontmost app and its `AXFocusedWindow`, named only when
 /// exactly one of the app's windows in `snapshot` (or, without one, in a single new listing
 /// of the window server) has its frame and title. `None` when focus cannot be read.
-fn current_focus(snapshot: Option<&[RawWindow]>) -> Option<KeyboardFocus> {
+fn current_focus(snapshot: Option<&[RawWindow]>) -> Option<Focused> {
     let front = NSWorkspace::sharedWorkspace().frontmostApplication()?;
     let app = running_app_id(&front)?;
     let pid = front.processIdentifier();
@@ -180,7 +180,10 @@ fn current_focus(snapshot: Option<&[RawWindow]>) -> Option<KeyboardFocus> {
             window_id(own[i])
         }),
     };
-    Some(KeyboardFocus { app, window })
+    Some(Focused {
+        to: KeyboardFocus { app, window },
+        pid,
+    })
 }
 
 /// A running app's id: its bundle id, or a generated one from its pid and start time.
@@ -311,7 +314,7 @@ impl Backend for System {
             .collect();
         let displays = self.displays();
         // The same snapshot names the focused window: one listing per call.
-        let focused_id = current_focus(Some(&list)).and_then(|f| f.window);
+        let focused_id = current_focus(Some(&list)).and_then(|f| f.to.window);
         list.iter()
             .filter(|w| w.layer == 0)
             .filter_map(|w| {
@@ -348,7 +351,7 @@ impl Backend for System {
         )
     }
 
-    fn keyboard_focus(&self) -> Option<KeyboardFocus> {
+    fn keyboard_focus(&self) -> Option<Focused> {
         current_focus(None)
     }
 
