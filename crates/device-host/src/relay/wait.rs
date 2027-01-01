@@ -17,6 +17,10 @@ const SOCKET: Token = Token(1);
 pub struct Waiter {
     poll: Poll,
     events: Events,
+    /// Run once at the end of the next wait: a test holds the thread up there, as a busy
+    /// computer does.
+    #[cfg(test)]
+    pub hold: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl Waiter {
@@ -26,7 +30,13 @@ impl Waiter {
         let poll = Poll::new()?;
         let waker = Arc::new(Waker::new(poll.registry(), WAKE)?);
         let events = Events::with_capacity(8);
-        Ok((Self { poll, events }, waker))
+        let waiter = Self {
+            poll,
+            events,
+            #[cfg(test)]
+            hold: None,
+        };
+        Ok((waiter, waker))
     }
 
     /// Watches `socket` until what is returned is dropped. `None` when the system will
@@ -48,6 +58,10 @@ impl Waiter {
             if e.kind() != io::ErrorKind::Interrupted {
                 std::thread::sleep(up_to);
             }
+        }
+        #[cfg(test)]
+        if let Some(hold) = self.hold.take() {
+            hold();
         }
     }
 }
