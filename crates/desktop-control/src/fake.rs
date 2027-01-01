@@ -130,6 +130,8 @@ pub struct FakeProvider {
     pub panels: Vec<AppId>,
     /// Other ids an application appears under, as (its name in a rule, another id).
     pub aliases: Vec<(AppId, AppId)>,
+    /// The document each window shows, as (the window, its path).
+    pub documents: Vec<(WindowId, String)>,
     /// Apps.
     pub apps: Vec<AppInfo>,
     /// Cursor position in global OS coordinates.
@@ -269,6 +271,7 @@ impl Default for FakeProvider {
             ],
             panels: Vec::new(),
             aliases: Vec::new(),
+            documents: Vec::new(),
             windows: vec![
                 window(
                     "fixture-1",
@@ -807,6 +810,13 @@ impl DesktopProvider for FakeProvider {
 
     fn element_lanes(&self) -> Option<ElementLanes> {
         self.element_lanes.clone()
+    }
+
+    fn window_document(&self, _app: &AppId, window: &WindowId) -> Option<String> {
+        self.documents
+            .iter()
+            .find(|(shown, _)| shown == window)
+            .map(|(_, path)| path.clone())
     }
 
     fn app_identity(&self, app: &AppId) -> Option<Vec<String>> {

@@ -750,6 +750,12 @@ pub trait DesktopProvider {
     /// command then runs alone.
     fn app_identity(&self, app: &AppId) -> Option<Vec<String>>;
 
+    /// The path of the document the window `window` of `app` shows, so that element writes
+    /// to one document never run at once, whatever application they go through. Read from
+    /// what the system holds, without waiting on the application. `None` when it cannot
+    /// be told: the write is then held to its window.
+    fn window_document(&self, app: &AppId, window: &WindowId) -> Option<String>;
+
     /// How element commands on different applications can run at the same time: each lane
     /// gets a provider of its own, made on its own thread. `None` runs them
     /// one at a time on the broker's thread. A provider returns lanes only where a slow or

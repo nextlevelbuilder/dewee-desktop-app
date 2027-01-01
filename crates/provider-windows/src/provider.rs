@@ -940,6 +940,11 @@ impl<B: Backend> DesktopProvider for WinProvider<B> {
         None
     }
 
+    /// Which document a window shows is not read here: a write is held to its window.
+    fn window_document(&self, _app: &AppId, _window: &WindowId) -> Option<String> {
+        None
+    }
+
     /// Element commands run one at a time on the broker's thread.
     fn element_lanes(&self) -> Option<ElementLanes> {
         None

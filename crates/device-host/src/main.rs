@@ -346,6 +346,10 @@ mod platform {
             each!(self, p => p.app_identity(app))
         }
 
+        fn window_document(&self, app: &AppId, window: &WindowId) -> Option<String> {
+            each!(self, p => p.window_document(app, window))
+        }
+
         fn element_lanes(&self) -> Option<ElementLanes> {
             each!(self, p => p.element_lanes())
         }
@@ -677,6 +681,10 @@ mod platform {
 
         fn app_identity(&self, app: &AppId) -> Option<Vec<String>> {
             self.provider.app_identity(app)
+        }
+
+        fn window_document(&self, app: &AppId, window: &WindowId) -> Option<String> {
+            self.provider.window_document(app, window)
         }
 
         fn element_lanes(&self) -> Option<ElementLanes> {

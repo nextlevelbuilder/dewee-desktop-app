@@ -14,8 +14,8 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use dewee_desktop_control::{
     AppId, BackgroundReason, BackgroundSupport, Bounds, Clock, DesktopProvider, DisplayId,
-    DisplayInfo, ElementLanes, FakeProvider, Hook, LiveDisplays, LiveTakeover, ProviderError,
-    TakeoverSupport,
+    DisplayInfo, ElementHandle, ElementLanes, FakeProvider, Hook, LiveDisplays, LiveTakeover,
+    ProviderError, TakeoverSupport, WindowId,
 };
 use dewee_device_broker::{LaneState, StopLane, CONSENT_TTL_MS, MAX_CONSENTS};
 use dewee_device_host::broker::StopSwitch;
@@ -1195,6 +1195,88 @@ fn an_alias_or_an_unknown_application_waits_for_the_lane_in_use() {
         );
         release.send(()).unwrap();
         assert_eq!(results(&mut peer, 2)[0], "a-1 succeeded", "{other}");
+        broker.finish();
+    }
+}
+
+/// [`two_apps`] where the second application shows a window with a button too.
+fn two_windows() -> FakeProvider {
+    let mut fake = two_apps();
+    let mut window = fake.windows[0].clone();
+    window.id = WindowId::new("second-1").unwrap();
+    window.app = AppId::new("dev.dewee.other").unwrap();
+    window.focused = false;
+    let mut button = fake
+        .elements
+        .iter()
+        .find(|e| e.name == "Save")
+        .unwrap()
+        .clone();
+    button.window = window.id.clone();
+    button.handle = ElementHandle("second-save".into());
+    fake.windows.push(window);
+    fake.elements.push(button);
+    fake
+}
+
+/// A find of the Save button of `app`, then the command that presses it.
+fn press_of_save(peer: &mut Peer, id: &str, app: &str, grant_id: &str, window: &str) -> Value {
+    let mut find = find_in(&format!("find-{id}"), app, grant_id);
+    find["args"] = json!({"name": "Save"});
+    let found = run_command(peer, find);
+    let element = &found["output"]["elements"][0]["element_id"];
+    let args = json!({"window_id": window, "element_id": element});
+    let target = format!("window:{window}");
+    let mut press = element_command(id, &target, "elements.press", args);
+    press["resource"] = json!(app);
+    press["grant_id"] = json!(grant_id);
+    press
+}
+
+/// A document open in two applications is one thing: its writes do not run at once, while
+/// writes to two documents do.
+#[test]
+fn writes_to_one_document_through_two_applications_run_one_at_a_time() {
+    for (other, one_document) in [("/home/u/report.txt", true), ("/home/u/notes.txt", false)] {
+        let (hook, holding, release) = held();
+        let mut first = two_windows();
+        // The two finds pass; the first press is held.
+        first.element_preflights_before_hook = 2;
+        first.during_element_preflight = Some(hook);
+        let mut provider = with_lanes(vec![first, two_windows()]);
+        provider.documents = vec![
+            (
+                WindowId::new("fixture-1").unwrap(),
+                "/home/u/report.txt".into(),
+            ),
+            (WindowId::new("second-1").unwrap(), other.into()),
+        ];
+        let (mut broker, _gateway, mut peer, _key) = attached(provider);
+        background_grant(&mut broker, &mut peer);
+        background_grant_of(&mut broker, &mut peer, "req-other", OTHER_APP, "g-other");
+        let a = press_of_save(&mut peer, "a-1", FIXTURE_APP, "g-bg", "fixture-1");
+        let b = press_of_save(&mut peer, "b-1", OTHER_APP, "g-other", "second-1");
+        peer.event("computer.command", a);
+        holding.recv_timeout(WAIT).expect("the first press");
+        peer.event("computer.command", b);
+        if one_document {
+            peer.read_by_device();
+            peer.pump(Duration::from_millis(300));
+            assert!(
+                !peer
+                    .requests
+                    .iter()
+                    .any(|r| r["method"] == "computer.command.result"),
+                "{:?}",
+                peer.requests
+            );
+            release.send(()).unwrap();
+            assert_eq!(results(&mut peer, 2), ["a-1 succeeded", "b-1 succeeded"]);
+        } else {
+            assert_eq!(results(&mut peer, 1), ["b-1 succeeded"]);
+            release.send(()).unwrap();
+            assert_eq!(results(&mut peer, 1), ["a-1 succeeded"]);
+        }
         broker.finish();
     }
 }

@@ -1425,6 +1425,9 @@ fn dropping_the_session_releases_held_input() {
         fn app_identity(&self, app: &AppId) -> Option<Vec<String>> {
             self.1.app_identity(app)
         }
+        fn window_document(&self, app: &AppId, window: &crate::WindowId) -> Option<String> {
+            self.1.window_document(app, window)
+        }
         fn element_lanes(&self) -> Option<crate::ElementLanes> {
             self.1.element_lanes()
         }

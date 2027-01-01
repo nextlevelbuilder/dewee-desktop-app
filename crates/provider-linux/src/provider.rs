@@ -700,6 +700,11 @@ impl<B: Backend> DesktopProvider for LinuxProvider<B> {
         self.identity(app)
     }
 
+    /// No system interface used here says which document a window shows.
+    fn window_document(&self, _app: &AppId, _window: &WindowId) -> Option<String> {
+        None
+    }
+
     fn element_lanes(&self) -> Option<ElementLanes> {
         let backend = self.backend.element_backend()?;
         let (own, secure) = (self.own.clone(), self.secure.clone());
