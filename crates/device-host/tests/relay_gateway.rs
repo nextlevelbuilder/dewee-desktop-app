@@ -206,7 +206,7 @@ impl Broker {
         base_verifier: Option<Arc<dyn ServerCertVerifier>>,
         make_provider: impl FnOnce(ProviderSetup<'_>) -> Result<P, String> + Send + 'static,
     ) -> Self {
-        let poll = Duration::from_millis(10);
+        let poll = (Duration::from_millis(10), Duration::from_millis(5));
         Self::polled(
             poll,
             platform,
@@ -218,11 +218,11 @@ impl Broker {
         )
     }
 
-    /// Like [`Broker::with_factory`], with an idle relay that looks for queued messages
-    /// every `poll`.
+    /// Like [`Broker::with_factory`], with a relay that waits at most `poll` at a time
+    /// while idle and `poll_running` while a command waits for its answer.
     #[allow(clippy::too_many_arguments)]
     fn polled<P: DesktopProvider + 'static>(
-        poll: Duration,
+        (poll, poll_running): (Duration, Duration),
         platform: &'static str,
         heartbeat: Duration,
         (backoff_min, backoff_max): (Duration, Duration),
@@ -258,7 +258,7 @@ impl Broker {
                         backoff_max,
                         io_timeout: Duration::from_secs(5),
                         poll,
-                        poll_running: Duration::from_millis(5),
+                        poll_running,
                         display_poll: DISPLAY_POLL,
                         capabilities_poll: DISPLAY_POLL,
                         displays_debounce: DEBOUNCE,
@@ -4693,7 +4693,7 @@ fn an_interrupted_press_or_new_value_says_why_it_was_not_done() {
 fn a_commands_answer_does_not_wait_for_the_idle_poll() {
     let idle = Duration::from_secs(2);
     let mut broker = Broker::polled(
-        idle,
+        (idle, Duration::from_millis(5)),
         "linux",
         Duration::from_secs(20),
         (Duration::from_millis(50), Duration::from_millis(200)),
@@ -4720,5 +4720,40 @@ fn a_commands_answer_does_not_wait_for_the_idle_poll() {
     assert_eq!(outcome["status"], "succeeded", "{outcome}");
     // The ACK and the result each would wait out the idle poll.
     assert!(sent.elapsed() < idle / 2, "{:?}", sent.elapsed());
+    broker.finish();
+}
+
+/// Each answer is queued while the relay waits for the Gateway: it must end that wait, not
+/// sit until it runs out.
+#[test]
+fn a_queued_answer_ends_the_relays_wait() {
+    let long = Duration::from_secs(4);
+    let mut broker = Broker::polled(
+        (long, long),
+        "linux",
+        Duration::from_secs(20),
+        (Duration::from_millis(50), Duration::from_millis(200)),
+        Clock::system(),
+        None,
+        |_| Ok(FakeProvider::default()),
+    );
+    let key = broker.public_key();
+    let gateway = Gateway::new();
+    broker.connect(&gateway.url());
+    let mut peer = gateway.accept();
+    peer.attach(&key, GENERATION, "running", json!([]));
+    broker.expect(&mut Some(&mut peer), is_state("attached"));
+    let grant_id = grant(
+        &mut broker,
+        &mut peer,
+        1,
+        "control",
+        json!(["keyboard.type"]),
+        GENERATION,
+    );
+    let sent = Instant::now();
+    let outcome = run_command(&mut peer, type_hi_command(&grant_id));
+    assert_eq!(outcome["status"], "succeeded", "{outcome}");
+    assert!(sent.elapsed() < long / 2, "{:?}", sent.elapsed());
     broker.finish();
 }

@@ -5,6 +5,7 @@
 //! bounded backoff; when the Gateway refuses the relay key it asks for a new one and ends.
 
 use super::pin::{self, CertificatePin};
+use super::wait::{Waiter, Watched};
 use super::wire::{self, codes, names, InFrame};
 use super::{
     Attached, CancelledCommands, CapabilitiesSnapshot, DisplaySnapshot, Outbound, Queued,
@@ -402,6 +403,8 @@ pub(super) struct Link {
     pub pin_refused: Arc<AtomicBool>,
     /// The commands handed to the broker's loop on this socket that have no answer yet.
     pub unanswered: Cell<Unanswered>,
+    /// What the thread waits on while a socket is served.
+    pub waiter: Waiter,
 }
 
 /// How many commands wait for their answer, and when the last of them came.
@@ -728,7 +731,15 @@ impl Link {
                 return End::Stopped;
             }
         }
-        self.serve(&mut socket, *session, &mut ids, displays, reads)
+        let watched = self.waiter.watch(socket.get_ref().tcp());
+        self.serve(
+            &mut socket,
+            watched.as_ref(),
+            *session,
+            &mut ids,
+            displays,
+            reads,
+        )
     }
 
     fn attach(
@@ -989,6 +1000,7 @@ impl Link {
     fn serve(
         &mut self,
         socket: &mut Socket,
+        watched: Option<&Watched>,
         session: u64,
         ids: &mut u64,
         attached_with: Vec<wire::Display>,
@@ -1113,11 +1125,15 @@ impl Link {
                 pending.insert(*ids, Pending::Rules(policy));
             }
             let wait = self.read_wait();
-            if wait != read_wait {
+            if watched.is_none() && wait != read_wait {
                 read_wait = wait;
                 let _ = socket.get_ref().tcp().set_read_timeout(Some(wait));
             }
-            match socket.read() {
+            let read = match watched {
+                Some(watched) => Self::read_ready(socket, watched),
+                None => socket.read(),
+            };
+            match read {
                 Ok(Message::Text(text)) => {
                     last_inbound = Instant::now();
                     if let Err(end) = self.frame(
@@ -1142,6 +1158,10 @@ impl Link {
                     if socket.flush().is_err() {
                         return lost;
                     }
+                    // Nothing more has arrived: wait for it, or for something to send.
+                    if watched.is_some() {
+                        self.waiter.wait(wait);
+                    }
                 }
                 Err(e) => {
                     log(&format!("the socket ended: {}", read_error(&e)));
@@ -1156,10 +1176,34 @@ impl Link {
         }
     }
 
-    /// How long a read may wait before queued messages are looked for again. While a
-    /// command waits for its answer it is short, so the answer, such as the one a revoke
-    /// cut short, leaves at once. A command older than any deadline no longer counts: one
-    /// the broker refused to read gets no answer.
+    /// The next message that has already arrived, without waiting for one: `WouldBlock`
+    /// when there is none. The socket blocks again afterwards, so that sending does.
+    fn read_ready(socket: &mut Socket, watched: &Watched) -> Result<Message, tungstenite::Error> {
+        socket.get_ref().tcp().set_nonblocking(true)?;
+        let mut read = None;
+        let armed = watched.read(|| match socket.read() {
+            Err(tungstenite::Error::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => Err(e),
+            other => {
+                read = Some(other);
+                Ok(())
+            }
+        });
+        socket.get_ref().tcp().set_nonblocking(false)?;
+        match read {
+            Some(read) => read,
+            None => Err(tungstenite::Error::Io(
+                armed
+                    .err()
+                    .unwrap_or_else(|| io::ErrorKind::WouldBlock.into()),
+            )),
+        }
+    }
+
+    /// How long the thread may wait with nothing arriving or queued before it looks at what
+    /// is due. Where the socket is read with a timeout instead, queued messages wait for it
+    /// too, so it is short while a command waits for its answer: the answer, such as the
+    /// one a revoke cut short, then leaves soon. A command older than any deadline no
+    /// longer counts: one the broker refused to read gets no answer.
     fn read_wait(&self) -> Duration {
         let unanswered = self.unanswered.get();
         let recent = unanswered

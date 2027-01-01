@@ -169,7 +169,10 @@ fn lock(sent: &Mutex<Sent>) -> std::sync::MutexGuard<'_, Sent> {
 /// The broker as the binary builds it on Windows, telling `sent` of the text it sends.
 fn broker(sent: Arc<Mutex<Sent>>) -> Broker {
     Broker::polled(
-        RelayOptions::default().poll,
+        (
+            RelayOptions::default().poll,
+            RelayOptions::default().poll_running,
+        ),
         "windows",
         // This Gateway answers heartbeats only between the test's own waits on the window,
         // which take seconds with the processors busy.
