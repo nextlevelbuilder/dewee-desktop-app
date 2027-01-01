@@ -11,6 +11,7 @@ It reads one JSON command per line on standard input and answers each with one J
 
 import json
 import sys
+import time
 
 import gi
 
@@ -173,6 +174,10 @@ def command(source, _condition):
     elif name == "copy":
         clipboard.set_text(request["text"], -1)
         answer({})
+    elif name == "hang":
+        # The main thread, which answers the accessibility bus, stops for a while.
+        answer({})
+        GLib.idle_add(lambda: time.sleep(request["seconds"]))
     elif name == "paste_read":
         answer({"text": clipboard.wait_for_text()})
     else:

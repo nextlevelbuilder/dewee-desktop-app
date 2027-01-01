@@ -41,8 +41,8 @@ pub mod wayland;
 pub mod x11;
 
 pub use backend::{
-    Backend, CaptureRequest, CaptureSource, GrabOwner, Hit, InputEvent, KeyboardFocus, Keysym,
-    MouseButton, OsRect, SessionKind, StackedWindow,
+    Backend, CaptureRequest, CaptureSource, ElementBackend, GrabOwner, Hit, InputEvent,
+    KeyboardFocus, Keysym, MouseButton, OsRect, SessionKind, StackedWindow,
 };
 pub use backend::{DesktopFacts, FocusedApp};
 pub use dewee_provider_shared::OwnProcesses;

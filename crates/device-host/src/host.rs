@@ -30,7 +30,7 @@ use dewee_device_broker::{
     MAX_QUEUED_PER_SESSION,
 };
 use dewee_device_protocol::{
-    Access, FailureCode, OutgoingMessage, PrincipalId, RequestId, TenantId,
+    Access, CommandEnvelope, FailureCode, OutgoingMessage, PrincipalId, RequestId, TenantId,
 };
 use dewee_relay_url::RelayUrl;
 use std::collections::VecDeque;
@@ -258,6 +258,19 @@ struct AnsweredConsent {
 /// (the socket ended before the Gateway answered). Twice the consent's lifetime: after
 /// that no grant can be created from it, so no result is still to come.
 const ANSWERED_CONSENT_KEEP_MS: u64 = 2 * CONSENT_TTL_MS;
+
+/// The lock the element command `cmd` takes. With lanes it holds its application alone,
+/// looking included, under every key the application goes by, and the whole desktop when
+/// that cannot be told.
+fn lock_of<P: DesktopProvider>(broker: &Broker<P>, cmd: &CommandEnvelope, lanes: bool) -> Lock {
+    if !lanes {
+        let control = action_access(cmd.action.as_str()) == Some(Access::Control);
+        return Lock::application(&cmd.resource, control);
+    }
+    broker
+        .application_keys(&cmd.resource)
+        .map_or_else(Lock::desktop, Lock::application_keys)
+}
 
 fn fail<W: Write>(out: &mut W, code: ErrorCode, message: &'static str) -> Exit {
     let _ = write_message(out, &BrokerMessage::error(code, message));
@@ -826,10 +839,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                     self.exclusive.push_back(Queued { session, pending });
                     return Ok(());
                 }
-                // Lanes run one command per application, looking included.
-                let exclusive = self.lanes.is_some()
-                    || action_access(cmd.action.as_str()) == Some(Access::Control);
-                let lock = Lock::application(&cmd.resource, exclusive);
+                let lock = lock_of(&self.broker, cmd, self.lanes.is_some());
                 let agent_session = cmd.session_id.as_str().to_owned();
                 if let Err(full) =
                     self.queue
@@ -873,6 +883,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 },
                 None => None,
             };
+            self.relock();
             let Some((ticket, queued)) = self.queue.take_next() else {
                 return Flow::Continue;
             };
@@ -889,6 +900,16 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             return Flow::Exit(Exit::Failed);
         }
         self.settle()
+    }
+
+    /// With lanes, takes each waiting command's lock anew: what its application goes by
+    /// may have changed while it waited.
+    fn relock(&mut self) {
+        if self.lanes.is_some() {
+            let broker = &self.broker;
+            self.queue
+                .relock(|queued| lock_of(broker, queued.pending.command(), true));
+        }
     }
 
     /// The relay a command of socket session `session` is still to be run and answered on.
@@ -972,6 +993,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             session,
         } = running;
         self.queue.release(ticket);
+        self.relock();
         let outcome = self.broker.finish_element_command(command, &job, outcome);
         self.send_outcome(session, outcome)
     }

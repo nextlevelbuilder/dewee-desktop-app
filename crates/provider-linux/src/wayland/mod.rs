@@ -389,7 +389,7 @@ impl<P: Portal> Drop for WaylandSystem<P> {
     }
 }
 
-impl<P: Portal> Backend for WaylandSystem<P> {
+impl<P: Portal + 'static> Backend for WaylandSystem<P> {
     fn session(&self) -> SessionKind {
         SessionKind::Wayland
     }

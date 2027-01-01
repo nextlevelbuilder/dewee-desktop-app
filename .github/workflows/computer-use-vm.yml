@@ -118,10 +118,26 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- sh -c
           'openbox >/dev/null 2>&1 & sleep 2;
           exec target/debug/examples/selftest-linux'
+      # Element actions on two applications at once, through the broker's own loop: one that
+      # hangs holds up no other, the person is not disturbed, and the stop ends both.
+      - name: Element lanes on two applications
+        if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
+        working-directory: crates
+        timeout-minutes: 15
+        env:
+          DEWEE_SELFTEST: "1"
+          DEWEE_SELFTEST_LANES: "1"
+          DEWEE_SELFTEST_PYTHON: /usr/bin/python3
+          DEWEE_SELFTEST_REPORT: ${{ runner.temp }}/computer-use-linux-lanes.md
+          XDG_SESSION_TYPE: x11
+        run: >-
+          xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- sh -c
+          'openbox >/dev/null 2>&1 & sleep 2;
+          exec target/debug/examples/selftest-linux'
       - name: Summary
         if: ${{ !cancelled() }}
         run: |
-          for report in computer-use-linux.md computer-use-linux-revoke.md computer-use-linux-elements.md; do
+          for report in computer-use-linux.md computer-use-linux-revoke.md computer-use-linux-elements.md computer-use-linux-lanes.md; do
             if [ -f "$RUNNER_TEMP/$report" ]; then
               cat "$RUNNER_TEMP/$report" >> "$GITHUB_STEP_SUMMARY"
             else
@@ -136,6 +152,7 @@ jobs:
             ${{ runner.temp }}/computer-use-linux.md
             ${{ runner.temp }}/computer-use-linux-revoke.md
             ${{ runner.temp }}/computer-use-linux-elements.md
+            ${{ runner.temp }}/computer-use-linux-lanes.md
           if-no-files-found: ignore
 
   macos:

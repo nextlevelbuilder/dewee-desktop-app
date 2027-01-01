@@ -13,6 +13,7 @@ use dewee_provider_shared::OwnProcesses;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The most objects one walk of an application reads.
@@ -835,26 +836,36 @@ pub(crate) fn window_app(a11y: &dyn Accessibility, id: &str) -> Option<AppId> {
 }
 
 /// Password fields seen so far: one whose text is later revealed stays one. The oldest
-/// is forgotten past [`MAX_REMEMBERED_SECURE`].
+/// is forgotten past [`MAX_REMEMBERED_SECURE`]. A clone remembers in the same memory, so a
+/// field one element lane saw stays a password field for the others; the memory is locked
+/// only for one look or one entry, never across a call into an application.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Secure(Arc<Mutex<Seen>>);
+
 #[derive(Debug, Default)]
-pub(crate) struct Secure {
+struct Seen {
     known: HashSet<ObjectRef>,
     order: VecDeque<ObjectRef>,
 }
 
 impl Secure {
+    fn seen(&self) -> MutexGuard<'_, Seen> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn holds(&self, at: &ObjectRef) -> bool {
-        self.known.contains(at)
+        self.seen().known.contains(at)
     }
 
     fn remember(&mut self, at: &ObjectRef) {
-        if !self.known.insert(at.clone()) {
+        let mut seen = self.seen();
+        if !seen.known.insert(at.clone()) {
             return;
         }
-        self.order.push_back(at.clone());
-        if self.order.len() > MAX_REMEMBERED_SECURE {
-            if let Some(oldest) = self.order.pop_front() {
-                self.known.remove(&oldest);
+        seen.order.push_back(at.clone());
+        if seen.order.len() > MAX_REMEMBERED_SECURE {
+            if let Some(oldest) = seen.order.pop_front() {
+                seen.known.remove(&oldest);
             }
         }
     }

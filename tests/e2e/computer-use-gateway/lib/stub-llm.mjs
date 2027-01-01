@@ -18,7 +18,7 @@ export async function startStubModel() {
   const scripts = new Map();
   let calls = 0;
 
-  function answer(body) {
+  async function answer(body) {
     const messages = Array.isArray(body.messages) ? body.messages : [];
     const tools = (body.tools ?? []).map((t) => t?.function?.name).filter(Boolean);
     let at = -1;
@@ -42,7 +42,8 @@ export async function startStubModel() {
     script.seen.push(seen);
     if (step >= script.steps.length) return { text: "done" };
     const next = script.steps[step];
-    return (typeof next === "function" ? next(seen) : next) ?? { text: "done" };
+    // A step may wait before it answers, to order two turns against each other.
+    return (await (typeof next === "function" ? next(seen) : next)) ?? { text: "done" };
   }
 
   const server = createServer(async (req, res) => {
@@ -63,7 +64,7 @@ export async function startStubModel() {
     let reply;
     try {
       body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-      reply = answer(body);
+      reply = await answer(body);
     } catch (error) {
       console.error(`stub model: ${error.stack}`);
       return json(500, { error: { message: "stub failed", type: "server_error" } });
