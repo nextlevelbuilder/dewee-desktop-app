@@ -26,16 +26,16 @@ pub use credential::keep_credential_on_this_computer;
 #[cfg(feature = "selftest")]
 pub use fixture::{
     act_as_person, background, close_window, control_checked, control_text, desktop_sample,
-    foreground_lock_timeout, key_is_down, post, run_background_fixture, run_cover_fixture,
-    run_until, screen_colour, set_foreground_lock_timeout, set_minimized, wait_idle, window_frame,
-    DesktopSample, FixtureWindow, KillJob, PadCounts, COVER_COLOUR,
+    foreground_lock_timeout, key_is_down, post, post_value, run_background_fixture,
+    run_cover_fixture, run_until, screen_colour, set_foreground_lock_timeout, set_minimized,
+    wait_idle, window_frame, DesktopSample, FixtureWindow, KillJob, PadCounts, COVER_COLOUR,
 };
 pub use guard::release_held_on_eof;
 pub use hotkey::{HotkeyError, StopHotkey, STOP_HOTKEY};
 
 use crate::backend::{
-    Backend, CaptureRequest, Control, ControlDetails, Desktop, HeldInput, InputEvent, PersonRecent,
-    Press, Target,
+    Backend, CaptureRequest, Control, ControlDetails, Desktop, ElementBackend, HeldInput,
+    InputEvent, PersonRecent, Press, Target,
 };
 use crate::guard::Teller;
 use crate::image::Rgb;
@@ -211,7 +211,8 @@ impl Releaser {
 /// The Windows backend: `SendInput`, the window manager, GDI and `PrintWindow` captures, the
 /// clipboard, UI Automation for password fields and low-level hooks for the person's input.
 pub struct System {
-    takeover: Keeper<hooks::Watch>,
+    /// One watch on the person, shared with the element lanes.
+    takeover: Arc<Keeper<hooks::Watch>>,
     /// Counts the person's input, and each time the watch for it started or was lost.
     marks: Arc<AtomicU64>,
     /// Which application was in front when the person used the mouse or keyboard lately.
@@ -222,6 +223,8 @@ pub struct System {
     own: Vec<i32>,
     integrity: Option<u32>,
     elevated_by_uac: bool,
+    /// The backend of an element lane, which sends no input.
+    lane: bool,
     /// For the self-test's measurements: told of each event sent.
     #[cfg(feature = "selftest")]
     observer: Option<Observer>,
@@ -247,9 +250,9 @@ impl System {
             process::parent_pid(),
         ];
         Self {
-            takeover: Keeper::new(move || {
+            takeover: Arc::new(Keeper::new(move || {
                 hooks::Watch::start(tag, Arc::clone(&watch_marks), Arc::clone(&watch_activity))
-            }),
+            })),
             marks,
             activity,
             held: Arc::default(),
@@ -258,6 +261,7 @@ impl System {
             own: own.into_iter().flatten().collect(),
             integrity: process::own_integrity(),
             elevated_by_uac: process::elevated_by_uac(),
+            lane: false,
             #[cfg(feature = "selftest")]
             observer: None,
         }
@@ -458,6 +462,9 @@ impl Backend for System {
     }
 
     fn send(&mut self, event: &InputEvent) -> Result<(), ProviderError> {
+        if self.lane {
+            return Err(ProviderError::UnsupportedAction);
+        }
         dpi_aware();
         // Noted before it is sent, so the stop hotkey cannot miss a press in flight.
         let press = matches!(
@@ -572,6 +579,33 @@ impl Backend for System {
 
     fn set_value(&mut self, control: &Control, value: &str) -> Result<(), ProviderError> {
         elements::set_value(shell::handle(control.handle), value)
+    }
+
+    fn element_backend(&self) -> Option<ElementBackend<Self>> {
+        let takeover = Arc::clone(&self.takeover);
+        let marks = Arc::clone(&self.marks);
+        let activity = Arc::clone(&self.activity);
+        let hotkeys = Arc::clone(&self.hotkeys);
+        let own = self.own.clone();
+        let (tag, integrity, elevated_by_uac) = (self.tag, self.integrity, self.elevated_by_uac);
+        Some(Box::new(move || {
+            dpi_aware();
+            Some(System {
+                takeover: Arc::clone(&takeover),
+                marks: Arc::clone(&marks),
+                activity: Arc::clone(&activity),
+                // It sends nothing, so it holds nothing to release.
+                held: Arc::default(),
+                hotkeys: Arc::clone(&hotkeys),
+                tag,
+                own: own.clone(),
+                integrity,
+                elevated_by_uac,
+                lane: true,
+                #[cfg(feature = "selftest")]
+                observer: None,
+            })
+        }))
     }
 
     fn person_recent(&self, within_ms: u64) -> Option<PersonRecent> {

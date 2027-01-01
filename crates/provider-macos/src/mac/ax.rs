@@ -1,7 +1,7 @@
 //! The Accessibility interface (`AXUIElement`) behind [`AxTree`]. Only public attributes and
 //! actions are used, and nothing here activates an application or raises a window.
 
-use super::{find_running, is_regular, running_app_id, running_apps, windows, System};
+use super::{is_regular, running_with, windows, System};
 use crate::ax::{part_of, AxFault, AxInfo, AxNode, AxTree, AxValue, ScreenWindow};
 use dewee_desktop_control::{AppId, Bounds};
 use objc2_app_kit::{NSRunningApplication, NSWorkspace};
@@ -13,6 +13,7 @@ use objc2_core_foundation::{
 };
 use std::collections::{HashMap, HashSet};
 use std::ptr::NonNull;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// How long one question to an application may take, and an action or a new value, which an
@@ -27,28 +28,65 @@ const EFFECT_TIMEOUT: f32 = 2.0;
 /// The elements named so far. An [`AXUIElement`] compares equal to another for the same
 /// accessibility object, so one object keeps one node.
 #[derive(Default)]
-pub(super) struct Nodes {
+struct Table {
     ids: HashMap<CFRetained<AXUIElement>, AxNode>,
-    elements: HashMap<AxNode, CFRetained<AXUIElement>>,
+    /// Each node's element, and the process it was last reached through.
+    elements: HashMap<AxNode, (CFRetained<AXUIElement>, i32)>,
     next: AxNode,
 }
 
+/// The table of one backend and its element lanes: a node names the same element on each.
+/// Locked to look up or add an entry, never across a question to an application.
+#[derive(Clone, Default)]
+pub(super) struct Nodes(Arc<Mutex<Table>>);
+
+// SAFETY: an AXUIElement is an immutable reference to an element of another process, which
+// holds no thread's state, and CoreFoundation's retain, release, equality and hash are
+// thread-safe. The table is reached only under its lock, and the commands that may send
+// messages to one application's elements never run at the same time.
+unsafe impl Send for Table {}
+
 impl Nodes {
-    fn intern(&mut self, element: CFRetained<AXUIElement>) -> AxNode {
-        if let Some(node) = self.ids.get(&element) {
-            return *node;
-        }
-        self.next += 1;
-        self.ids.insert(element.clone(), self.next);
-        self.elements.insert(self.next, element);
-        self.next
+    fn lock(&self) -> MutexGuard<'_, Table> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The element of `node`, with how long it may take to answer.
-    fn get(&self, node: AxNode, timeout: f32) -> Result<&AXUIElement, AxFault> {
-        let element = self.elements.get(&node).ok_or(AxFault::Gone)?;
-        set_timeout(element, timeout);
-        Ok(element)
+    /// The node of `element`, reached through the process `pid`.
+    fn intern(&self, element: CFRetained<AXUIElement>, pid: i32) -> AxNode {
+        let mut table = self.lock();
+        if let Some(&node) = table.ids.get(&element) {
+            if let Some(entry) = table.elements.get_mut(&node) {
+                entry.1 = pid;
+            }
+            return node;
+        }
+        table.next += 1;
+        let node = table.next;
+        table.ids.insert(element.clone(), node);
+        table.elements.insert(node, (element, pid));
+        node
+    }
+
+    /// The element of `node`, with how long it may take to answer, and the process it was
+    /// reached through.
+    fn get(&self, node: AxNode, timeout: f32) -> Result<(CFRetained<AXUIElement>, i32), AxFault> {
+        let (element, pid) = self
+            .lock()
+            .elements
+            .get(&node)
+            .map(|(element, pid)| (element.clone(), *pid))
+            .ok_or(AxFault::Gone)?;
+        set_timeout(&element, timeout);
+        Ok((element, pid))
+    }
+
+    fn retain(&self, pids: &[i32], keep: &HashSet<AxNode>) {
+        let mut table = self.lock();
+        table
+            .elements
+            .retain(|node, (_, pid)| keep.contains(node) || !pids.contains(pid));
+        let Table { ids, elements, .. } = &mut *table;
+        ids.retain(|_, node| elements.contains_key(node));
     }
 }
 
@@ -258,7 +296,7 @@ fn focused_application() -> Option<i32> {
 }
 
 /// The executable of process `pid`.
-fn executable(pid: i32) -> Option<String> {
+pub(super) fn executable(pid: i32) -> Option<String> {
     let mut buffer = vec![0u8; 4 * libc::PATH_MAX as usize];
     let size = u32::try_from(buffer.len()).ok()?;
     // SAFETY: `buffer` is writable for `size` bytes.
@@ -277,16 +315,11 @@ pub(super) fn frontmost_pid() -> Option<i32> {
 
 impl AxTree for System {
     fn pids(&self, app: &AppId) -> Vec<i32> {
-        let mut pids: Vec<i32> = running_apps()
-            .iter()
-            .filter(|a| running_app_id(a).as_ref() == Some(app))
-            .map(|a| a.processIdentifier())
-            .collect();
         // The one `app_pid` names comes first, as for every other action.
-        if let Some(first) = find_running(app).map(|a| a.processIdentifier()) {
-            pids.sort_by_key(|&p| p != first);
-        }
-        pids
+        running_with(app)
+            .iter()
+            .map(|a| a.processIdentifier())
+            .collect()
     }
 
     fn front_pids(&self) -> Vec<i32> {
@@ -330,12 +363,15 @@ impl AxTree for System {
         set_timeout(&app, QUESTION_TIMEOUT);
         let count = count_of(&app, "AXWindows")?.min(100);
         let windows = elements_of(&app, "AXWindows", 0, count)?;
-        Ok(windows.into_iter().map(|w| self.nodes.intern(w)).collect())
+        Ok(windows
+            .into_iter()
+            .map(|w| self.nodes.intern(w, pid))
+            .collect())
     }
 
     fn foreign(&mut self, node: AxNode, pid: i32) -> bool {
         // One that is gone answers nothing else either.
-        let Ok(element) = self.nodes.get(node, QUESTION_TIMEOUT) else {
+        let Ok((element, _)) = self.nodes.get(node, QUESTION_TIMEOUT) else {
             return true;
         };
         let mut owner: libc::pid_t = 0;
@@ -351,12 +387,12 @@ impl AxTree for System {
     }
 
     fn info(&mut self, node: AxNode) -> Result<AxInfo, AxFault> {
-        info_of(self.nodes.get(node, QUESTION_TIMEOUT)?)
+        info_of(&self.nodes.get(node, QUESTION_TIMEOUT)?.0)
     }
 
     fn value(&mut self, node: AxNode) -> Option<AxValue> {
-        let element = self.nodes.get(node, QUESTION_TIMEOUT).ok()?;
-        let value = copy(element, "AXValue").ok()?;
+        let (element, _) = self.nodes.get(node, QUESTION_TIMEOUT).ok()?;
+        let value = copy(&element, "AXValue").ok()?;
         if let Some(text) = value.downcast_ref::<CFString>() {
             Some(AxValue::Text(text.to_string()))
         } else if let Some(flag) = flag_of(&value) {
@@ -370,7 +406,7 @@ impl AxTree for System {
     }
 
     fn child_count(&mut self, node: AxNode) -> Result<usize, AxFault> {
-        count_of(self.nodes.get(node, QUESTION_TIMEOUT)?, "AXChildren")
+        count_of(&self.nodes.get(node, QUESTION_TIMEOUT)?.0, "AXChildren")
     }
 
     fn children(
@@ -379,21 +415,25 @@ impl AxTree for System {
         from: usize,
         count: usize,
     ) -> Result<Vec<AxNode>, AxFault> {
-        let element = self.nodes.get(node, QUESTION_TIMEOUT)?;
-        let children = elements_of(element, "AXChildren", from, count)?;
-        Ok(children.into_iter().map(|c| self.nodes.intern(c)).collect())
+        let (element, pid) = self.nodes.get(node, QUESTION_TIMEOUT)?;
+        let children = elements_of(&element, "AXChildren", from, count)?;
+        Ok(children
+            .into_iter()
+            .map(|c| self.nodes.intern(c, pid))
+            .collect())
     }
 
     fn parent(&mut self, node: AxNode) -> Result<Option<AxNode>, AxFault> {
-        match copy(self.nodes.get(node, QUESTION_TIMEOUT)?, "AXParent") {
-            Ok(parent) => Ok(element_of(parent).map(|p| self.nodes.intern(p))),
+        let (element, pid) = self.nodes.get(node, QUESTION_TIMEOUT)?;
+        match copy(&element, "AXParent") {
+            Ok(parent) => Ok(element_of(parent).map(|p| self.nodes.intern(p, pid))),
             Err(AXError::NoValue | AXError::AttributeUnsupported) => Ok(None),
             Err(e) => Err(fault(e)),
         }
     }
 
     fn can_press(&mut self, node: AxNode) -> bool {
-        let Ok(element) = self.nodes.get(node, QUESTION_TIMEOUT) else {
+        let Ok((element, _)) = self.nodes.get(node, QUESTION_TIMEOUT) else {
             return false;
         };
         let mut out: *const CFArray = std::ptr::null();
@@ -410,7 +450,7 @@ impl AxTree for System {
     }
 
     fn can_set_value(&mut self, node: AxNode) -> bool {
-        let Ok(element) = self.nodes.get(node, QUESTION_TIMEOUT) else {
+        let Ok((element, _)) = self.nodes.get(node, QUESTION_TIMEOUT) else {
             return false;
         };
         let mut settable = 0;
@@ -422,7 +462,7 @@ impl AxTree for System {
     }
 
     fn press(&mut self, node: AxNode) -> Result<(), AxFault> {
-        let element = self.nodes.get(node, EFFECT_TIMEOUT)?;
+        let (element, _) = self.nodes.get(node, EFFECT_TIMEOUT)?;
         // SAFETY: performing an action only reports an AXError when the element does not
         // offer it.
         match unsafe { element.perform_action(&name("AXPress")) } {
@@ -432,7 +472,7 @@ impl AxTree for System {
     }
 
     fn set_value(&mut self, node: AxNode, value: &str) -> Result<(), AxFault> {
-        let element = self.nodes.get(node, EFFECT_TIMEOUT)?;
+        let (element, _) = self.nodes.get(node, EFFECT_TIMEOUT)?;
         let value = CFString::from_str(value);
         // SAFETY: AXValue of the text elements this is offered for takes a CFString.
         match unsafe { element.set_attribute_value(&name("AXValue"), &value) } {
@@ -441,9 +481,8 @@ impl AxTree for System {
         }
     }
 
-    fn retain(&mut self, keep: &HashSet<AxNode>) {
-        self.nodes.elements.retain(|node, _| keep.contains(node));
-        self.nodes.ids.retain(|_, node| keep.contains(node));
+    fn retain(&mut self, pids: &[i32], keep: &HashSet<AxNode>) {
+        self.nodes.retain(pids, keep);
     }
 }
 

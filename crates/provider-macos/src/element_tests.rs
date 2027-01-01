@@ -259,7 +259,7 @@ impl AxTree for FakeTree {
         }
         self.effect_fault.map_or(Ok(()), Err)
     }
-    fn retain(&mut self, _keep: &HashSet<AxNode>) {}
+    fn retain(&mut self, _pids: &[i32], _keep: &HashSet<AxNode>) {}
 }
 
 fn bounds(x: i64, y: i64, width: u32, height: u32) -> Bounds {
@@ -1154,6 +1154,59 @@ fn a_prompt_that_comes_up_while_the_element_is_read_keeps_it_untouched() {
         Err(ProviderError::PermissionPrompt)
     );
     assert!(tree(&mut p).pressed.is_empty());
+}
+
+/// A password field, shown as one or with its text revealed, and a button.
+fn vault(secure: bool) -> FakeTree {
+    let mut t = FakeTree::new();
+    let field = t.field(1, 2, "Password", "hunter2");
+    if secure {
+        field.info.subrole = "AXSecureTextField".into();
+    }
+    t.button(1, 3, "Save");
+    t
+}
+
+#[test]
+fn element_lanes_share_the_handles_and_the_password_fields() {
+    let mut p = provider(vault(true));
+    p.backend.lane_tree = Some(|| vault(false));
+    assert!(p.element_lanes().is_none(), "none are offered as it ships");
+    let mut p = p.element_lane_count(2);
+    let lanes = p.element_lanes().unwrap();
+    assert_eq!(lanes.count, 2);
+    let found = find(&mut p);
+    let save = named(&found, "Save");
+    assert!(named(&found, "Password").secure);
+    let lane = Arc::new(StopLane::new());
+    let mut other = (lanes.factory)(Arc::clone(&lane)).unwrap();
+    // A handle one of them handed out names the same element on another.
+    other.press_element(&app(), &save.handle).unwrap();
+    // A field seen as a password field stays one, also once its text is revealed.
+    let listed = other.find_elements(&app(), &query()).unwrap();
+    let shown = named(&listed, "Password");
+    assert!(shown.secure && shown.value.is_none() && !shown.set_value);
+    assert_eq!(
+        other.set_element_value(&app(), &shown.handle, "x"),
+        Err(ProviderError::SecureInput)
+    );
+    // And the lane's own stop ends what it does.
+    lane.stop();
+    assert!(other.press_element(&app(), &save.handle).is_err());
+}
+
+#[test]
+fn an_application_is_named_by_its_id_and_its_process() {
+    let p = provider(FakeTree::new());
+    let running = AppId::new("dev.dewee.fixture").unwrap();
+    assert_eq!(
+        p.app_identity(&running),
+        Some(vec![
+            "app:dev.dewee.fixture".to_owned(),
+            "pid:101".to_owned()
+        ])
+    );
+    assert_eq!(p.app_identity(&app()), None);
 }
 
 /// The editor with two windows on screen, `MAIN` and "71", and pictures possible.

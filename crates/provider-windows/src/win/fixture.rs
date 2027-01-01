@@ -469,6 +469,10 @@ pub mod background {
     pub const PROTECT: u32 = 0x8004;
     /// Asks the window to let itself be captured again.
     pub const UNPROTECT: u32 = 0x8005;
+    /// Holds the window's thread for as many seconds as the message's value says.
+    pub const HANG: u32 = 0x8006;
+    /// Adds as many push buttons as the message's value says.
+    pub const BULK: u32 = 0x8007;
 }
 
 static CLICKS: AtomicU32 = AtomicU32::new(0);
@@ -497,6 +501,26 @@ fn name_field(window: HWND) -> Option<HWND> {
         Some(window),
         background::NAME,
     )
+}
+
+/// The control id of the first of the [`background::BULK`] buttons.
+const BULK_ID: i32 = 1_000;
+
+/// Push buttons named `Row 0`, `Row 1` and so on, most of them below the window.
+fn add_buttons(window: HWND, count: usize) {
+    for (row, id) in (0..count.min(900)).zip(BULK_ID..) {
+        let title: Vec<u16> = format!("Row {row}").encode_utf16().chain(Some(0)).collect();
+        let at = i32::try_from(row).unwrap_or(0);
+        let _ = create(
+            w!("BUTTON"),
+            PCWSTR(title.as_ptr()),
+            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(BS_PUSHBUTTON as u32),
+            WINDOW_EX_STYLE(0),
+            [10 + 100 * (at % 4), 340 + 24 * (at / 4), 90, 22],
+            Some(window),
+            id,
+        );
+    }
 }
 
 fn open_dialog(owner: HWND) {
@@ -570,6 +594,8 @@ unsafe extern "system" fn background_procedure(
             }
         }
         background::ASK => open_dialog(window),
+        background::HANG => std::thread::sleep(Duration::from_secs(wparam.0 as u64)),
+        background::BULK => add_buttons(window, wparam.0),
         background::PROTECT | background::UNPROTECT => {
             let affinity = if message == background::PROTECT {
                 WDA_EXCLUDEFROMCAPTURE
@@ -886,9 +912,14 @@ pub fn control_checked(handle: u32, id: i32) -> Option<bool> {
 
 /// Posts `message` to the window `handle`.
 pub fn post(handle: u32, message: u32) {
+    post_value(handle, message, 0);
+}
+
+/// Posts `message` with the number `value` to the window `handle`.
+pub fn post_value(handle: u32, message: u32, value: usize) {
     let window = super::shell::handle(handle);
     // SAFETY: a posted message with no pointers; a window that is gone makes it fail.
-    let _ = unsafe { PostMessageW(Some(window), message, WPARAM(0), LPARAM(0)) };
+    let _ = unsafe { PostMessageW(Some(window), message, WPARAM(value), LPARAM(0)) };
 }
 
 /// What a background action must leave alone.

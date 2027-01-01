@@ -326,6 +326,7 @@ Run in a Linux container (4 logical processors). The X server runs are on Xvfb w
 - The macOS `keyboard.type under load` failure (one run of three answered `outcome_unknown`) is **not explained**: it needs a Mac. The self-test now prints what the checks before each event were told when typing fails.
 - Hosted virtual machines, on the change's own CI (8 busy processes or CPU burners when loaded; 40 trials a case), revoke to the answer at the stand-in Gateway, p95 against the 250 ms limit: Linux 7 to 13 ms idle and 14 to 41 ms loaded; macOS 8 to 36 ms idle and 61 to 147 ms loaded; Windows 71 to 76 ms idle and 181 to 237 ms loaded (largest sample 253 ms). The Windows loaded case has the least room.
 - **NOT TESTED**: a physical computer, a real Gateway, a guard process that stopped reading on Windows (the telling thread is tested over a writer that blocks).
+
 ## Computer Use: a picture of one window under a background grant (CI/VM and Linux container only)
 
 Refs #17. 2026-12-31: **no physical computer**, and no gate or slice status above changes. `elements.capture` on macOS 14.2+, Windows and Linux X11; not built on Wayland. The contract fixtures are copied from the Gateway change that adds the action, which is not merged yet.
@@ -338,3 +339,22 @@ Refs #17. 2026-12-31: **no physical computer**, and no gate or slice status abov
 - Windows and macOS in the Linux container: cross type-check and fake backends only.
 - **NOT TESTED**: a physical computer, a real desktop environment, the virtual screen, Wayland (nothing to test), a released Gateway with this action, inline system views of other processes on macOS, content another process composes into a window on Windows.
 
+## Computer Use: element lanes on macOS and Windows (CI virtual machines only)
+
+PR #581, hosted runners (`macos-15-intel`, `windows-latest`), `DEWEE_SELFTEST_LANES=1`: the broker's own loop and relay over the real provider with a stand-in Gateway, 40 stop trials. **Windows offers two lanes; macOS offers none.**
+
+Stop hotkey to both lanes answered, p50 / p95 / max in ms, limit p95 250 ms:
+
+| Head | macOS | Windows |
+|---|---|---|
+| `f7405be4` (run 53065899716) | 51.9 / 228.2 / 238.2, passed | 60.4 / 73.5 / 95.3, passed |
+| `e148403e` | 72.9 / 277.6 / 333.3, **failed** | 39.3 / 64.2 / 83.3, passed |
+| `45ef372e` | 53.1 / 254.2 / 562.6, **failed** | 38.8 / 65.8 / 68.5, passed |
+| `9b4a7f09` | not run | 38.8 / 72.9 / 132.8, passed |
+| `e87b4ecb` (with `dev` after the window picture change) | not run | 56.1 / 141.9 / 220.6, passed |
+
+- The other checks passed on both in every run: B acted on while A's main thread hung, reads of two applications overlapped (Windows 3603 ms at once against 3478 and 3455 ms alone; macOS 753 ms against 636 and 647 ms), one application's commands in order, the person's typing, focus, pointer and clipboard unchanged, and, from `45ef372e`, a queued write refused once a modal dialog opened over its window.
+- Between `e148403e` and `45ef372e` a macOS application is looked up by its bundle id instead of listing every running application twice. That took the slowest such lookup from 295 ms to 28 ms and the single-lane element stop p95 from 80.9 to 16.5 ms idle and 156.7 to 100.8 ms loaded, but the stop with two lanes still missed the limit. In that run no provider call in the stop step explains the tail; where the time goes is **not known**.
+- The Linux X11 stop check **failed** in two of the first three runs of this change (`f7405be4`, `45ef372e`; passed on `e148403e`, and on `9b4a7f09` and `e87b4ecb` after them): a grant asked for right after a resume was refused as `stopped`. The stop step and the Linux product code are the same as on `dev`, and about 900 trials in the Linux container did not reproduce it. The cause is **not proven**. The run now resumes only once the hotkey's work has returned, accepts only a state written after the resume, and says how often the hotkey fired if it happens again. One thing seen while looking: the lanes see a stop before it is written to the journal, and the broker is told of it only after that write. Since then the broker is told first and the write comes last, tested in the Linux container with a journal whose append is held (`the_broker_hears_of_a_stop_before_the_stop_is_written`); the order before the change fails that test. This does not show it caused the failure above.
+- On `e87b4ecb` the macOS parity job, which has no lanes in it, **failed** 1 of 80 steps: stop while typing Vietnamese NFD with 8 CPU burners, p95 261.9 ms against 250, the slowest trials waiting on the `keyboard_focus` question to the front application. A re-run of the job on the same commit passed 80 of 80 (that step p95 87.7 ms). This change does not touch that path, and the same question had taken 386.5 ms at worst in a run without these changes (run 53055203894). The limit is unchanged.
+- **NOT TESTED**: a physical computer, a real Gateway.

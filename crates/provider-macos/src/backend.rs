@@ -135,9 +135,12 @@ pub struct CaptureRequest {
     pub quality: u8,
 }
 
+/// Makes the backend of one element lane; `None` when it cannot be made now.
+pub type ElementBackend<B> = Box<dyn Fn() -> Option<B> + Send + Sync>;
+
 /// The macOS calls the provider makes. Every method is safe and has no effect unless its
 /// name says so. Calls that read the desktop never prompt for a permission.
-pub trait Backend {
+pub trait Backend: 'static {
     /// Screen Recording is granted to this process (or the app responsible for it). Never
     /// prompts.
     fn screen_recording_granted(&self) -> bool;
@@ -219,6 +222,31 @@ pub trait Backend {
     }
     /// The Accessibility interface background element actions work through.
     fn accessibility(&mut self) -> Option<&mut dyn AxTree> {
+        None
+    }
+    /// The application a `window:` target belongs to, as [`Backend::windows`] lists it,
+    /// without a question to any application: it is asked for each element a search hands
+    /// out, and the application in front may not be answering.
+    fn window_app(&self, window: &str) -> Option<AppId> {
+        self.windows()
+            .into_iter()
+            .find(|w| w.id.as_str() == window)
+            .map(|w| w.app)
+    }
+    /// The keys `app` goes by, as `DesktopProvider::app_identity` gives them, read without
+    /// a call into any application. `None` when it is not running.
+    fn app_keys(&self, app: &AppId) -> Option<Vec<String>> {
+        let pid = self.app_pid(app)?;
+        Some(vec![format!("app:{}", app.as_str()), format!("pid:{pid}")])
+    }
+    /// What an element lane's backend is made from: a backend of its own for another
+    /// thread, which reads and changes elements and shares this one's watch on the person,
+    /// memory of which applications were in front, and names of the elements seen. It posts
+    /// no input. `None`, the default, where element commands run one at a time.
+    fn element_backend(&self) -> Option<ElementBackend<Self>>
+    where
+        Self: Sized,
+    {
         None
     }
     /// One window can be captured from its own content with its child windows left out

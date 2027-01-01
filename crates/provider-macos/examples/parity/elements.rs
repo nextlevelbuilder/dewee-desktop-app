@@ -57,7 +57,7 @@ const CLIPBOARD: &str = "dewee selftest: the person's clipboard";
 const TITLE: &str = "Dewee selftest: \u{111}i\u{1ec1}u khi\u{1ec3}n";
 
 // The tags of the buttons, by which the fixture counts presses.
-const PRESS_ME: isize = 1;
+pub(super) const PRESS_ME: isize = 1;
 const CHECK: isize = 2;
 const DOOMED: isize = 3;
 const REPLACEMENT: isize = 4;
@@ -358,6 +358,8 @@ pub(super) fn fixture() -> ExitCode {
     let mode = unsafe { NSDefaultRunLoopMode };
     let mut sheet: Option<Retained<NSWindow>> = None;
     let mut modal = None;
+    // How long to run no events once the command that asked for it is answered.
+    let mut hang = Duration::ZERO;
     loop {
         let until = NSDate::dateWithTimeIntervalSinceNow(0.01);
         if let Some(event) = app.nextEventMatchingMask_untilDate_inMode_dequeue(
@@ -425,11 +427,16 @@ pub(super) fn fixture() -> ExitCode {
                 controls.bulk(main);
                 json!({})
             }
+            Some("hang") => {
+                hang = Duration::from_secs(command["seconds"].as_u64().unwrap_or(0));
+                json!({})
+            }
             _ => json!({ "error": "unknown command" }),
         };
         answer["id"] = command["id"].clone();
         println!("{answer}");
         let _ = std::io::stdout().flush();
+        std::thread::sleep(std::mem::take(&mut hang));
     }
 }
 
@@ -494,7 +501,7 @@ pub(super) fn cover_fixture() -> ExitCode {
 
 /// What is the person's and must not change.
 #[derive(Debug, Clone, PartialEq)]
-struct Seen {
+pub(super) struct Seen {
     front: Option<i32>,
     focus: Option<String>,
     cursor: Option<(f64, f64)>,
@@ -503,7 +510,7 @@ struct Seen {
     order: Vec<String>,
 }
 
-fn look(system: &System, apps: &[AppId]) -> Seen {
+pub(super) fn look(system: &System, apps: &[AppId]) -> Seen {
     Seen {
         front: NSWorkspace::sharedWorkspace()
             .frontmostApplication()
@@ -975,7 +982,7 @@ fn behind(e: &mut Elements, open: &str, close: &str) -> Result<String, String> {
 }
 
 /// Types `text` as the person would: key events that are not this provider's.
-fn type_as_the_person(text: &str) -> Result<(), String> {
+pub(super) fn type_as_the_person(text: &str) -> Result<(), String> {
     for unit in text.encode_utf16() {
         for down in [true, false] {
             let event = CGEvent::new_keyboard_event(None, 0, down).ok_or("no keyboard event")?;
