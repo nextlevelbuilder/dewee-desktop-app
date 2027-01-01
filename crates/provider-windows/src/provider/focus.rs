@@ -71,14 +71,9 @@ pub(super) struct Focus {
 }
 
 impl<B: Backend> WinProvider<B> {
-    /// The element with focus now, for input about to be sent that can move it. A stop
-    /// does not wait for the program to say.
-    pub(super) fn focus_before(&mut self) -> Option<u64> {
-        let interrupt = &self.interrupt;
-        self.backend
-            .focus_report_unless(&|| stop_asked(interrupt))
-            .ok()
-            .and_then(|report| report.element)
+    /// The element with focus now, for input about to be sent that can move it.
+    pub(super) fn focus_before(&self) -> Option<u64> {
+        self.backend.focus_report().element
     }
 
     /// Remembers that input was sent to the element `from` that can have moved the focus:
@@ -110,7 +105,11 @@ impl<B: Backend> WinProvider<B> {
             .password_at_unless(at, &|| stop_asked(interrupt))
             .unwrap_or(None);
         let window = self.backend.window_at(at).and_then(|t| t.window);
-        let from = self.focus_before();
+        let from = self
+            .backend
+            .focus_report_unless(&|| stop_asked(interrupt))
+            .ok()
+            .and_then(|report| report.element);
         self.may_go_on(progress)?;
         Ok(ClickTarget {
             password,

@@ -48,7 +48,7 @@ use dewee_desktop_control::{
 use dewee_provider_shared::{Asker, Keeper, Unanswered};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
@@ -68,6 +68,17 @@ fn dpi_aware() {
     // SAFETY: the argument is one of the documented awareness contexts; the call affects
     // only the calling thread.
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+}
+
+/// Asks UI Automation about what a click is about to land on, on a thread a stop can leave
+/// behind. One for the process, so that the thread and its client are made once, and anew
+/// only after a stop left one behind.
+fn click_asker() -> MutexGuard<'static, Asker> {
+    static ASKER: OnceLock<Mutex<Asker>> = OnceLock::new();
+    ASKER
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The value every input event this backend sends carries, so the input hooks tell them
@@ -226,9 +237,6 @@ pub struct System {
     elevated_by_uac: bool,
     /// The backend of an element lane, which sends no input.
     lane: bool,
-    /// Asks UI Automation what a click is about to land on, and where the focus was before
-    /// input that can move it, on a thread a stop can leave behind.
-    asker: Asker,
     /// For the self-test's measurements: told of each event sent.
     #[cfg(feature = "selftest")]
     observer: Option<Observer>,
@@ -266,7 +274,6 @@ impl System {
             integrity: process::own_integrity(),
             elevated_by_uac: process::elevated_by_uac(),
             lane: false,
-            asker: Asker::default(),
             #[cfg(feature = "selftest")]
             observer: None,
         }
@@ -433,7 +440,7 @@ impl Backend for System {
         &mut self,
         give_up: &dyn Fn() -> bool,
     ) -> Result<FocusReport, Unanswered> {
-        self.asker.ask(|_| password::report(), give_up)
+        click_asker().ask(|_| password::report(), give_up)
     }
 
     fn keeps_focus(&self, vk: u16) -> bool {
@@ -450,7 +457,7 @@ impl Backend for System {
         at: OsPoint,
         give_up: &dyn Fn() -> bool,
     ) -> Result<Option<bool>, Unanswered> {
-        self.asker.ask(
+        click_asker().ask(
             move |_| {
                 // The helper thread is given physical coordinates too.
                 dpi_aware();
@@ -640,7 +647,6 @@ impl Backend for System {
                 integrity,
                 elevated_by_uac,
                 lane: true,
-                asker: Asker::default(),
                 #[cfg(feature = "selftest")]
                 observer: None,
             })
