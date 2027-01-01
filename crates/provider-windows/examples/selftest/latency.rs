@@ -217,45 +217,46 @@ fn trial(
 
 fn cases(fixture: FixtureWindow, report: &mut Report) {
     let mut rng = Rng::new();
-    for loaded in [true] {
-        let load = if loaded { Some(Load::start()) } else { None };
-        let load_name = match &load {
-            None => "idle".to_owned(),
-            Some(Ok(l)) => format!("{} CPU burners", l.processes()),
-            Some(Err(e)) => {
-                report.check("stop latency under load", Err(e.clone()));
+    let _load = Load::start().expect("load");
+    let started = Instant::now();
+    let (mut trials, mut refused) = (0u32, 0u32);
+    // The window is brought forward and typing follows while the wait for that to show as a
+    // move of the focus is still running out.
+    while started.elapsed() < Duration::from_secs(30 * 60) {
+        let (mut r, _hotkey) =
+            match Runner::open(fixture, System::new(), |lane: &StopLane| lane.stop()) {
+                Ok(open) => open,
+                Err(e) => {
+                    eprintln!("DIAG open: {e}");
+                    std::thread::sleep(Duration::from_secs(1));
+                    continue;
+                }
+            };
+        for _ in 0..100 {
+            fixture.set_text("");
+            if let Err(e) = r.focus() {
+                eprintln!("DIAG focus: {e}");
                 continue;
             }
-        };
-        for scenario in [
-            Scenario::TypingAscii,
-            Scenario::TypingVietnamese,
-            Scenario::TypingFromTheApp,
-        ] {
-            let mut run = StopRun {
-                scenario: scenario.name().into(),
-                load: load_name.clone(),
-                ..Default::default()
-            };
-            let mut wrong = Vec::new();
-            for n in 1..=trials() {
-                if let Err(e) = trial(scenario, fixture, &mut rng, &mut run) {
-                    eprintln!("DIAG FAILED {} trial {n}: {e}", scenario.name());
-                    wrong.push(format!("trial {n}: {e}"));
-                }
-            }
-            if !wrong.is_empty() {
-                report.check(
-                    format!(
-                        "stop while {} ({load_name}): held input and refusals",
-                        run.scenario
-                    ),
-                    Err(wrong.join("; ")),
+            std::thread::sleep(Duration::from_millis(rng.between(300, 900)));
+            let result = r.run("keyboard.type", json!({ "text": "ok" }));
+            trials += 1;
+            if let Err(e) = result {
+                refused += 1;
+                eprintln!(
+                    "DIAG FAILED trial {trials}: {} ({:?})",
+                    describe(e),
+                    r.session.provider().last_secure_check()
                 );
             }
-            report.stop_run(run);
         }
+        eprintln!("DIAG progress: {trials} trials, {refused} refused");
     }
+    let summary = format!("{refused} of {trials} typings refused under load");
+    report.check(
+        "typing after the window comes forward",
+        if refused == 0 { Ok(summary) } else { Err(summary) },
+    );
 }
 
 /// Runs the cases on a worker thread while this one runs the window.

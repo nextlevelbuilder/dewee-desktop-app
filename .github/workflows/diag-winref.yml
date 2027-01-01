@@ -39,15 +39,13 @@ jobs:
           save-if: false
       - run: cargo build --locked -p dewee-provider-windows --features selftest --example selftest-windows
       - name: Loaded typing trials
-        timeout-minutes: 50
+        timeout-minutes: 45
         env:
           DEWEE_SELFTEST: "1"
           DEWEE_SELFTEST_STOP_LATENCY: "1"
-          DEWEE_SELFTEST_TRIALS: "150"
           DEWEE_SELFTEST_OUT: ${{ runner.temp }}/diag
         run: |
           set -o pipefail
           mkdir -p "$DEWEE_SELFTEST_OUT"
           cargo run --locked -p dewee-provider-windows --features selftest --example selftest-windows \
-            > "$DEWEE_SELFTEST_OUT/diag.log" 2>&1 || true
-          grep -E "DIAG FAILED|parity:|secure_input" "$DEWEE_SELFTEST_OUT/diag.log" || true
+            2>&1 | grep --line-buffered -E "DIAG|parity:" || true
