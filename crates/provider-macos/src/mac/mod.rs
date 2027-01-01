@@ -197,10 +197,27 @@ fn running_apps() -> Vec<Retained<NSRunningApplication>> {
         .collect()
 }
 
-fn find_running(app: &AppId) -> Option<Retained<NSRunningApplication>> {
-    running_apps()
+/// The running applications that go by `app`. A bundle id is asked for by itself: listing
+/// every application and asking each for its id takes long enough to hold a stop.
+fn running_with(app: &AppId) -> Vec<Retained<NSRunningApplication>> {
+    let candidates = if is_unbundled(app) {
+        running_apps()
+    } else {
+        NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(
+            app.as_str(),
+        ))
+        .iter()
+        .filter(|a| !a.isTerminated())
+        .collect()
+    };
+    candidates
         .into_iter()
-        .find(|a| running_app_id(a).as_ref() == Some(app))
+        .filter(|a| running_app_id(a).as_ref() == Some(app))
+        .collect()
+}
+
+fn find_running(app: &AppId) -> Option<Retained<NSRunningApplication>> {
+    running_with(app).into_iter().next()
 }
 
 fn is_regular(app: &NSRunningApplication) -> bool {
@@ -424,10 +441,9 @@ impl Backend for System {
     }
 
     fn app_keys(&self, app: &AppId) -> Option<Vec<String>> {
-        let running = running_apps();
-        let (own, others): (Vec<_>, Vec<_>) = running
-            .iter()
-            .partition(|a| running_app_id(a).as_ref() == Some(app));
+        // Asked on the broker's own thread for each command: only the helpers found are
+        // asked for their ids.
+        let own = running_with(app);
         if own.is_empty() {
             return None;
         }
@@ -439,13 +455,16 @@ impl Backend for System {
         keys.extend(own.iter().map(|a| format!("pid:{}", a.processIdentifier())));
         // A helper application inside this one's bundle shows views the elements of this
         // one reach into, and is an application of its own by another id.
-        for helper in others {
+        for helper in running_apps() {
             let pid = helper.processIdentifier();
+            if own.iter().any(|a| a.processIdentifier() == pid) {
+                continue;
+            }
             let inside = ax::executable(pid)
                 .is_some_and(|other| executables.iter().any(|a| bundled(a, &other)));
             if inside {
                 keys.push(format!("pid:{pid}"));
-                keys.extend(running_app_id(helper).map(|id| format!("app:{}", id.as_str())));
+                keys.extend(running_app_id(&helper).map(|id| format!("app:{}", id.as_str())));
             }
         }
         Some(keys)

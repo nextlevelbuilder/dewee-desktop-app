@@ -4,7 +4,7 @@
 //! into, standing for the person. It needs the Accessibility permission.
 
 use super::elements::{self, look, type_as_the_person, PRESS_ME};
-use super::{press_stop, run_until, Fixture, HotkeySlot, Session};
+use super::{press_stop, run_until, Fixture, HotkeySlot, Log, Session, Tap};
 use crate::common::Report;
 use crate::revoke::lanes::{self, Apps, HANG};
 use crate::revoke::Rig;
@@ -17,6 +17,7 @@ use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSPasteboard};
 use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::CGWarpMouseCursorPosition;
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -137,6 +138,9 @@ fn scenario(report: &mut Report, slot: SwitchSlot) -> Result<(), String> {
     };
 
     let switch = Arc::clone(&slot);
+    // Every lane's calls into the OS, so that a slow stop can be traced to one.
+    let log = Arc::new(Mutex::new(Log::default()));
+    let calls = Arc::clone(&log);
     let mut rig = Rig::start("macos", move |setup| {
         if let Ok(mut slot) = switch.lock() {
             *slot = Some(setup.switch.clone());
@@ -144,7 +148,8 @@ fn scenario(report: &mut Report, slot: SwitchSlot) -> Result<(), String> {
         let system = System::new().map_err(|e| e.to_string())?;
         // The fixtures are processes this one started; only for them, none counts as
         // Dewee's own.
-        Ok(MacProvider::new(system)
+        let tap = Tap { inner: system, log };
+        Ok(MacProvider::new(tap)
             .own_processes(OwnProcesses::new(&[]))
             .interrupt_on(setup.switch.interrupt_lane()))
     })?;
@@ -205,5 +210,28 @@ fn scenario(report: &mut Report, slot: SwitchSlot) -> Result<(), String> {
         },
     );
     lanes::stop(report, &mut rig, &mut apps);
+    slowest_calls(&calls);
     Ok(())
+}
+
+/// Prints the OS calls that took longest: a stop waits for the ones in flight.
+fn slowest_calls(log: &Mutex<Log>) {
+    let Ok(log) = log.lock() else { return };
+    // Name to the count, the count over 50 ms and the longest.
+    let mut by_name = BTreeMap::<&str, (usize, usize, Duration)>::new();
+    for call in &log.calls {
+        let took = call.end.saturating_duration_since(call.start);
+        let entry = by_name.entry(call.name).or_default();
+        entry.0 += 1;
+        entry.1 += usize::from(took > Duration::from_millis(50));
+        entry.2 = entry.2.max(took);
+    }
+    let mut by_longest: Vec<_> = by_name.into_iter().collect();
+    by_longest.sort_by_key(|(_, (.., longest))| std::cmp::Reverse(*longest));
+    for (name, (count, slow, longest)) in by_longest.into_iter().take(8) {
+        eprintln!(
+            "parity: call {name}: {count} made, {slow} over 50 ms, longest {:.1} ms",
+            longest.as_secs_f64() * 1000.0
+        );
+    }
 }

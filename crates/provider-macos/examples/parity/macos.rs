@@ -31,8 +31,8 @@ use dewee_device_broker::{GrantStore, LaneState, StopLane};
 use dewee_device_protocol::{FailureCode, Presence, ResourceRef};
 use dewee_provider_macos::mac::{permissions, run_until, StopHotkey, System};
 use dewee_provider_macos::{
-    AxFault, AxInfo, AxNode, AxTree, AxValue, Backend, CaptureRequest, Focused, InputEvent,
-    MacProvider, OsRelease, OwnProcesses, ScreenWindow, StackedWindow,
+    AxFault, AxInfo, AxNode, AxTree, AxValue, Backend, CaptureRequest, ElementBackend, Focused,
+    InputEvent, MacProvider, OsRelease, OwnProcesses, ScreenWindow, StackedWindow,
 };
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, Sel};
@@ -689,6 +689,21 @@ impl Backend for Tap {
 
     fn window_app(&self, window: &str) -> Option<AppId> {
         timed(&self.log, "window_app", || self.inner.window_app(window))
+    }
+
+    fn app_keys(&self, app: &AppId) -> Option<Vec<String>> {
+        timed(&self.log, "app_keys", || self.inner.app_keys(app))
+    }
+
+    fn element_backend(&self) -> Option<ElementBackend<Self>> {
+        let lane = self.inner.element_backend()?;
+        let log = Arc::clone(&self.log);
+        Some(Box::new(move || {
+            Some(Tap {
+                inner: lane()?,
+                log: Arc::clone(&log),
+            })
+        }))
     }
 
     fn window_at(&self, at: OsPoint) -> Option<StackedWindow> {

@@ -1,7 +1,7 @@
 //! The Accessibility interface (`AXUIElement`) behind [`AxTree`]. Only public attributes and
 //! actions are used, and nothing here activates an application or raises a window.
 
-use super::{find_running, is_regular, running_app_id, running_apps, windows, System};
+use super::{is_regular, running_with, windows, System};
 use crate::ax::{part_of, AxFault, AxInfo, AxNode, AxTree, AxValue, ScreenWindow};
 use dewee_desktop_control::{AppId, Bounds};
 use objc2_app_kit::{NSRunningApplication, NSWorkspace};
@@ -315,16 +315,11 @@ pub(super) fn frontmost_pid() -> Option<i32> {
 
 impl AxTree for System {
     fn pids(&self, app: &AppId) -> Vec<i32> {
-        let mut pids: Vec<i32> = running_apps()
-            .iter()
-            .filter(|a| running_app_id(a).as_ref() == Some(app))
-            .map(|a| a.processIdentifier())
-            .collect();
         // The one `app_pid` names comes first, as for every other action.
-        if let Some(first) = find_running(app).map(|a| a.processIdentifier()) {
-            pids.sort_by_key(|&p| p != first);
-        }
-        pids
+        running_with(app)
+            .iter()
+            .map(|a| a.processIdentifier())
+            .collect()
     }
 
     fn front_pids(&self) -> Vec<i32> {
