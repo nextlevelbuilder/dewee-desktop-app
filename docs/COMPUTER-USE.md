@@ -119,6 +119,8 @@ Text and keys are not sent into a password field. The check asks what has focus,
 - A newly reported element must still be reported 50 ms later. An element that changes between two pieces of text, without the provider having moved it, must come to rest before the next piece.
 - A click on a password field holds back all keys and text for that window until a later click elsewhere in it is seen to move the focus, or the person uses the mouse or keyboard, whatever the program reports meanwhile. Where what was clicked cannot be told, the hold ends by itself after 5 s.
 - A click or drag asks what is at its point, and where the focus was, before anything is pressed, and a stop does not wait for the answer. The checks before a key or a piece of text are waited for, each call for up to 1 s.
+- A busy computer makes these asks and pauses take longer, which by itself refuses nothing: the wait for a move ends on what the program reports, an element that took another's place has 1.5 s to be reported twice in a row, and a program that gives no answer is asked again for 1.5 s, and at least once more.
+- The broker's log names the check behind each `secure_input` from these rules (`input refused as secure_input: <check>`), with nothing of any field in it. The agent and the person still see only `secure_input`.
 
 The price: a Tab or Enter that leaves the focus in a single-line field ends the text there; so does a Tab in a code editor drawn by a web engine. The agent looks, then sends the rest.
 

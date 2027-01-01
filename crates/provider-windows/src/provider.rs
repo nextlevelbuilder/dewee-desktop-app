@@ -21,7 +21,6 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
 
 mod elements;
 mod focus;
@@ -29,7 +28,7 @@ mod focus;
 use focus::Focus;
 pub use focus::SecureCheck;
 #[cfg(test)]
-use focus::{FOCUS_HOLD_MS, FOCUS_MOVE_LIMIT_MS, FOCUS_SETTLE_MS};
+use focus::{FOCUS_HOLD_MS, FOCUS_MOVE_LIMIT_MS, FOCUS_REST_LIMIT_MS, FOCUS_SETTLE_MS};
 
 /// The provider's name, as the broker reports it on attach.
 pub const PROVIDER_NAME: &str = "windows-native";
@@ -51,19 +50,26 @@ const FOCUS_POLL_MS: u64 = 25;
 /// a moment to describe its fields.
 const PASSWORD_ANSWER_LIMIT_MS: u64 = 1_500;
 
-/// The wait for an answer about a password field: bounded by the pauses made and by the
-/// clock, as each ask of a program that hangs takes a while itself.
-struct AnswerWait(Instant);
+/// The wait for an answer about a password field: bounded by the clock, as each ask of a
+/// program that hangs takes a while itself, and not over before the second ask, as one
+/// slow ask on a busy computer does not make a program that gives no answer.
+struct AnswerWait {
+    since_ms: u64,
+    asks: u32,
+}
 
 impl AnswerWait {
-    fn new() -> Self {
-        Self(Instant::now())
+    fn new(now_ms: u64) -> Self {
+        Self {
+            since_ms: now_ms,
+            asks: 0,
+        }
     }
 
-    /// No more asking, after `paused_ms` of pauses.
-    fn over(&self, paused_ms: u64) -> bool {
-        paused_ms >= PASSWORD_ANSWER_LIMIT_MS
-            || self.0.elapsed() >= Duration::from_millis(PASSWORD_ANSWER_LIMIT_MS)
+    /// Counts an ask that did not settle it, and says whether that was the last one.
+    fn over(&mut self, now_ms: u64) -> bool {
+        self.asks += 1;
+        self.asks > 1 && now_ms.saturating_sub(self.since_ms) >= PASSWORD_ANSWER_LIMIT_MS
     }
 }
 
@@ -266,12 +272,11 @@ impl<B: Backend> WinProvider<B> {
     /// Before a keyboard action starts: no password field has focus, waiting for the
     /// focused program to say so. Every key and piece of text is checked again as it goes.
     fn preflight_password(&mut self) -> Result<(), ProviderError> {
-        let wait = AnswerWait::new();
-        let mut waited = 0;
+        let mut wait = AnswerWait::new(self.backend.now_ms());
         loop {
             let check = match self.backend.password_focused() {
                 Some(false) => return Ok(()),
-                None if !wait.over(waited) && !self.interrupted() => None,
+                None if !wait.over(self.backend.now_ms()) && !self.interrupted() => None,
                 Some(true) => Some(SecureCheck::PasswordFocusedAtStart),
                 None => Some(SecureCheck::NoAnswerAtStart),
             };
@@ -280,7 +285,6 @@ impl<B: Backend> WinProvider<B> {
                 return Err(ProviderError::SecureInput);
             }
             self.backend.sleep_ms(FOCUS_POLL_MS);
-            waited += FOCUS_POLL_MS;
         }
     }
 

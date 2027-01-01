@@ -20,6 +20,9 @@ pub(super) const FOCUS_MOVE_LIMIT_MS: u64 = 1_000;
 /// How long a newly reported element must go on being reported before it is taken as where
 /// the focus is: a program may pass the focus on.
 const FOCUS_STABLE_MS: u64 = 50;
+/// The longest the focus is given to come to rest once another element was reported and did
+/// not stay.
+pub(super) const FOCUS_REST_LIMIT_MS: u64 = 1_500;
 /// How long text is refused after a Tab or Enter that was never seen to move the focus out
 /// of a field that does not take it. After that the program's answer is believed again.
 pub(super) const FOCUS_HOLD_MS: u64 = 5_000;
@@ -257,6 +260,8 @@ impl<B: Backend> WinProvider<B> {
         if first > 0 {
             self.backend.sleep_ms(first);
         }
+        // When another element was first reported that then was not reported again.
+        let mut unrested_since = None;
         let seen = loop {
             let now = self.backend.focus_report().element;
             if another(from, now) {
@@ -264,7 +269,12 @@ impl<B: Backend> WinProvider<B> {
                 if self.backend.focus_report().element == now {
                     break true;
                 }
-            } else if spared || since(&self.backend) >= FOCUS_MOVE_LIMIT_MS {
+                unrested_since.get_or_insert(self.backend.now_ms());
+            } else if (unrested_since.is_none() || now.is_some())
+                && (spared || since(&self.backend) >= FOCUS_MOVE_LIMIT_MS)
+            {
+                // Only what is reported ends the wait for a move: how long the asks and
+                // pauses took says nothing about the focus.
                 break false;
             } else {
                 self.backend.sleep_ms(FOCUS_POLL_MS);
@@ -273,7 +283,8 @@ impl<B: Backend> WinProvider<B> {
                 return Err(SecureCheck::FocusNeverRested);
             }
             // One that never stops changing is not waited for without end.
-            if since(&self.backend) >= FOCUS_MOVE_LIMIT_MS + FOCUS_STABLE_MS {
+            let now_ms = self.backend.now_ms();
+            if unrested_since.is_some_and(|t| now_ms.saturating_sub(t) >= FOCUS_REST_LIMIT_MS) {
                 return Err(SecureCheck::FocusNeverRested);
             }
         };
@@ -306,8 +317,9 @@ impl<B: Backend> WinProvider<B> {
         progress: &mut Progress,
         after_text: bool,
     ) -> Result<(), ProviderError> {
-        let wait = AnswerWait::new();
-        let mut waited = 0;
+        // From the first ask of what has the focus: the wait for a move to show is not
+        // part of it.
+        let mut wait = None;
         loop {
             // Asked again after every pause: the wait must not outlast a stop, the person
             // or a change of window.
@@ -317,6 +329,8 @@ impl<B: Backend> WinProvider<B> {
             if let Err(check) = settled {
                 return Err(self.secure(check, progress));
             }
+            let now_ms = self.backend.now_ms();
+            let wait = wait.get_or_insert_with(|| AnswerWait::new(now_ms));
             let report = self.backend.focus_report();
             if self.held_by_password_click(report) {
                 return Err(self.secure(SecureCheck::PasswordClicked, progress));
@@ -340,7 +354,7 @@ impl<B: Backend> WinProvider<B> {
                 }
                 _ => FOCUS_POLL_MS,
             };
-            if wait.over(waited) {
+            if wait.over(self.backend.now_ms()) {
                 // Only an element that changed since the piece before waits this long.
                 let check = if pause == FOCUS_SETTLE_MS {
                     SecureCheck::FocusNeverRested
@@ -350,7 +364,6 @@ impl<B: Backend> WinProvider<B> {
                 return Err(self.secure(check, progress));
             }
             self.backend.sleep_ms(pause);
-            waited += pause;
         }
     }
 }
