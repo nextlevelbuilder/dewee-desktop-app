@@ -15,15 +15,16 @@ use dewee_provider_windows::win::{
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 
-/// The copies of this program that are the applications A and B, and the two with many
-/// buttons.
-const PROGRAMS: [&str; 4] = [
+/// The copies of this program that are the applications A and B, the two with many buttons,
+/// and C.
+const PROGRAMS: [&str; 5] = [
     "dewee-lanes-a.exe",
     "dewee-lanes-b.exe",
     "dewee-lanes-long-a.exe",
     "dewee-lanes-long-b.exe",
+    "dewee-lanes-c.exe",
 ];
-/// The buttons added to each of the last two.
+/// The buttons added to each of the long two.
 const BUTTONS: usize = 300;
 const CLIPBOARD: &str = "dewee selftest: the person's clipboard";
 
@@ -103,6 +104,20 @@ impl Apps for Fixtures {
         Ok(())
     }
 
+    fn field(&self) -> &'static str {
+        "Name:"
+    }
+
+    fn written(&mut self) -> Result<String, String> {
+        control_text(self.apps[4].window, fixture::NAME)
+            .ok_or_else(|| "the fixture did not say what its field holds".into())
+    }
+
+    fn open_dialog(&mut self) -> Result<(), String> {
+        post_value(self.apps[4].window, fixture::ASK, 0);
+        Ok(())
+    }
+
     fn stop_hotkey(&mut self) -> Result<(), String> {
         let keys = [CONTROL, ALT, SHIFT, PERIOD];
         let downs = keys.map(|vk| InputEvent::KeyDown {
@@ -161,7 +176,7 @@ fn scenario(
     for program in PROGRAMS {
         apps.push(Application::start(folder, program)?);
     }
-    for long in &apps[2..] {
+    for long in &apps[2..4] {
         post_value(long.window, fixture::BULK, BUTTONS);
     }
     std::thread::sleep(Duration::from_secs(2));
@@ -248,6 +263,7 @@ fn scenario(
             Err(format!("before {before:?}, after {after:?}, {clipboard:?}"))
         },
     );
+    lanes::dialog(report, &mut rig, &mut apps);
     lanes::stop(report, &mut rig, &mut apps);
     drop(rig);
     drop(hotkey);

@@ -10,6 +10,7 @@
 
 use super::super::common::{ms, percentile, trials, Report, Rng, STOP_P95_LIMIT_MS};
 use super::{now, Rig, DEVICE, EPOCH, WAIT};
+use dewee_desktop_control::ElementRole;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
@@ -24,7 +25,8 @@ const ACTIONS: [&str; 4] = [
 ];
 
 /// The applications of one OS's run. A and B, numbers 0 and 1, have a button that counts
-/// its presses; 2 and 3 show so many elements that reading them takes a while.
+/// its presses; 2 and 3 show so many elements that reading them takes a while; C, number 4,
+/// has a text field and a modal dialog.
 pub trait Apps {
     /// `app:<id>` of application `n`.
     fn id(&self, n: usize) -> &str;
@@ -34,6 +36,12 @@ pub trait Apps {
     fn pressed(&mut self, n: usize) -> Result<u64, String>;
     /// Holds A's main thread for [`HANG`].
     fn hang(&mut self) -> Result<(), String>;
+    /// The name of C's text field.
+    fn field(&self) -> &'static str;
+    /// What C's text field holds.
+    fn written(&mut self) -> Result<String, String>;
+    /// Opens C's modal dialog over its window.
+    fn open_dialog(&mut self) -> Result<(), String>;
     /// Presses the stop hotkey, as the person would.
     fn stop_hotkey(&mut self) -> Result<(), String>;
 }
@@ -337,6 +345,46 @@ fn order_step(rig: &mut Rig, apps: &mut dyn Apps) -> Result<String, String> {
     ))
 }
 
+/// A write to the first window of an application waits for a lane; meanwhile a modal
+/// dialog, its second window, opens over it. The write is refused, not delivered behind it.
+fn dialog_step(rig: &mut Rig, apps: &mut dyn Apps) -> Result<String, String> {
+    let on_a = rig.background_grant(apps.id(2), "session-a")?;
+    let on_b = rig.background_grant(apps.id(3), "session-b")?;
+    let on_c = rig.background_grant(apps.id(4), "session-c")?;
+    // By role as well: a label beside the field may bear the same name.
+    let field = apps.field();
+    let query = json!({"name": field, "role": ElementRole::TextField.as_str()});
+    let (found, _) = rig.one(&on_c, "elements.find", query)?;
+    let mut write = found["elements"]
+        .as_array()
+        .and_then(|all| all.iter().find(|e| e["name"] == field))
+        .map(|e| json!({"window_id": e["window_id"], "element_id": e["element_id"]}))
+        .ok_or_else(|| format!("no field {field:?} in {found}"))?;
+    write["value"] = json!("written behind a dialog");
+    let before = apps.written()?;
+    // Both lanes are taken, so the write waits for one.
+    let first = rig.element(&on_a, "elements.find", json!({}))?;
+    let second = rig.element(&on_b, "elements.find", json!({}))?;
+    let waiting = rig.element(&on_c, "elements.set_value", write)?;
+    apps.open_dialog()?;
+    let answers = rig.answers(&[&first, &second, &waiting])?;
+    if answers[0].id == waiting {
+        return Err("the write did not wait for a lane".into());
+    }
+    let refused = answers
+        .iter()
+        .find(|a| a.id == waiting)
+        .ok_or("the write was not answered")?;
+    let after = apps.written()?;
+    if refused.code() != "target_unavailable" || after != before {
+        return Err(format!(
+            "the write was answered {}, the field went from {before:?} to {after:?}",
+            refused.code()
+        ));
+    }
+    Ok("the queued write to the window under the dialog was refused target_unavailable".into())
+}
+
 /// The stop hotkey pressed while both lanes read a long list: until both commands are
 /// answered.
 fn stop_step(rig: &mut Rig, apps: &mut dyn Apps) -> Result<String, String> {
@@ -425,8 +473,9 @@ pub fn declared(rig: &mut Rig) -> Result<String, String> {
     }
 }
 
-/// The checks of the applications, with the person at work all the while. The stop is not
-/// among them: its hotkey is typed over their window (see [`stop`]).
+/// The checks of the applications, with the person at work all the while. The dialog and
+/// the stop are not among them: a dialog adds a window to what is compared afterwards, and
+/// the stop's hotkey is typed over the person's window (see [`dialog`] and [`stop`]).
 pub fn steps(report: &mut Report, rig: &mut Rig, apps: &mut dyn Apps) {
     report.check(
         "a hung application does not hold back another",
@@ -439,6 +488,14 @@ pub fn steps(report: &mut Report, rig: &mut Rig, apps: &mut dyn Apps) {
     report.check(
         "commands on one application run in order",
         order_step(rig, apps),
+    );
+}
+
+/// A dialog opened over a write that waits for a lane.
+pub fn dialog(report: &mut Report, rig: &mut Rig, apps: &mut dyn Apps) {
+    report.check(
+        "a dialog opened over a waiting write",
+        dialog_step(rig, apps),
     );
 }
 

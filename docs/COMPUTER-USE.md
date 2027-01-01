@@ -180,9 +180,17 @@ What the broker does:
 - A background control action on an application the person is using is refused `busy`.
 - Workspace policy applies through the `screen` (find, read) and `input` (press, set value) capabilities, and application rules apply to the granted application. An approval prompt names the application, and the element's role and name, which the broker reads from the element when the request arrives (`preflight_elements`, then `read_element`; no command is running then). The name is the application's own and is shown escaped, on one line, and said to be unchecked; a value is never shown, apart from the agent's new value as marked text. When the element is gone or changed, is a secure field, or cannot be read, no prompt opens and the Gateway's request expires unanswered. The Gateway still sends only the element id, so the wire contract is unchanged.
 - An element's approval prompt waits its turn: it is not put up while another consent or approval prompt is open, nor for up to 10 s after an input or element action was approved and its command has not arrived. macOS shows these prompts as system alerts, during which no element can be read, and a prompt put up first would refuse the command just approved. A request that waits is read and shown once that is over, until its own answer time ends.
-- Background commands are acknowledged and then queued (32 at most, 8 per agent session) and taken after every event that was already waiting, so a stop, pause, revoke or cancel always comes first. Each takes a lock on its application under the desktop, shared to observe and exclusive to act (`crates/device-broker/src/locks.rs`). Foreground commands run as they arrive, unless an element command is running on a [lane](#two-applications-at-once).
+- Background commands are acknowledged and then queued (32 at most, 8 per agent session) and taken after every event that was already waiting, so a stop, pause, revoke or cancel always comes first. Each takes a [lock](#what-a-command-locks) on what it names. Foreground commands run as they arrive, unless an element command is running on a [lane](#two-applications-at-once).
 
-Not part of this stage: a picture of the application's window, per-window, tab or document locks, and any choice of applications in the Desktop or web UI.
+Not part of this stage: a picture of the application's window, and any choice of applications in the Desktop or web UI.
+
+### What a command locks
+
+A lock is a path from the desktop down to the deepest thing the command names: an application, a window of it, a tab of that window (`crates/device-broker/src/locks.rs`). It is shared to observe and exclusive to act; on a [lane](#two-applications-at-once) it is always exclusive. A command takes all of its lock or none, and never overtakes an earlier one it conflicts with.
+
+- **Windows and tabs of one application are not isolated.** An exclusive lock below an application holds the whole application, so two of its windows are never written at once, and a modal dialog opened in one refuses a write that was waiting for another. No grant or Gateway setting isolates a window.
+- **A document is held beside the path.** Writes to one document open in two applications run one at a time, when the provider can say which document a window shows. **No provider can yet**, so a write is held to its window. A file write needs no lock of its own: it runs only while every lane is idle.
+- A tab is a lock key only. No element command names one.
 
 ### Two applications at once
 
@@ -194,7 +202,7 @@ A provider that can work on two applications independently gets element lanes: t
 - A lane whose provider fails in the middle of an effect answers `outcome_unknown`, is not retried, and is replaced by a new provider for the next command.
 - On macOS the lanes share the element handles, so an id is the same on every lane and a field one lane saw as secure is secure to all. On Windows they share the password fields seen and the controls that brought their application forward.
 - A lane on macOS or Windows posts no input. Every call it makes into an application has a time limit, so an application that hangs holds its own lane and no other.
-- CI runs the same checks on a hosted runner of each OS that offers lanes (`DEWEE_SELFTEST_LANES=1`, workflows "Computer Use VM" and "Computer Use on Windows"): a press on one application succeeds while another application's main thread hangs, two sessions read two applications at once, one application's commands stay in order, the person's focus, typing, pointer and clipboard are unchanged, and the stop hotkey ends both lanes within the 250 ms limit (p95). These are virtual machines, not a person's computer.
+- CI runs the same checks on a hosted runner of each OS that offers lanes (`DEWEE_SELFTEST_LANES=1`, workflows "Computer Use VM" and "Computer Use on Windows"): a press on one application succeeds while another application's main thread hangs, two sessions read two applications at once, one application's commands stay in order, the person's focus, typing, pointer and clipboard are unchanged, a write waiting for a lane is refused once a modal dialog opens over its window, and the stop hotkey ends both lanes within the 250 ms limit (p95). These are virtual machines, not a person's computer.
 
 ### What each provider implements next
 

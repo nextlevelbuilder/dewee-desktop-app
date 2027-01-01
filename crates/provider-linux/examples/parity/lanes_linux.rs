@@ -19,6 +19,7 @@ const A: &str = "Dewee selftest: application A";
 const B: &str = "Dewee selftest: application B";
 const LONG_A: &str = "Dewee selftest: a long list A";
 const LONG_B: &str = "Dewee selftest: a long list B";
+const C: &str = "Dewee selftest: application C";
 const PERSON: &str = "Dewee selftest: the person";
 const CLIPBOARD: &str = "the person's own clipboard";
 
@@ -26,7 +27,9 @@ const CLIPBOARD: &str = "the person's own clipboard";
 struct Fixtures {
     a: Gtk,
     b: Gtk,
-    ids: [String; 4],
+    c: Gtk,
+    /// A, B, the two long lists, and C.
+    ids: [String; 5],
     desk: Desk,
 }
 
@@ -53,6 +56,22 @@ impl Apps for Fixtures {
             .map(|_| ())
     }
 
+    fn field(&self) -> &'static str {
+        "Title"
+    }
+
+    fn written(&mut self) -> Result<String, String> {
+        let state = self.c.state()?;
+        state["title"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("no field in {state}"))
+    }
+
+    fn open_dialog(&mut self) -> Result<(), String> {
+        self.c.ask(json!({"cmd": "dialog"})).map(|_| ())
+    }
+
     fn stop_hotkey(&mut self) -> Result<(), String> {
         self.desk.stop_hotkey()
     }
@@ -71,6 +90,7 @@ fn scenario(report: &mut Report) -> Result<(), String> {
     let b = Gtk::open("app", B, (900, 20), true)?;
     let _long_a = Gtk::open("big", LONG_A, (200, 420), true)?;
     let _long_b = Gtk::open("big", LONG_B, (580, 420), true)?;
+    let c = Gtk::open("app", C, (900, 420), true)?;
     // Opened last, so it has the focus.
     let mut person = Gtk::open("person", PERSON, (20, 40), true)?;
     let desk = Desk::open()?;
@@ -81,9 +101,9 @@ fn scenario(report: &mut Report) -> Result<(), String> {
         // registers it.
         let system = X11System::connect(|| {}).map_err(|e| e.to_string())?;
         let id = |title| app_of(&system, title).map(|app| format!("app:{}", app.as_str()));
-        [id(A)?, id(B)?, id(LONG_A)?, id(LONG_B)?]
+        [id(A)?, id(B)?, id(LONG_A)?, id(LONG_B)?, id(C)?]
     };
-    let mut apps = Fixtures { a, b, ids, desk };
+    let mut apps = Fixtures { a, b, c, ids, desk };
     let mut rig = Rig::start("linux", |setup: ProviderSetup<'_>| {
         let switch = setup.switch.clone();
         let system = X11System::connect(move || switch.trip()).map_err(|e| e.to_string())?;
@@ -130,6 +150,7 @@ fn scenario(report: &mut Report) -> Result<(), String> {
             Err(format!("before {before:?}, after {after:?}, {clipboard}"))
         },
     );
+    lanes::dialog(report, &mut rig, &mut apps);
     lanes::stop(report, &mut rig, &mut apps);
     Ok(())
 }

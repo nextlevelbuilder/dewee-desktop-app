@@ -28,10 +28,10 @@ const CLIPBOARD: &str = "dewee selftest: the person's clipboard";
 /// Where the stop hotkey finds the running broker's switch.
 type SwitchSlot = Arc<Mutex<Option<StopSwitch>>>;
 
-/// A, B and the two with many buttons, and the applications their windows run as.
+/// A, B, the two with many buttons and C, and the applications their windows run as.
 struct Fixtures {
-    apps: [Fixture; 4],
-    ids: [String; 4],
+    apps: [Fixture; 5],
+    ids: [String; 5],
 }
 
 impl Apps for Fixtures {
@@ -52,6 +52,22 @@ impl Apps for Fixtures {
         self.apps[0]
             .ask(json!({ "cmd": "hang", "seconds": HANG.as_secs() }))
             .map(|_| ())
+    }
+
+    fn field(&self) -> &'static str {
+        "Name field"
+    }
+
+    fn written(&mut self) -> Result<String, String> {
+        let state = self.apps[4].ask(json!({ "cmd": "state" }))?;
+        state["name"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("no field in {state}"))
+    }
+
+    fn open_dialog(&mut self) -> Result<(), String> {
+        self.apps[4].ask(json!({ "cmd": "sheet" })).map(|_| ())
     }
 
     fn stop_hotkey(&mut self) -> Result<(), String> {
@@ -104,10 +120,10 @@ fn app_of(system: &System, id: &str) -> Result<AppId, String> {
 
 fn scenario(report: &mut Report, slot: SwitchSlot) -> Result<(), String> {
     let mut apps = Vec::new();
-    for _ in 0..4 {
+    for _ in 0..5 {
         apps.push(Fixture::start(elements::ROLE)?);
     }
-    for big in &mut apps[2..] {
+    for big in &mut apps[2..4] {
         big.ask(json!({ "cmd": "bulk" }))?;
     }
     // Started last, so it comes to the front.
@@ -133,8 +149,8 @@ fn scenario(report: &mut Report, slot: SwitchSlot) -> Result<(), String> {
     let mut apps = Fixtures {
         apps: apps
             .try_into()
-            .map_err(|_| "four fixtures were not started")?,
-        ids: ids.try_into().map_err(|_| "four ids were not read")?,
+            .map_err(|_| "five fixtures were not started")?,
+        ids: ids.try_into().map_err(|_| "five ids were not read")?,
     };
 
     let switch = Arc::clone(&slot);
@@ -209,6 +225,7 @@ fn scenario(report: &mut Report, slot: SwitchSlot) -> Result<(), String> {
             Err(format!("before {before:?}, after {after:?}, {clipboard:?}"))
         },
     );
+    lanes::dialog(report, &mut rig, &mut apps);
     lanes::stop(report, &mut rig, &mut apps);
     slowest_calls(&calls);
     Ok(())
