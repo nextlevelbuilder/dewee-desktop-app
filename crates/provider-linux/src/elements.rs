@@ -67,7 +67,7 @@ const BROWSERS: [&str; 30] = [
 const PRESS_ACTIONS: [&str; 5] = ["click", "press", "activate", "toggle", "jump"];
 
 // `AtspiRole` numbers.
-mod role {
+pub(crate) mod role {
     pub const CHECK_BOX: u32 = 7;
     pub const CHECK_MENU_ITEM: u32 = 8;
     pub const COLOR_CHOOSER: u32 = 9;
@@ -113,6 +113,7 @@ mod role {
     pub const AUTOCOMPLETE: u32 = 76;
     pub const EDITBAR: u32 = 77;
     pub const ENTRY: u32 = 79;
+    pub const TERMINAL: u32 = 60;
     pub const CAPTION: u32 = 81;
     pub const DOCUMENT_FRAME: u32 = 82;
     pub const HEADING: u32 = 83;
@@ -137,6 +138,7 @@ pub(crate) mod state {
     pub const DEFUNCT: u32 = 6;
     pub const EDITABLE: u32 = 7;
     pub const ENABLED: u32 = 8;
+    pub const FOCUSED: u32 = 12;
     pub const MODAL: u32 = 16;
     pub const MULTI_LINE: u32 = 17;
     pub const SENSITIVE: u32 = 24;
@@ -862,11 +864,11 @@ impl Secure {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn holds(&self, at: &ObjectRef) -> bool {
+    pub(crate) fn holds(&self, at: &ObjectRef) -> bool {
         self.seen().known.contains(at)
     }
 
-    fn remember(&mut self, at: &ObjectRef) {
+    pub(crate) fn remember(&mut self, at: &ObjectRef) {
         let mut seen = self.seen();
         if !seen.known.insert(at.clone()) {
             return;
@@ -1177,4 +1179,4 @@ pub(crate) fn active_or_unknown(a11y: &dyn Accessibility, app: &AppId) -> bool {
 
 #[cfg(test)]
 #[path = "elements_tests.rs"]
-mod tests;
+pub(crate) mod tests;

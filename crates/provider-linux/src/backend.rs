@@ -12,7 +12,19 @@ use dewee_desktop_control::{
     AppId, AppInfo, DisplayInfo, ImageFormat, OsPoint, ProviderError, TakeoverSupport,
     WindowBinding, WindowId, WindowInfo,
 };
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+
+/// The accessibility bus as the checks before typing ask it.
+#[derive(Debug, Clone)]
+pub enum FocusBus {
+    /// The session has none, so no program can be asked.
+    Absent,
+    /// It has one that did not answer.
+    Unreachable,
+    /// A connection whose calls are short enough that a stop does not wait on them.
+    Bus(Arc<dyn Accessibility>),
+}
 
 /// The kind of graphical session the provider runs in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -292,6 +304,16 @@ pub trait Backend: 'static {
     /// `None` when it cannot be reached.
     fn accessibility(&self) -> Option<Arc<dyn Accessibility>> {
         None
+    }
+    /// The accessibility bus for the checks before typing.
+    fn focus_bus(&self) -> FocusBus {
+        self.accessibility().map_or(FocusBus::Absent, FocusBus::Bus)
+    }
+    /// Milliseconds on a clock that only goes forward.
+    fn now_ms(&self) -> u64 {
+        static START: OnceLock<Instant> = OnceLock::new();
+        let since = START.get_or_init(Instant::now).elapsed();
+        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
     }
     /// Which app's window has the keyboard focus now.
     fn focused_app(&self) -> FocusedApp {

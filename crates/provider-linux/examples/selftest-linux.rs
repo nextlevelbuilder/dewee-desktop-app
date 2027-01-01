@@ -33,6 +33,10 @@
 //! session's accessibility bus, while another window is typed into. It needs a session bus
 //! and `at-spi2-core`.
 //!
+//! With `DEWEE_SELFTEST_PASSWORD=1`, on X11, it runs the checks before typing
+//! (`parity/password.rs`): text, keys and paste against the password fields of GTK 3 windows
+//! and, with `DEWEE_SELFTEST_BROWSER`, of a web page, over the session's accessibility bus.
+//!
 //! With `DEWEE_SELFTEST_PICTURE=1`, on X11, it runs the privacy gate for the picture of one
 //! window instead (`parity/window-picture.rs`), with and without a compositing manager.
 
@@ -61,6 +65,9 @@ mod lanes_linux;
 #[cfg(target_os = "linux")]
 #[path = "parity/linux.rs"]
 mod parity;
+#[cfg(target_os = "linux")]
+#[path = "parity/password.rs"]
+mod password;
 #[cfg(target_os = "linux")]
 #[path = "parity/picture.rs"]
 mod picture;
@@ -1516,7 +1523,9 @@ mod linux {
         let elements = std::env::var("DEWEE_SELFTEST_ELEMENTS").as_deref() == Ok("1");
         let picture = std::env::var("DEWEE_SELFTEST_PICTURE").as_deref() == Ok("1");
         let lanes = std::env::var("DEWEE_SELFTEST_LANES").as_deref() == Ok("1");
+        let password = std::env::var("DEWEE_SELFTEST_PASSWORD").as_deref() == Ok("1");
         match SessionKind::from_env() {
+            Some(SessionKind::X11) if password => return crate::password::run(),
             Some(SessionKind::X11) if lanes => return crate::lanes_linux::run(),
             Some(SessionKind::X11) if elements => return crate::elements::run(),
             Some(SessionKind::X11) if picture => return crate::window_picture::run(),

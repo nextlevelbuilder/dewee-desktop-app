@@ -7,6 +7,7 @@
 //! whose toolkit publishes no tree is reported as unsupported.
 
 use crate::accessibility::{A11yError, Accessibility, NodeInfo, Numeric, ObjectRef, Process};
+use crate::backend::FocusBus;
 use crate::identity::{boot, identify};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +21,11 @@ use zbus::zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Value};
 /// How long one call may take. A stop is noticed between two calls, so an application that
 /// stops answering holds it up for this long at most.
 const CALL_TIME: Duration = Duration::from_millis(500);
+/// How long one call of the checks before typing may take, so that a stop does not wait
+/// longer than it may on a program that stops answering.
+const FOCUS_CALL_TIME: Duration = Duration::from_millis(150);
+/// The most objects an application's own search is asked for.
+const FOCUS_MATCHES: i32 = 16;
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const ROOT: &str = "/org/a11y/atspi/accessible/root";
 const NO_OBJECT: &str = "/org/a11y/atspi/null";
@@ -29,6 +35,12 @@ const TEXT: &str = "org.a11y.atspi.Text";
 const EDITABLE: &str = "org.a11y.atspi.EditableText";
 const VALUE: &str = "org.a11y.atspi.Value";
 const HYPERLINK: &str = "org.a11y.atspi.Hyperlink";
+const COLLECTION: &str = "org.a11y.atspi.Collection";
+const COMPONENT: &str = "org.a11y.atspi.Component";
+/// `AtspiCollectionMatchType`: all of what is listed, which an empty list always is.
+const MATCH_ALL: i32 = 1;
+/// `AtspiCollectionSortOrder`: the application's own order.
+const SORT_CANONICAL: u32 = 1;
 
 /// A connection to the accessibility bus.
 #[derive(Debug)]
@@ -39,42 +51,97 @@ pub(crate) struct AtspiBus {
 }
 
 /// The connection, opened when first needed and again after it broke.
-#[derive(Debug, Default)]
-pub(crate) struct AtspiLink(Mutex<Option<Arc<AtspiBus>>>);
+#[derive(Debug)]
+pub(crate) struct AtspiLink {
+    held: Mutex<Option<Arc<AtspiBus>>>,
+    call_time: Duration,
+}
 
-impl AtspiLink {
-    /// The bus, or `None` when this session has none.
-    pub fn get(&self) -> Option<Arc<dyn Accessibility>> {
-        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if held
-            .as_ref()
-            .map_or(true, |b| b.broken.load(Ordering::SeqCst))
-        {
-            *held = AtspiBus::connect().ok().map(Arc::new);
+impl Default for AtspiLink {
+    fn default() -> Self {
+        Self {
+            held: Mutex::new(None),
+            call_time: CALL_TIME,
         }
-        held.clone().map(|bus| bus as Arc<dyn Accessibility>)
     }
 }
 
-fn open(builder: zbus::Result<Builder<'_>>) -> zbus::Result<Connection> {
-    builder?.method_timeout(CALL_TIME).build()
+/// Why there is no connection.
+enum NoBus {
+    Absent,
+    Unreachable,
+}
+
+impl AtspiLink {
+    /// A link for the checks before typing.
+    pub fn for_focus() -> Self {
+        Self {
+            held: Mutex::new(None),
+            call_time: FOCUS_CALL_TIME,
+        }
+    }
+
+    fn open(&self) -> Result<Arc<AtspiBus>, NoBus> {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(bus) = held.as_ref().filter(|b| !b.broken.load(Ordering::SeqCst)) {
+            return Ok(Arc::clone(bus));
+        }
+        *held = None;
+        let bus = Arc::new(AtspiBus::connect(self.call_time)?);
+        *held = Some(Arc::clone(&bus));
+        Ok(bus)
+    }
+
+    /// The bus, or `None` when this session has none.
+    pub fn get(&self) -> Option<Arc<dyn Accessibility>> {
+        self.open().ok().map(|bus| bus as Arc<dyn Accessibility>)
+    }
+
+    /// The bus, with a missing one told from one that does not answer.
+    pub fn focus_bus(&self) -> FocusBus {
+        match self.open() {
+            Ok(bus) => FocusBus::Bus(bus),
+            Err(NoBus::Absent) => FocusBus::Absent,
+            Err(NoBus::Unreachable) => FocusBus::Unreachable,
+        }
+    }
+}
+
+fn open(builder: zbus::Result<Builder<'_>>, call_time: Duration) -> zbus::Result<Connection> {
+    builder?.method_timeout(call_time).build()
+}
+
+/// A session with no bus, or no accessibility service on it, has none; one that takes too
+/// long to answer has not said.
+fn no_bus(e: &zbus::Error) -> NoBus {
+    match e {
+        zbus::Error::InputOutput(io) if io.kind() == std::io::ErrorKind::TimedOut => {
+            NoBus::Unreachable
+        }
+        _ => NoBus::Absent,
+    }
 }
 
 impl AtspiBus {
-    fn connect() -> zbus::Result<Self> {
-        let session = open(Builder::session())?;
-        let address: String = session
-            .call_method(
-                Some("org.a11y.Bus"),
-                "/org/a11y/bus",
-                Some("org.a11y.Bus"),
-                "GetAddress",
-                &(),
-            )?
-            .body()
-            .deserialize()?;
+    fn connect(call_time: Duration) -> Result<Self, NoBus> {
+        let address = |session: Connection| -> zbus::Result<String> {
+            session
+                .call_method(
+                    Some("org.a11y.Bus"),
+                    "/org/a11y/bus",
+                    Some("org.a11y.Bus"),
+                    "GetAddress",
+                    &(),
+                )?
+                .body()
+                .deserialize()
+        };
+        let address = open(Builder::session(), call_time)
+            .and_then(address)
+            .map_err(|e| no_bus(&e))?;
         Ok(Self {
-            connection: open(Builder::address(address.as_str()))?,
+            connection: open(Builder::address(address.as_str()), call_time)
+                .map_err(|_| NoBus::Unreachable)?,
             boot: boot(),
             broken: AtomicBool::new(false),
         })
@@ -155,6 +222,12 @@ fn object((bus, path): (String, OwnedObjectPath)) -> Option<ObjectRef> {
     (!bus.is_empty() && path != NO_OBJECT).then_some(ObjectRef { bus, path })
 }
 
+/// AT-SPI's two words of state bits as one.
+fn state_bits(states: &[u32]) -> u64 {
+    let word = |i: usize| u64::from(states.get(i).copied().unwrap_or_default());
+    word(0) | word(1) << 32
+}
+
 impl Accessibility for AtspiBus {
     fn applications(&self) -> Result<Vec<(ObjectRef, i32)>, A11yError> {
         let registry = ObjectRef {
@@ -200,10 +273,9 @@ impl Accessibility for AtspiBus {
     fn node(&self, at: &ObjectRef) -> Result<NodeInfo, A11yError> {
         let role: u32 = self.reply(at, ACCESSIBLE, "GetRole", &())?;
         let states: Vec<u32> = self.reply(at, ACCESSIBLE, "GetState", &())?;
-        let word = |i: usize| u64::from(states.get(i).copied().unwrap_or_default());
         Ok(NodeInfo {
             role,
-            states: word(0) | word(1) << 32,
+            states: state_bits(&states),
             name: self.property(at, ACCESSIBLE, "Name")?,
         })
     }
@@ -249,6 +321,68 @@ impl Accessibility for AtspiBus {
                 None => n,
             })
             .collect())
+    }
+
+    fn role_and_states(&self, at: &ObjectRef) -> Result<(u32, u64), A11yError> {
+        let role: u32 = self.reply(at, ACCESSIBLE, "GetRole", &())?;
+        let states: Vec<u32> = self.reply(at, ACCESSIBLE, "GetState", &())?;
+        Ok((role, state_bits(&states)))
+    }
+
+    fn focused_below(&self, root: &ObjectRef) -> Result<Vec<ObjectRef>, A11yError> {
+        let states = vec![1i32 << crate::elements::state::FOCUSED, 0];
+        let rule = (
+            states,
+            MATCH_ALL,
+            HashMap::<&str, &str>::new(),
+            MATCH_ALL,
+            vec![0i32; 4],
+            MATCH_ALL,
+            Vec::<&str>::new(),
+            MATCH_ALL,
+            false,
+        );
+        let matches = self.reply::<Vec<(String, OwnedObjectPath)>, _>(
+            root,
+            COLLECTION,
+            "GetMatches",
+            &(rule, SORT_CANONICAL, FOCUS_MATCHES, true),
+        );
+        match matches {
+            Ok(found) => Ok(found.into_iter().filter_map(object).collect()),
+            // A toolkit without the interface offers no search of its own.
+            Err(A11yError::Gone) => Ok(Vec::new()),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn attributes(&self, at: &ObjectRef) -> Result<HashMap<String, String>, A11yError> {
+        self.reply(at, ACCESSIBLE, "GetAttributes", &())
+    }
+
+    fn child_at(&self, at: &ObjectRef, x: i32, y: i32) -> Result<Option<ObjectRef>, A11yError> {
+        let reply = self.connection.call_method(
+            Some(at.bus.as_str()),
+            at.path.as_str(),
+            Some(COMPONENT),
+            "GetAccessibleAtPoint",
+            // Coordinates of the screen.
+            &(x, y, 0u32),
+        );
+        match reply {
+            Ok(reply) => reply
+                .body()
+                .deserialize()
+                .map(object)
+                .map_err(|_| A11yError::Failed),
+            // A program that answers that it has no such search names no child.
+            Err(zbus::Error::MethodError(name, ..))
+                if name.as_str() != "org.freedesktop.DBus.Error.NoReply" =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(self.failed(e)),
+        }
     }
 
     fn input_type(&self, at: &ObjectRef) -> Option<String> {

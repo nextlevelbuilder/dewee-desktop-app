@@ -30,6 +30,8 @@ struct Object {
     text: String,
     number: Option<Numeric>,
     input_type: Option<&'static str>,
+    /// A web engine's object, which says its tag.
+    web: bool,
     uri: Option<&'static str>,
 }
 
@@ -47,13 +49,21 @@ struct State {
     action_answer: Option<Result<bool, A11yError>>,
     /// A field that keeps only this many characters.
     max_length: Option<usize>,
+    /// Applications, by bus name, that answer no call.
+    silent: Vec<String>,
+    /// What an application's own search for the focus finds below a window.
+    found: HashMap<ObjectRef, Vec<ObjectRef>>,
+    /// The child an object names at a point.
+    points: HashMap<(ObjectRef, i32, i32), ObjectRef>,
+    /// This lane stops while a point is asked about.
+    stop_at_point: Option<Arc<StopLane>>,
 }
 
 /// An accessibility bus held in memory.
 #[derive(Debug, Default)]
 pub(crate) struct FakeBus(Mutex<State>);
 
-fn at(bus: &str, path: &str) -> ObjectRef {
+pub(crate) fn at(bus: &str, path: &str) -> ObjectRef {
     ObjectRef {
         bus: bus.into(),
         path: path.into(),
@@ -76,7 +86,7 @@ impl FakeBus {
         self.0.lock().unwrap()
     }
 
-    fn process_of(&self, pid: i32, app: &str, parent: i32) {
+    pub(crate) fn process_of(&self, pid: i32, app: &str, parent: i32) {
         self.state().processes.insert(
             pid,
             Process {
@@ -88,7 +98,7 @@ impl FakeBus {
     }
 
     /// Registers an application on `bus` run by process `pid`; returns its root.
-    fn application(&self, bus: &str, pid: i32) -> ObjectRef {
+    pub(crate) fn application(&self, bus: &str, pid: i32) -> ObjectRef {
         let root = at(bus, "/root");
         let mut s = self.state();
         s.buses.insert(bus.into(), pid);
@@ -98,7 +108,7 @@ impl FakeBus {
     }
 
     /// Adds a shown object under `parent`.
-    fn add(&self, parent: &ObjectRef, path: &str, role: u32, name: &str) -> ObjectRef {
+    pub(crate) fn add(&self, parent: &ObjectRef, path: &str, role: u32, name: &str) -> ObjectRef {
         let child = at(&parent.bus, path);
         self.attach(parent, &child, role, name);
         child
@@ -126,11 +136,11 @@ impl FakeBus {
         edit(self.state().objects.get_mut(object).unwrap());
     }
 
-    fn state_on(&self, object: &ObjectRef, bit: u32) {
+    pub(crate) fn state_on(&self, object: &ObjectRef, bit: u32) {
         self.change(object, |o| o.info.states |= 1 << bit);
     }
 
-    fn state_off(&self, object: &ObjectRef, bit: u32) {
+    pub(crate) fn state_off(&self, object: &ObjectRef, bit: u32) {
         self.change(object, |o| o.info.states &= !(1 << bit));
     }
 
@@ -143,7 +153,13 @@ impl FakeBus {
         b
     }
 
-    fn field(&self, parent: &ObjectRef, path: &str, name: &str, text: &str) -> ObjectRef {
+    pub(crate) fn field(
+        &self,
+        parent: &ObjectRef,
+        path: &str,
+        name: &str,
+        text: &str,
+    ) -> ObjectRef {
         let f = self.add(parent, path, role::TEXT, name);
         self.state_on(&f, state::EDITABLE);
         self.state_on(&f, state::SINGLE_LINE);
@@ -198,6 +214,31 @@ impl Accessibility for FakeBus {
         self.object(at).ok()?.input_type.map(str::to_owned)
     }
 
+    fn attributes(&self, at: &ObjectRef) -> Result<HashMap<String, String>, A11yError> {
+        let o = self.object(at)?;
+        let mut all = HashMap::new();
+        if let Some(t) = o.input_type {
+            all.insert("text-input-type".to_owned(), t.to_owned());
+        }
+        if o.web {
+            all.insert("tag".to_owned(), "input".to_owned());
+        }
+        Ok(all)
+    }
+
+    fn focused_below(&self, root: &ObjectRef) -> Result<Vec<ObjectRef>, A11yError> {
+        Ok(self.state().found.get(root).cloned().unwrap_or_default())
+    }
+
+    fn child_at(&self, at: &ObjectRef, x: i32, y: i32) -> Result<Option<ObjectRef>, A11yError> {
+        self.object(at)?;
+        let state = self.state();
+        if let Some(lane) = &state.stop_at_point {
+            lane.stop();
+        }
+        Ok(state.points.get(&(at.clone(), x, y)).cloned())
+    }
+
     fn link_uri(&self, at: &ObjectRef) -> Option<String> {
         self.object(at).ok()?.uri.map(str::to_owned)
     }
@@ -247,7 +288,51 @@ impl Accessibility for FakeBus {
 
 impl FakeBus {
     fn object(&self, at: &ObjectRef) -> Result<Object, A11yError> {
-        self.state().objects.get(at).cloned().ok_or(A11yError::Gone)
+        let s = self.state();
+        if s.silent.contains(&at.bus) {
+            return Err(A11yError::Failed);
+        }
+        s.objects.get(at).cloned().ok_or(A11yError::Gone)
+    }
+
+    /// Gives `object` another role.
+    pub(crate) fn change_role(&self, object: &ObjectRef, role: u32) {
+        self.change(object, |o| o.info.role = role);
+    }
+
+    /// The application on `bus` stops answering.
+    pub(crate) fn go_silent(&self, bus: &str) {
+        self.state().silent.push(bus.into());
+    }
+
+    /// The application on `bus` answers again.
+    pub(crate) fn answer_again(&self, bus: &str) {
+        self.state().silent.retain(|b| b != bus);
+    }
+
+    /// `lane` stops while an object is asked what it has at a point.
+    pub(crate) fn stop_at_point(&self, lane: Arc<StopLane>) {
+        self.state().stop_at_point = Some(lane);
+    }
+
+    /// Makes `object` a web engine's, with the input type it reports.
+    pub(crate) fn web(&self, object: &ObjectRef, input_type: Option<&'static str>) {
+        self.change(object, |o| {
+            o.web = true;
+            o.input_type = input_type;
+        });
+    }
+
+    /// What the application's own search for the focus answers below `root`.
+    pub(crate) fn finds(&self, root: &ObjectRef, found: &[ObjectRef]) {
+        self.state().found.insert(root.clone(), found.to_vec());
+    }
+
+    /// `object` is what `parent` names at this point.
+    pub(crate) fn at_point(&self, parent: &ObjectRef, x: i32, y: i32, object: &ObjectRef) {
+        self.state()
+            .points
+            .insert((parent.clone(), x, y), object.clone());
     }
 }
 
