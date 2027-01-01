@@ -312,6 +312,7 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
           agentName={target.agentName}
           names={names}
           agents={room ? agents.map((a) => ({ id: a.id, label: a.name })) : undefined}
+          referenceAgents={!demo && agentsQ.isSuccess ? agents.map((a) => ({ id: a.id, label: a.name })) : undefined}
           apps={dockApps.map((a) => ({ id: a.id, label: a.name }))}
           onOpenApp={openApp}
           onViewSteps={stepsOffered ? openSteps : undefined}

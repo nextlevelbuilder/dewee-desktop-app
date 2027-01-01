@@ -79,6 +79,6 @@ Any failure fails the desktop job, and the release stays a draft.
 
 ## Notes
 
-- Tauri imports the `.p12` into a temporary keychain on the runner and signs the bundled device broker sidecar with the app. The hardened runtime is Tauri's default; no entitlements file is set today. If a future feature needs one (for example JIT or library validation exceptions), add `bundle.macOS.entitlements` in `tauri.conf.json` and keep it minimal.
+- Tauri imports the `.p12` into a temporary keychain on the runner and signs the bundled device broker sidecar with the app. The hardened runtime is Tauri's default. The microphone entitlement in `Entitlements.plist` allows voice notes subject to OS consent. Verify the signed app on hardware, including denial and revocation.
 - Rotation: the API key can be revoked in App Store Connect at any time; replace the three `APPLE_API_*` secrets. Developer ID certificates are valid for five years; already notarized builds keep working after expiry.
 - Unverified until the first signed run: the exact bundle paths, Gatekeeper on the hosted runner and the stapled disk image.

@@ -240,6 +240,13 @@ describe("live conversations", () => {
     expect(screen.queryByText("Loading sample data")).toBeNull();
     // Live conversations address only their own agent: no @mention chip.
     expect(screen.queryByRole("button", { name: "@ Agent" })).toBeNull();
+    // The directory can still complete a name as text, without dispatching a command.
+    const field = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const previous = [...calls];
+    fireEvent.change(field, { target: { value: "@su" } });
+    fireEvent.click(screen.getByRole("option", { name: "@Super Agent" }));
+    expect(field.value).toBe("@Super Agent ");
+    expect(calls).toEqual(previous);
   });
 
   it("offers a retry when the conversation list fails for a transient reason", async () => {

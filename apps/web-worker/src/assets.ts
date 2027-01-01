@@ -21,6 +21,7 @@ export function securityHeaders(appViewOrigin: string | null): Record<string, st
       "style-src 'self'",
       "font-src 'self'",
       "img-src 'self' data: blob:",
+      "media-src blob:",
       "connect-src 'self'",
       "worker-src 'self'",
       "manifest-src 'self'",
@@ -36,7 +37,7 @@ export function securityHeaders(appViewOrigin: string | null): Record<string, st
     "x-frame-options": "DENY",
     "referrer-policy": "strict-origin-when-cross-origin",
     "cross-origin-opener-policy": "same-origin",
-    "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+    "permissions-policy": "camera=(), microphone=(self), geolocation=(), payment=(), usb=()",
   };
 }
 
