@@ -1015,6 +1015,9 @@ impl Link {
         let heartbeat = self.options.heartbeat;
         let mut next_heartbeat = Instant::now() + heartbeat;
         let mut last_inbound = Instant::now();
+        // The longest the socket went unread since then, which tells a thread held up
+        // here from a Gateway that sent nothing.
+        let (mut looked, mut unread) = (Instant::now(), Duration::ZERO);
         // Declared after each attach, and again when it changes, without waiting: a Gateway
         // without the method refuses it and simply never issues a background command.
         *ids += 1;
@@ -1129,13 +1132,15 @@ impl Link {
                 read_wait = wait;
                 let _ = socket.get_ref().tcp().set_read_timeout(Some(wait));
             }
+            unread = unread.max(looked.elapsed());
+            looked = Instant::now();
             let read = match watched {
                 Some(watched) => Self::read_ready(socket, watched),
                 None => socket.read(),
             };
             match read {
                 Ok(Message::Text(text)) => {
-                    last_inbound = Instant::now();
+                    (last_inbound, unread) = (Instant::now(), Duration::ZERO);
                     if let Err(end) = self.frame(
                         text.as_bytes(),
                         session,
@@ -1148,7 +1153,7 @@ impl Link {
                     }
                 }
                 Ok(Message::Close(_)) => return lost,
-                Ok(_) => last_inbound = Instant::now(),
+                Ok(_) => (last_inbound, unread) = (Instant::now(), Duration::ZERO),
                 Err(tungstenite::Error::Io(e))
                     if matches!(
                         e.kind(),
@@ -1170,7 +1175,12 @@ impl Link {
             }
             // Three missed heartbeat answers and no ping: the socket is gone.
             if last_inbound.elapsed() > heartbeat * 3 {
-                log("the Gateway stopped answering");
+                log(&format!(
+                    "the Gateway stopped answering: nothing for {} ms, and the longest the \
+                     socket went unread meanwhile was {} ms",
+                    last_inbound.elapsed().as_millis(),
+                    unread.as_millis()
+                ));
                 return lost;
             }
         }
