@@ -831,12 +831,16 @@ version = "0.0.0"
 dependencies = [
  "dewee-desktop-control",
  "dewee-device-broker",
+ "dewee-device-host",
  "dewee-device-protocol",
  "dewee-provider-shared",
  "jpeg-encoder",
  "png",
  "serde_json",
+ "tempfile",
+ "tungstenite",
  "windows",
+ "zeroize",
 ]
 
 [[package]]

@@ -56,6 +56,9 @@ mod common;
 #[path = "parity/elements.rs"]
 mod elements;
 #[cfg(target_os = "linux")]
+#[path = "parity/lanes_linux.rs"]
+mod lanes_linux;
+#[cfg(target_os = "linux")]
 #[path = "parity/linux.rs"]
 mod parity;
 #[cfg(target_os = "linux")]
@@ -1514,7 +1517,7 @@ mod linux {
         let picture = std::env::var("DEWEE_SELFTEST_PICTURE").as_deref() == Ok("1");
         let lanes = std::env::var("DEWEE_SELFTEST_LANES").as_deref() == Ok("1");
         match SessionKind::from_env() {
-            Some(SessionKind::X11) if lanes => return crate::revoke::lanes::run(),
+            Some(SessionKind::X11) if lanes => return crate::lanes_linux::run(),
             Some(SessionKind::X11) if elements => return crate::elements::run(),
             Some(SessionKind::X11) if picture => return crate::window_picture::run(),
             Some(SessionKind::X11) if parity => return crate::parity::run(),

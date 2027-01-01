@@ -77,6 +77,8 @@ struct TestBackend {
     /// Events sent before each sleep, and its length.
     sleeps: Vec<(usize, u64)>,
     ui: elements::Ui,
+    /// The controls an element lane's backend finds; `None` for a backend that makes none.
+    lane_controls: Option<fn() -> Vec<elements::Fake>>,
     /// The windows a picture was asked of.
     pictured: Vec<u32>,
     /// What a picture answers instead, for a window that cannot be rendered.
@@ -148,6 +150,7 @@ impl TestBackend {
             raised: Vec::new(),
             slept: Cell::new(0),
             sleeps: Vec::new(),
+            lane_controls: None,
             ui: elements::Ui::default(),
             pictured: Vec::new(),
             picture_error: None,
@@ -175,6 +178,16 @@ impl TestBackend {
 }
 
 impl Backend for TestBackend {
+    fn element_backend(&self) -> Option<crate::backend::ElementBackend<Self>> {
+        let controls = self.lane_controls?;
+        Some(Box::new(move || {
+            let mut lane = TestBackend::new();
+            // The other application is in front.
+            lane.focused = Some(1);
+            lane.ui.controls = controls();
+            Some(lane)
+        }))
+    }
     fn desktop(&self) -> Desktop {
         self.desktop
     }

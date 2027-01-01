@@ -41,8 +41,8 @@ pub mod mac;
 
 pub use ax::{part_of, AxFault, AxInfo, AxNode, AxTree, AxValue, OsRelease, ScreenWindow};
 pub use backend::{
-    Backend, CaptureRequest, CaptureSource, Flags, Focused, InputEvent, KeyboardFocus, MouseButton,
-    OsRect, StackedWindow, Unanswered, MAX_UNICODE_UNITS,
+    Backend, CaptureRequest, CaptureSource, ElementBackend, Flags, Focused, InputEvent,
+    KeyboardFocus, MouseButton, OsRect, StackedWindow, Unanswered, MAX_UNICODE_UNITS,
 };
 pub use dewee_provider_shared::OwnProcesses;
 pub use provider::{

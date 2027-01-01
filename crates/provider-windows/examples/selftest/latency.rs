@@ -12,10 +12,7 @@ use super::*;
 use dewee_device_broker::LaneState;
 
 // Shared with the Linux and macOS self-tests: the report, statistics and CPU load.
-#[path = "../../../provider-linux/examples/parity/common.rs"]
-mod common;
-
-use common::{ms, trials, Load, Report, Rng, StopRun, VIETNAMESE_NFD};
+use super::common::{self, ms, trials, Load, Report, Rng, StopRun, VIETNAMESE_NFD};
 
 /// Ends this process as a CPU burner when it was started as one.
 pub(super) fn burn_if_asked() {

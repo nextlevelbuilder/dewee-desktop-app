@@ -28,6 +28,8 @@ pub(super) struct TestBackend {
     pub(super) pictured: Vec<CaptureRequest>,
     /// The accessibility tree, for background element actions.
     pub(super) tree: Option<super::element_tests::FakeTree>,
+    /// What an element lane's backend reads; `None` for a backend that makes none.
+    pub(super) lane_tree: Option<fn() -> super::element_tests::FakeTree>,
     displays: Vec<DisplayInfo>,
     windows: RefCell<Vec<WindowInfo>>,
     pub(super) posted: Vec<InputEvent>,
@@ -186,6 +188,16 @@ impl TestBackend {
 }
 
 impl Backend for TestBackend {
+    fn element_backend(&self) -> Option<crate::backend::ElementBackend<Self>> {
+        let build = self.lane_tree?;
+        Some(Box::new(move || {
+            let mut lane = TestBackend::new();
+            lane.tree = Some(build());
+            // Their pointer is away from the application.
+            lane.cursor = Some(OsPoint { x: 5.0, y: 5.0 });
+            Some(lane)
+        }))
+    }
     fn os_release(&self) -> Option<crate::ax::OsRelease> {
         self.tree.as_ref().map(|_| crate::ax::OsRelease {
             version: Some("15.0".into()),

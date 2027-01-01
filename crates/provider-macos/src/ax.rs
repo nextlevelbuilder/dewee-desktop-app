@@ -101,10 +101,13 @@ pub fn part_of(app: &str, other: &str) -> bool {
         .next()
         .is_some_and(|name| name.starts_with("com.apple.WebKit.WebContent"))
         && other.contains("/WebKit.framework/");
-    let bundled = app
-        .find(".app/")
-        .is_some_and(|end| other.starts_with(&app[..end + ".app/".len()]));
-    web_content || bundled
+    web_content || bundled(app, other)
+}
+
+/// Whether the executable `other` lies inside the application bundle that `app` runs from.
+pub(crate) fn bundled(app: &str, other: &str) -> bool {
+    app.find(".app/")
+        .is_some_and(|end| other.starts_with(&app[..end + ".app/".len()]))
 }
 
 /// The Accessibility calls, and what goes with them. Only [`AxTree::press`] and
@@ -145,6 +148,8 @@ pub trait AxTree {
     fn press(&mut self, node: AxNode) -> Result<(), AxFault>;
     /// Sets `AXValue` to `value`.
     fn set_value(&mut self, node: AxNode, value: &str) -> Result<(), AxFault>;
-    /// Forgets every node but these.
-    fn retain(&mut self, keep: &HashSet<AxNode>);
+    /// Forgets the elements reached through the processes `pids`, those in `keep` aside.
+    /// Elements reached through other processes are another application's, which a command
+    /// on another lane may be reading.
+    fn retain(&mut self, pids: &[i32], keep: &HashSet<AxNode>);
 }

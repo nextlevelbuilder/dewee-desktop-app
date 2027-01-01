@@ -31,8 +31,8 @@ use dewee_device_broker::{GrantStore, LaneState, StopLane};
 use dewee_device_protocol::{FailureCode, Presence, ResourceRef};
 use dewee_provider_macos::mac::{permissions, run_until, StopHotkey, System};
 use dewee_provider_macos::{
-    AxFault, AxInfo, AxNode, AxTree, AxValue, Backend, CaptureRequest, Focused, InputEvent,
-    MacProvider, OsRelease, OwnProcesses, ScreenWindow, StackedWindow, Unanswered,
+    AxFault, AxInfo, AxNode, AxTree, AxValue, Backend, CaptureRequest, ElementBackend, Focused,
+    InputEvent, MacProvider, OsRelease, OwnProcesses, ScreenWindow, StackedWindow, Unanswered,
 };
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, Sel};
@@ -56,6 +56,8 @@ use std::time::{Duration, Instant};
 
 #[path = "elements.rs"]
 mod elements;
+#[path = "lanes.rs"]
+pub(crate) mod lanes;
 
 /// Where the pad's window is, from the screen's bottom left.
 const PAD_ORIGIN: NSPoint = NSPoint::new(60.0, 390.0);
@@ -688,6 +690,25 @@ impl Backend for Tap {
         timed(&self.log, "window_stack", || self.inner.window_stack())
     }
 
+    fn window_app(&self, window: &str) -> Option<AppId> {
+        timed(&self.log, "window_app", || self.inner.window_app(window))
+    }
+
+    fn app_keys(&self, app: &AppId) -> Option<Vec<String>> {
+        timed(&self.log, "app_keys", || self.inner.app_keys(app))
+    }
+
+    fn element_backend(&self) -> Option<ElementBackend<Self>> {
+        let lane = self.inner.element_backend()?;
+        let log = Arc::clone(&self.log);
+        Some(Box::new(move || {
+            Some(Tap {
+                inner: lane()?,
+                log: Arc::clone(&log),
+            })
+        }))
+    }
+
     fn window_at(&self, at: OsPoint) -> Option<StackedWindow> {
         timed(&self.log, "window_at", || self.inner.window_at(at))
     }
@@ -907,9 +928,9 @@ impl AxTree for Tap {
         })
     }
 
-    fn retain(&mut self, keep: &HashSet<AxNode>) {
+    fn retain(&mut self, pids: &[i32], keep: &HashSet<AxNode>) {
         timed(&self.log, "ax retain", || {
-            AxTree::retain(&mut self.inner, keep)
+            AxTree::retain(&mut self.inner, pids, keep)
         })
     }
 }

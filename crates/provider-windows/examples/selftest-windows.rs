@@ -14,6 +14,10 @@
 //! 95th percentile is over 250 ms. `DEWEE_SELFTEST_TRIALS` sets the trials of each case and
 //! `DEWEE_SELFTEST_REPORT` a file for the table.
 //!
+//! With `DEWEE_SELFTEST_LANES=1` it instead runs background element actions on two
+//! applications at once through the broker (`selftest/lanes.rs`), with its own window standing
+//! for the person, and writes the report to `DEWEE_SELFTEST_REPORT` when set.
+//!
 //! It takes over the mouse, keyboard and clipboard while it runs, so leave them alone:
 //!
 //! ```text
@@ -69,12 +73,20 @@ mod selftest {
 
     #[path = "background.rs"]
     mod background;
+    #[path = "../../../provider-linux/examples/parity/common.rs"]
+    mod common;
     #[path = "kill_path.rs"]
     mod kill_path;
+    #[path = "lanes.rs"]
+    mod lanes;
     #[path = "latency.rs"]
     mod latency;
+    // Only its broker and fake Gateway are used here, by the lanes run.
     #[path = "picture.rs"]
     mod picture;
+    #[allow(dead_code)]
+    #[path = "../../../provider-linux/examples/parity/revoke.rs"]
+    mod revoke;
 
     const EPOCH: u64 = 3;
     const DEVICE: &str = "this-pc";
@@ -1276,6 +1288,9 @@ mod selftest {
         };
         if std::env::var("DEWEE_SELFTEST_STOP_LATENCY").as_deref() == Ok("1") {
             return latency::measure(fixture);
+        }
+        if std::env::var("DEWEE_SELFTEST_LANES").as_deref() == Ok("1") {
+            return lanes::run(fixture);
         }
         let done = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();

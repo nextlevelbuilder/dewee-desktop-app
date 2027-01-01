@@ -27,6 +27,10 @@ mod picture;
 /// The provider's name, as the broker reports it on attach.
 pub const PROVIDER_NAME: &str = "macos-native";
 
+/// How many element commands run at once, each on an application of its own. One, so there
+/// are no lanes: with two, a stop took more than 250 ms at the 95th percentile in two of
+/// three runs on a hosted Mac.
+const ELEMENT_LANES: usize = 1;
 /// Pause between two steps of a drag, so apps see a movement.
 const DRAG_STEP_MS: u64 = 8;
 /// Longest single sleep of `observe.wait`, so a stop ends it early.
@@ -75,8 +79,11 @@ pub struct MacProvider<B: Backend> {
     interrupt: Option<Arc<StopLane>>,
     /// Processes whose windows input never reaches: Dewee Desktop and this broker.
     own: OwnProcesses,
-    /// The elements background actions handed out.
-    handles: elements::Handles,
+    /// The elements background actions handed out, one table for the provider and its
+    /// element lanes.
+    handles: elements::Shared,
+    /// How many element lanes are offered; fewer than two is none.
+    lanes: usize,
     /// Why the latest input action ended before it was done.
     cut_short: Option<CutShort>,
 }
@@ -136,7 +143,8 @@ impl<B: Backend> MacProvider<B> {
             pointer: None,
             interrupt: None,
             own: OwnProcesses::of_this_process(),
-            handles: elements::Handles::default(),
+            handles: elements::Shared::default(),
+            lanes: ELEMENT_LANES,
             cut_short: None,
         }
     }
@@ -179,6 +187,14 @@ impl<B: Backend> MacProvider<B> {
     /// example when the stop hotkey stops the device lane during a long typed text.
     pub fn interrupt_on(mut self, lane: Arc<StopLane>) -> Self {
         self.interrupt = Some(lane);
+        self
+    }
+
+    /// Offers `count` element lanes in place of [`ELEMENT_LANES`]. For tests and the
+    /// self-test only, which measure what two would do.
+    #[cfg(any(test, feature = "selftest"))]
+    pub fn element_lane_count(mut self, count: usize) -> Self {
+        self.lanes = count;
         self
     }
 
@@ -846,6 +862,30 @@ impl<B: Backend> DesktopProvider for MacProvider<B> {
         self.background()
     }
 
+    fn app_identity(&self, app: &AppId) -> Option<Vec<String>> {
+        self.backend.app_keys(app)
+    }
+
+    fn element_lanes(&self) -> Option<ElementLanes> {
+        if self.lanes < 2 {
+            return None;
+        }
+        let backend = self.backend.element_backend()?;
+        let (own, handles) = (self.own.clone(), self.handles.clone());
+        Some(ElementLanes {
+            count: self.lanes,
+            factory: Arc::new(move |interrupt| {
+                let backend = backend().ok_or(ProviderError::UnsupportedEnvironment)?;
+                let mut lane = MacProvider::new(backend).interrupt_on(interrupt);
+                // The same processes are refused, a handle names the same element and a
+                // password field stays one, on every lane.
+                lane.own = own.clone();
+                lane.handles = handles.clone();
+                Ok(Box::new(lane) as Box<dyn DesktopProvider>)
+            }),
+        })
+    }
+
     fn bind_window(
         &mut self,
         app: &AppId,
@@ -1053,20 +1093,12 @@ impl<B: Backend> DesktopProvider for MacProvider<B> {
     }
 
     /// Without lanes, commands run one at a time and no lock on an application is needed.
-    fn app_identity(&self, _app: &AppId) -> Option<Vec<String>> {
-        None
-    }
-
     /// Which document a window shows is not read here: a write is held to its window.
     fn window_document(&self, _app: &AppId, _window: &WindowId) -> Option<String> {
         None
     }
 
     /// Element commands run one at a time on the broker's thread.
-    fn element_lanes(&self) -> Option<ElementLanes> {
-        None
-    }
-
     fn release_all(&mut self) {
         let at = self
             .pointer
@@ -1111,14 +1143,9 @@ impl<B: Backend> DesktopProvider for MacProvider<B> {
                 Resolved::Missing
             }
         } else if let Some(w) = id.strip_prefix("window:") {
-            match self
-                .backend
-                .windows()
-                .into_iter()
-                .find(|x| x.id.as_str() == w)
-            {
-                Some(x) => Resolved::Window {
-                    app_id: x.app.as_str().to_owned(),
+            match self.backend.window_app(w) {
+                Some(app) => Resolved::Window {
+                    app_id: app.as_str().to_owned(),
                 },
                 None => Resolved::Missing,
             }

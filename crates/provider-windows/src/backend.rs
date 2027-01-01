@@ -265,9 +265,12 @@ pub(crate) fn password_verdict(is_password: Option<bool>, has_focus: Option<bool
     }
 }
 
+/// Makes the backend of one element lane; `None` when it cannot be made now.
+pub type ElementBackend<B> = Box<dyn Fn() -> Option<B> + Send + Sync>;
+
 /// The Windows calls the provider makes. Every method is safe and has no effect unless its
 /// name says so.
-pub trait Backend {
+pub trait Backend: 'static {
     /// What input can reach now.
     fn desktop(&self) -> Desktop;
     /// A UAC or credential prompt is on the person's desktop.
@@ -369,6 +372,16 @@ pub trait Backend {
     /// Where the person's input went within the last `within_ms`; `None` while it cannot be
     /// told.
     fn person_recent(&self, within_ms: u64) -> Option<PersonRecent>;
+    /// What an element lane's backend is made from: a backend of its own for another
+    /// thread, which reads and changes elements and shares this one's stop hotkey state and
+    /// watch on the person. It registers no hotkey and sends no input. `None`, the default,
+    /// where element commands run one at a time.
+    fn element_backend(&self) -> Option<ElementBackend<Self>>
+    where
+        Self: Sized,
+    {
+        None
+    }
 }
 
 /// The most child windows of one window looked at.

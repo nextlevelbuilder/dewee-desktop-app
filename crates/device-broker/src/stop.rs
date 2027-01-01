@@ -194,6 +194,12 @@ impl StopLane {
     /// new mark and advances the epoch, so a consent minted before the latest stop cannot
     /// reopen the lane.
     pub fn stop(&self) {
+        self.stop_then(|| {});
+    }
+
+    /// [`StopLane::stop`], running `then` once the lane is stopped and before the stop is
+    /// recorded, so what must follow it at once does not wait for the disk.
+    pub fn stop_then(&self, then: impl FnOnce()) {
         // The mark first: a reopen that sees the state this stop sets also sees its mark.
         let mark = STOP_CLOCK.fetch_add(1, Ordering::SeqCst) + 1;
         self.stopped_at.fetch_max(mark, Ordering::SeqCst);
@@ -214,6 +220,7 @@ impl StopLane {
                 Err(current) => word = current,
             }
         }
+        then();
         // Dispatch is already refused; the record only makes the stop outlive a restart.
         self.record();
     }
