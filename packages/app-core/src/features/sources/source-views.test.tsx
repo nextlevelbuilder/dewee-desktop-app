@@ -495,7 +495,7 @@ describe("business mini-apps over connected sources", () => {
     expect(screen.getAllByText("Low stock")).toHaveLength(1);
     expect(screen.getByText("1 cell could not be read and is left blank.")).toBeTruthy();
     expect(screen.getByText("2 rows")).toBeTruthy();
-    expect(screen.getByText(/^From Kho Q1 · updated (today at \d{2}:\d{2}|18 Dec, \d{2}:\d{2})$/)).toBeTruthy();
+    expect(screen.getByText(/^From Kho Q1 · updated (today at \d{2}:\d{2}|18 Dec( 2026)?, \d{2}:\d{2})$/)).toBeTruthy();
     // Preset columns read in the app's language.
     expect(screen.getByRole("columnheader", { name: "Quantity" })).toBeTruthy();
     expect(screen.getByRole("columnheader", { name: "Reorder level" })).toBeTruthy();
