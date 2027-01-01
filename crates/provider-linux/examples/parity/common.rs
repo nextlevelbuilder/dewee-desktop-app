@@ -418,7 +418,7 @@ impl Load {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
         let mut load = Self(Vec::new());
-        for _ in 0..cores * 2 {
+        for _ in 0..cores * 4 {
             load.0.push(
                 Command::new(&exe)
                     .env(BURN_ROLE, "1")

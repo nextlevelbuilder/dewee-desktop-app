@@ -1,0 +1,53 @@
+name: Diagnose Windows typing refusals
+
+on:
+  push:
+    branches: [claude/project-thread-09nhae-cu-winref-diag]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: diag-winref-${{ github.sha }}
+
+jobs:
+  loaded:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: [4ffe73e7942f89533b087e210fc7e95f161accf2, 3e784c244f41e273800191bf64737f9d820b3d9a]
+        runner: [1, 2, 3, 4, 5, 6]
+    defaults:
+      run:
+        shell: bash
+        working-directory: crates
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: git checkout ${{ matrix.provider }} -- provider-windows/src
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: crates
+          key: computer-use-windows
+          save-if: false
+      - run: cargo build --locked -p dewee-provider-windows --features selftest --example selftest-windows
+      - name: Loaded typing trials
+        timeout-minutes: 50
+        env:
+          DEWEE_SELFTEST: "1"
+          DEWEE_SELFTEST_STOP_LATENCY: "1"
+          DEWEE_SELFTEST_TRIALS: "150"
+          DEWEE_SELFTEST_OUT: ${{ runner.temp }}/diag
+        run: |
+          set -o pipefail
+          mkdir -p "$DEWEE_SELFTEST_OUT"
+          cargo run --locked -p dewee-provider-windows --features selftest --example selftest-windows \
+            > "$DEWEE_SELFTEST_OUT/diag.log" 2>&1 || true
+          grep -E "DIAG FAILED|parity:|secure_input" "$DEWEE_SELFTEST_OUT/diag.log" || true

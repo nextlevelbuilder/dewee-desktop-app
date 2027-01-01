@@ -217,7 +217,7 @@ fn trial(
 
 fn cases(fixture: FixtureWindow, report: &mut Report) {
     let mut rng = Rng::new();
-    for loaded in [false, true] {
+    for loaded in [true] {
         let load = if loaded { Some(Load::start()) } else { None };
         let load_name = match &load {
             None => "idle".to_owned(),
@@ -230,7 +230,6 @@ fn cases(fixture: FixtureWindow, report: &mut Report) {
         for scenario in [
             Scenario::TypingAscii,
             Scenario::TypingVietnamese,
-            Scenario::Dragging,
             Scenario::TypingFromTheApp,
         ] {
             let mut run = StopRun {
@@ -241,10 +240,8 @@ fn cases(fixture: FixtureWindow, report: &mut Report) {
             let mut wrong = Vec::new();
             for n in 1..=trials() {
                 if let Err(e) = trial(scenario, fixture, &mut rng, &mut run) {
+                    eprintln!("DIAG FAILED {} trial {n}: {e}", scenario.name());
                     wrong.push(format!("trial {n}: {e}"));
-                    if wrong.len() == 5 {
-                        break;
-                    }
                 }
             }
             if !wrong.is_empty() {
