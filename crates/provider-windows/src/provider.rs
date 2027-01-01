@@ -2,7 +2,8 @@
 //! may land, what is refused, and what must be released. Nothing here calls the OS.
 
 use crate::backend::{
-    Backend, CaptureRequest, Desktop, HeldInput, InputEvent, MouseButton, Target, MAX_UNICODE_UNITS,
+    Backend, CaptureRequest, Desktop, FocusReport, HeldInput, InputEvent, MouseButton, Target,
+    MAX_UNICODE_UNITS,
 };
 use crate::keys;
 use crate::state::parse_window_id;
@@ -93,6 +94,13 @@ pub struct WinProvider<B: Backend> {
     focus: Focus,
 }
 
+/// The lane given to [`WinProvider::interrupt_on`] is no longer running.
+fn stop_asked(interrupt: &Option<Arc<StopLane>>) -> bool {
+    interrupt
+        .as_ref()
+        .is_some_and(|lane| lane.state() != LaneState::Running)
+}
+
 /// What the provider and its element lanes remember together. Locked for one look or entry
 /// at a time, never across a call into an application.
 #[derive(Debug, Default)]
@@ -158,9 +166,16 @@ impl<B: Backend> WinProvider<B> {
     }
 
     fn interrupted(&self) -> bool {
-        self.interrupt
-            .as_ref()
-            .is_some_and(|lane| lane.state() != LaneState::Running)
+        stop_asked(&self.interrupt)
+    }
+
+    /// What has keyboard focus. A stop does not wait for the program to say: nothing is
+    /// then known, which refuses input.
+    fn report_focus(&mut self) -> FocusReport {
+        let interrupt = &self.interrupt;
+        self.backend
+            .focus_report_unless(&|| stop_asked(interrupt))
+            .unwrap_or_default()
     }
 
     /// The person used the mouse or keyboard since the action began, or the watch for that
@@ -255,7 +270,7 @@ impl<B: Backend> WinProvider<B> {
         let wait = AnswerWait::new();
         let mut waited = 0;
         loop {
-            match self.backend.password_focused() {
+            match self.report_focus().password {
                 Some(false) => return Ok(()),
                 None if !wait.over(waited) && !self.interrupted() => {}
                 _ => return Err(ProviderError::SecureInput),
@@ -277,6 +292,23 @@ impl<B: Backend> WinProvider<B> {
             return Err(self.refusal(reason, progress));
         }
         Ok(())
+    }
+
+    /// Before a drag's button goes down: [`Self::guard_point`] for `from` and, under a
+    /// constraint, for every point of the way to `to`.
+    fn guard_path(
+        &mut self,
+        focus: &FocusConstraint,
+        from: OsPoint,
+        to: OsPoint,
+        progress: &Progress,
+    ) -> Result<(), ProviderError> {
+        if *focus != FocusConstraint::Device {
+            for at in drag_path(from, to, DRAG_STEPS) {
+                self.guard_point(focus, at, progress)?;
+            }
+        }
+        self.guard_point(focus, from, progress)
     }
 
     /// The start of an action under `focus`: nothing sent yet, and the constrained app
@@ -380,7 +412,9 @@ impl<B: Backend> WinProvider<B> {
             self.guard_text(focus, &mut progress, before_move)?;
             match piece {
                 Piece::Key(vk) => {
-                    let from = self.focus_before();
+                    // The element the check just made: asking again could wait on the
+                    // program with no check for a stop before the key.
+                    let from = progress.into;
                     self.tap(vk, false, &mut progress)?;
                     self.focus_may_move(from, Some(vk));
                     progress.into = None;
@@ -427,7 +461,7 @@ impl<B: Backend> WinProvider<B> {
         let mut sent = None;
         if let Some((vk, extended)) = code {
             self.guard_text(focus, &mut progress, false)?;
-            sent = Some((vk, self.focus_before()));
+            sent = Some((vk, progress.into));
             self.tap(vk, extended, &mut progress)?;
         }
         self.release_modifiers(&pressed, &mut progress)?;
@@ -458,13 +492,15 @@ impl<B: Backend> WinProvider<B> {
             self.guard_keys(focus, &progress)?;
         }
         self.post(InputEvent::MouseMove { at }, &mut progress)?;
+        // Asked with nothing held, as the program may take long to answer.
+        let target = self.click_target(at, &progress)?;
         // A modifier is a key event: it goes to the window with keyboard focus, so that
         // window is checked, as is the one the click lands on.
         let pressed = self.press_modifiers(modifiers, &mut progress, &mut |p, pr| {
             p.guard_keys(focus, pr)?;
             p.guard_point(focus, at, pr)
         })?;
-        let mut target = Some(self.click_target(at));
+        let mut target = Some(target);
         for _ in 0..count {
             self.guard_point(focus, at, &progress)?;
             self.post(InputEvent::MouseDown { button, at }, &mut progress)?;
@@ -1064,15 +1100,12 @@ impl<B: Backend> Drag for Dragging<'_, B> {
         // With the button held, a stop or the person taking over releases it wherever the
         // pointer has got to, and a drop there is input to what lies under it: under a
         // constraint, nothing but what it allows may be on the path.
-        if *self.focus != FocusConstraint::Device {
-            for at in drag_path(from, self.to, DRAG_STEPS) {
-                p.guard_point(self.focus, at, &self.progress)?;
-            }
-        }
-        p.guard_point(self.focus, from, &self.progress)?;
+        p.guard_path(self.focus, from, self.to, &self.progress)?;
         p.post(InputEvent::MouseMove { at: from }, &mut self.progress)?;
         let button = MouseButton::Left;
-        let target = p.click_target(from);
+        let target = p.click_target(from, &self.progress)?;
+        // The program may have taken long to answer: a window may have come up meanwhile.
+        p.guard_path(self.focus, from, self.to, &self.progress)?;
         p.post(
             InputEvent::MouseDown { button, at: from },
             &mut self.progress,

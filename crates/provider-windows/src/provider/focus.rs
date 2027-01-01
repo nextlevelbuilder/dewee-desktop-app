@@ -8,8 +8,8 @@
 //! in a field that does not take that key as text, leaves the focus unknown: text is then
 //! refused until another element is reported, for up to [`FOCUS_HOLD_MS`].
 
-use super::{AnswerWait, Progress, WinProvider, FOCUS_POLL_MS};
-use crate::backend::Backend;
+use super::{stop_asked, AnswerWait, Progress, WinProvider, FOCUS_POLL_MS};
+use crate::backend::{Backend, FocusReport};
 use crate::keys;
 use dewee_desktop_control::{FocusConstraint, OsPoint, ProviderError, WindowId};
 
@@ -42,12 +42,17 @@ struct PasswordClick {
     window: Option<WindowId>,
     /// The person's input seen at the time.
     mark: Option<u64>,
+    /// When it is let go by itself: only where what was clicked could not be told.
+    until_ms: Option<u64>,
+    /// A later click elsewhere in the window, and the element that had focus before it.
+    left_from: Option<Option<u64>>,
 }
 
 /// What a click lands on, and where the focus was before it.
 #[derive(Debug)]
 pub(super) struct ClickTarget {
-    password: bool,
+    /// `None` when it cannot be told.
+    password: Option<bool>,
     window: Option<WindowId>,
     from: Option<u64>,
 }
@@ -57,9 +62,9 @@ pub(super) struct ClickTarget {
 pub(super) struct Focus {
     /// A move not yet settled.
     moved: Option<Move>,
-    /// A password field was clicked: nothing is typed into its window until something is
-    /// clicked elsewhere or the person acts.
-    password_clicked: Option<PasswordClick>,
+    /// Password fields clicked, one for each window: nothing is typed into such a window
+    /// until a click elsewhere in it is seen to move the focus, or the person acts.
+    password_clicks: Vec<PasswordClick>,
     /// The keys, and the elements they were sent to, that were seen to keep the focus in a
     /// field that takes them, in the action running.
     pub(super) stayed: Vec<(u16, u64)>,
@@ -67,8 +72,8 @@ pub(super) struct Focus {
 
 impl<B: Backend> WinProvider<B> {
     /// The element with focus now, for input about to be sent that can move it.
-    pub(super) fn focus_before(&self) -> Option<u64> {
-        self.backend.focus_report().element
+    pub(super) fn focus_before(&mut self) -> Option<u64> {
+        self.report_focus().element
     }
 
     /// Remembers that input was sent to the element `from` that can have moved the focus:
@@ -87,36 +92,94 @@ impl<B: Backend> WinProvider<B> {
     }
 
     /// What a click at `at` is about to land on, asked before it is sent: after it, a page
-    /// may have put something else there.
-    pub(super) fn click_target(&self, at: OsPoint) -> ClickTarget {
-        ClickTarget {
-            password: self.backend.password_at(at) == Some(true),
-            window: self.backend.window_at(at).and_then(|t| t.window),
-            from: self.focus_before(),
+    /// may have put something else there. A stop does not wait for the program's answer,
+    /// and one that came meanwhile, or the person, ends the action here.
+    pub(super) fn click_target(
+        &mut self,
+        at: OsPoint,
+        progress: &Progress,
+    ) -> Result<ClickTarget, ProviderError> {
+        let interrupt = &self.interrupt;
+        let password = self
+            .backend
+            .password_at_unless(at, &|| stop_asked(interrupt))
+            .unwrap_or(None);
+        let window = self.backend.window_at(at).and_then(|t| t.window);
+        let from = self.focus_before();
+        self.may_go_on(progress)?;
+        Ok(ClickTarget {
+            password,
+            window,
+            from,
+        })
+    }
+
+    /// A button went down on `target`. One on a password field, or on what cannot be told
+    /// from one, holds text back by itself, whatever the program goes on to report. A click
+    /// elsewhere in that window lets it go once the focus is seen to move, and so with a
+    /// Tab or Enter not yet seen to move it: a click can leave the focus where it was.
+    pub(super) fn clicked(&mut self, target: ClickTarget) {
+        let now = self.backend.now_ms();
+        if target.password == Some(false) {
+            for click in &mut self.focus.password_clicks {
+                if click.window.is_none() || click.window == target.window {
+                    click.left_from = Some(target.from);
+                }
+            }
+        } else {
+            let mark = self.backend.human_input_mark();
+            let clicks = &mut self.focus.password_clicks;
+            let known = target.password == Some(true)
+                || clicks
+                    .iter()
+                    .any(|c| c.window == target.window && c.until_ms.is_none());
+            clicks.retain(|c| c.window != target.window);
+            clicks.push(PasswordClick {
+                window: target.window,
+                mark,
+                until_ms: (!known).then(|| now + FOCUS_HOLD_MS),
+                left_from: None,
+            });
+        }
+        match self.focus.moved {
+            Some(moved) if moved.key.is_some() && !another(moved.from, target.from) => {
+                self.focus.moved = Some(Move {
+                    at_ms: now,
+                    ..moved
+                });
+            }
+            _ => {
+                self.focus.moved = None;
+                self.focus_may_move(target.from, None);
+            }
         }
     }
 
-    /// A button went down on `target`. A click says afresh where the focus is to be, so
-    /// what was held back for input before it is let go; one on a password field holds
-    /// text back by itself, whatever the program goes on to report.
-    pub(super) fn clicked(&mut self, target: ClickTarget) {
-        self.focus.password_clicked = target.password.then(|| PasswordClick {
-            window: target.window,
-            mark: self.backend.human_input_mark(),
+    /// The keys would go to a window whose password field was clicked, and `report` does
+    /// not show that the focus has left it since.
+    fn held_by_password_click(&mut self, report: FocusReport) -> bool {
+        let (mark, now) = (self.backend.human_input_mark(), self.backend.now_ms());
+        let clicks = &mut self.focus.password_clicks;
+        clicks.retain(|c| c.mark == mark && c.until_ms.map_or(true, |until| now < until));
+        if clicks.is_empty() {
+            return false;
+        }
+        let Some(front) = self.backend.keyboard_focus() else {
+            return false;
+        };
+        let mut held = false;
+        clicks.retain(|click| {
+            if click.window.is_some() && click.window != front.window {
+                return true;
+            }
+            let left = report.password == Some(false)
+                && click
+                    .left_from
+                    .is_some_and(|from| another(from, report.element));
+            held |= !left;
+            !left
         });
-        self.focus.moved = None;
-        self.focus_may_move(target.from, None);
-    }
-
-    /// The keys would go to a window whose password field was clicked.
-    fn in_clicked_password(&self) -> bool {
-        self.focus.password_clicked.as_ref().is_some_and(|click| {
-            click.mark == self.backend.human_input_mark()
-                && self
-                    .backend
-                    .keyboard_focus()
-                    .is_some_and(|now| click.window.is_none() || now.window == click.window)
-        })
+        held
     }
 
     /// Waits for the last input that can have moved the focus to show, and says whether
@@ -141,11 +204,10 @@ impl<B: Backend> WinProvider<B> {
             self.backend.sleep_ms(first);
         }
         let seen = loop {
-            let now = self.backend.focus_report().element;
-            // With either element unknown, no move has been seen.
-            if matches!((from, now), (Some(from), Some(now)) if now != from) {
+            let now = self.report_focus().element;
+            if another(from, now) {
                 self.backend.sleep_ms(FOCUS_STABLE_MS);
-                if self.backend.focus_report().element == now {
+                if self.report_focus().element == now {
                     break true;
                 }
             } else if spared || since(&self.backend) >= FOCUS_MOVE_LIMIT_MS {
@@ -165,7 +227,7 @@ impl<B: Backend> WinProvider<B> {
             _ if seen => true,
             // Clicking the field that has focus, or a key that moves nothing, is ordinary.
             None => true,
-            Some(vk) if self.backend.keeps_focus(vk) => {
+            Some(vk) if self.keeps_focus(vk) => {
                 if let Some(from) = from {
                     self.focus.stayed.push((vk, from));
                 }
@@ -177,6 +239,14 @@ impl<B: Backend> WinProvider<B> {
             self.focus.moved = None;
         }
         believed
+    }
+
+    /// [`Backend::keeps_focus`], not taken to where a stop did not wait for the answer.
+    fn keeps_focus(&mut self, vk: u16) -> bool {
+        let interrupt = &self.interrupt;
+        self.backend
+            .keeps_focus_unless(vk, &|| stop_asked(interrupt))
+            .unwrap_or(false)
     }
 
     /// Before keys that could enter or submit something, and before each piece of text:
@@ -195,15 +265,15 @@ impl<B: Backend> WinProvider<B> {
             // Asked again after every pause: the wait must not outlast a stop, the person
             // or a change of window.
             self.guard_keys(focus, progress)?;
-            if self.in_clicked_password() {
-                return Err(self.refusal(ProviderError::SecureInput, progress));
-            }
             let settled = self.settle_focus(after_text);
             self.guard_keys(focus, progress)?;
             if !settled {
                 return Err(self.refusal(ProviderError::SecureInput, progress));
             }
-            let report = self.backend.focus_report();
+            let report = self.report_focus();
+            if self.held_by_password_click(report) {
+                return Err(self.refusal(ProviderError::SecureInput, progress));
+            }
             let pause = match (report.password, report.element) {
                 (Some(false), Some(element)) => {
                     // The focus moved on its own since the piece before: wait for it to
@@ -213,7 +283,8 @@ impl<B: Backend> WinProvider<B> {
                         .replace(element)
                         .map_or(true, |p| p == element)
                     {
-                        return Ok(());
+                        // The program may have taken long to answer.
+                        return self.guard_keys(focus, progress);
                     }
                     FOCUS_SETTLE_MS
                 }
@@ -229,4 +300,9 @@ impl<B: Backend> WinProvider<B> {
             waited += pause;
         }
     }
+}
+
+/// `now` is an element other than `from`. With either unknown, no move has been seen.
+fn another(from: Option<u64>, now: Option<u64>) -> bool {
+    matches!((from, now), (Some(from), Some(now)) if now != from)
 }

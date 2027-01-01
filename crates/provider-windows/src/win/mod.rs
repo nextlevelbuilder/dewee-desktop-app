@@ -45,7 +45,7 @@ use dewee_desktop_control::{
     AppId, AppInfo, Bounds, DisplayId, DisplayInfo, OsPoint, ProviderError, TakeoverSupport,
     WindowId, WindowInfo,
 };
-use dewee_provider_shared::Keeper;
+use dewee_provider_shared::{Asker, Keeper, Unanswered};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -226,6 +226,8 @@ pub struct System {
     elevated_by_uac: bool,
     /// The backend of an element lane, which sends no input.
     lane: bool,
+    /// Asks UI Automation about the input's target, on a thread a stop can leave behind.
+    asker: Asker,
     /// For the self-test's measurements: told of each event sent.
     #[cfg(feature = "selftest")]
     observer: Option<Observer>,
@@ -263,6 +265,7 @@ impl System {
             integrity: process::own_integrity(),
             elevated_by_uac: process::elevated_by_uac(),
             lane: false,
+            asker: Asker::default(),
             #[cfg(feature = "selftest")]
             observer: None,
         }
@@ -425,13 +428,43 @@ impl Backend for System {
         password::report()
     }
 
+    fn focus_report_unless(
+        &mut self,
+        give_up: &dyn Fn() -> bool,
+    ) -> Result<FocusReport, Unanswered> {
+        self.asker.ask(|_| password::report(), give_up)
+    }
+
     fn keeps_focus(&self, vk: u16) -> bool {
         password::keeps_focus(vk)
+    }
+
+    fn keeps_focus_unless(
+        &mut self,
+        vk: u16,
+        give_up: &dyn Fn() -> bool,
+    ) -> Result<bool, Unanswered> {
+        self.asker.ask(move |_| password::keeps_focus(vk), give_up)
     }
 
     fn password_at(&self, at: OsPoint) -> Option<bool> {
         dpi_aware();
         password::at(at)
+    }
+
+    fn password_at_unless(
+        &mut self,
+        at: OsPoint,
+        give_up: &dyn Fn() -> bool,
+    ) -> Result<Option<bool>, Unanswered> {
+        self.asker.ask(
+            move |_| {
+                // The helper thread is given physical coordinates too.
+                dpi_aware();
+                password::at(at)
+            },
+            give_up,
+        )
     }
 
     fn now_ms(&self) -> u64 {
@@ -614,6 +647,7 @@ impl Backend for System {
                 integrity,
                 elevated_by_uac,
                 lane: true,
+                asker: Asker::default(),
                 #[cfg(feature = "selftest")]
                 observer: None,
             })
