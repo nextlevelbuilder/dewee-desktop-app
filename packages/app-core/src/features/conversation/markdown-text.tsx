@@ -12,6 +12,7 @@ import { createContext, Fragment, type ReactNode, useCallback, useContext, useEf
 import { useAvailability, useRuntime, useT } from "../../runtime";
 import { useSession } from "../../shell/session";
 import { useServerOrigin } from "../start/sign-in-adapter";
+import { useCertificateCopy } from "../start/use-certificate-warning";
 import { DeliveredImage, useDeliveredRead } from "./delivered-image";
 import { ImageMosaic } from "./image-mosaic";
 import { markdownMessages } from "./messages";
@@ -1036,6 +1037,7 @@ function useAgentFiles(fromAgent: boolean | undefined, server: string | null): {
 export function useFileOpen(scope: AgentFileScope | null, on: boolean) {
   const { openAgentFile } = useRuntime();
   const t = useT(markdownMessages);
+  const certificate = useCertificateCopy();
   const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
   const [status, setStatus] = useState<FileStatus | null>(null);
   const pending = useRef(new Set<string>());
@@ -1075,7 +1077,9 @@ export function useFileOpen(scope: AgentFileScope | null, on: boolean) {
       <div className="md-file-status small muted" role="status">
         {status && (
           <>
-            {t(FILE_COPY[status.kind], { name: status.name ?? status.label })}
+            {status.kind === "offline"
+              ? certificate.body(t("fileOffline"))
+              : t(FILE_COPY[status.kind], { name: status.name ?? status.label })}
             {/* Only a failure with no answer may go better at once; every other one says what to do. */}
             {status.kind === "offline" && (
               <Button variant="ghost" small className="md-file-retry" onClick={() => open(status.path, status.label)}>

@@ -5,6 +5,7 @@ import { useConnectionState, useLocale, useT } from "../../runtime";
 import { readMessages } from "../../shared/messages";
 import { useSecondsLeft } from "../start/countdown";
 import { useServerOrigin } from "../start/sign-in-adapter";
+import { useCertificateCopy } from "../start/use-certificate-warning";
 import type { TurnRefusal } from "./errors";
 import { turnRefusalCopy } from "./file-problem-copy";
 import { type DeliveredFile, MarkdownText, useAgentFilesOn } from "./markdown-text";
@@ -105,6 +106,7 @@ function Delivery({ m, handlers }: { m: ChatMessage; handlers: MessageHandlers }
   const t = useT(convMessages);
   const tr = useT(readMessages);
   const tc = useT(clientReasonMessages);
+  const certificate = useCertificateCopy();
   const waitId = useId();
   const online = useConnectionState() === "connected";
   // A rate limit's wait, whether it refused the message or left its outcome unknown: Retry
@@ -135,7 +137,7 @@ function Delivery({ m, handlers }: { m: ChatMessage; handlers: MessageHandlers }
           </Chip>
           {m.delivery === "unknown" && m.unconfirmed && <span className="sub">{t("unconfirmedNote")}</span>}
           {reason && <span className="sub">{t("refusedReason", { reason })}</span>}
-          {m.checkFailed && <span className="sub">{t("checkFailed")}</span>}
+          {m.checkFailed && <span className="sub">{certificate.body(t("checkFailed"))}</span>}
           {handlers.onRetry && canRetry && (
             <button
               type="button"

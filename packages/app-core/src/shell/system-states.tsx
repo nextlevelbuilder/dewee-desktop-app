@@ -249,12 +249,15 @@ function DegradedBanner() {
   const t = useT(shellMessages);
   const locale = useLocale();
   const degraded = useAppStatus((s) => s.degraded);
+  const certificate = useCertificateCopy();
   const entries = Object.entries(degraded) as [StatusArea, { lastUpdate: number | null }][];
   if (entries.length === 0) return null;
   const areas = entries.map(([a]) => t(AREA_KEY[a])).join(", ");
   const times = entries.map(([, d]) => d.lastUpdate).filter((n): n is number => n !== null);
   const body =
-    times.length > 0 ? t("degradedBody", { areas, time: formatTime(new Date(Math.min(...times)), locale) }) : t("degradedNever", { areas });
+    times.length > 0
+      ? t("degradedBody", { areas, time: formatTime(new Date(Math.min(...times)), locale) })
+      : certificate.body(t("degradedNever", { areas }));
   return (
     <div className="sysbanner warn">
       <b className="s13">{t("degradedTitle")}</b>

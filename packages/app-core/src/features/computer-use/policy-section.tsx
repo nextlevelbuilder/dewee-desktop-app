@@ -134,6 +134,7 @@ function PolicyCard({ workspaceId, principalId }: { workspaceId: string; princip
 function ReadProblem({ error, onRetry, busy }: { error: unknown; onRetry: () => void; busy: boolean }) {
   const t = useT(policyMessages);
   const failure = useReadFailure(error);
+  const certificate = useCertificateCopy();
   const code = relayCodeOf(error);
   const why =
     code === "forbidden"
@@ -148,7 +149,7 @@ function ReadProblem({ error, onRetry, busy }: { error: unknown; onRetry: () => 
   return (
     <div className="col" style={{ gap: 8 }}>
       <div className="s13" role="alert">
-        {t(why)}
+        {why === "readOffline" || why === "readFailed" ? certificate.body(t(why)) : t(why)}
       </div>
       <div className="row wrap">
         {code === "scope_required" ? <SignInAgainLink /> : <ReadRetry error={error} onRetry={onRetry} busy={busy} className="btn btn-sm" />}

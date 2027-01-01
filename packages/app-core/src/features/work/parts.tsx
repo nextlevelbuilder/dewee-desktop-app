@@ -5,6 +5,7 @@ import { useT } from "../../runtime";
 import { useReadFailure } from "../../shared/read-failure";
 import { RetryAction } from "../../shared/retry-action";
 import { shellMessages } from "../../shell/messages";
+import { useCertificateCopy } from "../start/use-certificate-warning";
 import { type CardStatus, STATUS_VIEW } from "./board";
 import { workMessages } from "./messages";
 import { safeReturnPath } from "./return-path";
@@ -136,6 +137,7 @@ export function LoadError({
 }) {
   const t = useT(workMessages);
   const failure = useReadFailure(error);
+  const certificate = useCertificateCopy();
   switch (failure.kind) {
     case "signed-out":
       return <StateNotice title={t("signedOut")} body={t("signedOutBody")} action={<SignInAgain />} />;
@@ -149,12 +151,12 @@ export function LoadError({
       if (notFound) return <>{notFound}</>;
       break;
   }
-  if (!failure.retryable) return <StateNotice tone="bad" title={t("loadError")} body={t("rejectedBody")} action={next} />;
+  if (!failure.retryable) return <StateNotice tone="bad" title={t("loadError")} body={certificate.body(t("rejectedBody"))} action={next} />;
   return (
     <StateNotice
       tone="bad"
       title={t("loadError")}
-      body={t(failure.noAnswer ? "loadErrorBody" : "loadErrorRetryBody")}
+      body={certificate.body(t(failure.noAnswer ? "loadErrorBody" : "loadErrorRetryBody"))}
       action={<RetryAction failure={failure} error={error} onRetry={onRetry} busy={busy} />}
     />
   );

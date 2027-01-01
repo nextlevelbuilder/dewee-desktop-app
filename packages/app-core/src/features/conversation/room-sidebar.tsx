@@ -10,6 +10,7 @@ import { laneMessages } from "../agents/messages";
 import { panelHref, safeAppId } from "../apps/panel/panel-link";
 import { useRoomIndex } from "../rooms/directory";
 import { collab } from "../rooms/messages";
+import { useCertificateCopy } from "../start/use-certificate-warning";
 import { useReadReason } from "./errors";
 import { useListKeys, useSidebarHidden } from "./list-keys";
 import { AuthorAvatar } from "./message-item";
@@ -131,6 +132,7 @@ export function ListFailure({ error, generic, onRetry, busy }: { error: unknown;
   const tl = useT(laneMessages);
   const failure = useReadFailure(error);
   const reasonOf = useReadReason();
+  const certificate = useCertificateCopy();
   const text =
     failure.kind === "signed-out"
       ? tl("signedOutBody")
@@ -140,7 +142,7 @@ export function ListFailure({ error, generic, onRetry, busy }: { error: unknown;
           ? tl("notMemberBody")
           : failure.kind === "unreadable"
             ? t("listUnreadable")
-            : [generic, failure.noAnswer ? t("noAnswer") : reasonOf(error, failure)].filter(Boolean).join(" ");
+            : [generic, failure.noAnswer ? certificate.body(t("noAnswer")) : reasonOf(error, failure)].filter(Boolean).join(" ");
   return (
     <div className="small row wrap" role="alert" style={{ padding: "0 10px", gap: 8 }}>
       <span className="grow">{text}</span>

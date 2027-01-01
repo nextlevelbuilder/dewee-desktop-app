@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useRuntime, useT } from "../../runtime";
+import { useCertificateCopy } from "../start/use-certificate-warning";
 import { type DeliveredImageState, type ImageFailure, isSettled, keepImage, keptImage, readDeliveredImage } from "./delivered-image-store";
 import { PREVIEW_PART } from "./local-image-previews";
 import type { AgentFileScope } from "./markdown-text";
@@ -32,6 +33,7 @@ export function useDeliveredRead(scope: AgentFileScope | null): (path: string) =
   const owner = useVerifiedKey(PREVIEW_PART);
   const { transport } = useRuntime();
   const t = useT(markdownMessages);
+  const certificate = useCertificateCopy();
   return (path) => async (signal) => {
     if (!scope) return t("imageNoPreview");
     let state = keptImage(owner, scope, path);
@@ -39,7 +41,9 @@ export function useDeliveredRead(scope: AgentFileScope | null): (path: string) =
       state = await readDeliveredImage(transport, scope, path, signal);
       keepImage(owner, scope, path, state);
     }
-    return "blob" in state ? state.blob : t(FAILURE_COPY[state.failure] ?? "imageNoPreview");
+    if ("blob" in state) return state.blob;
+    const why = t(FAILURE_COPY[state.failure] ?? "imageNoPreview");
+    return state.failure === "offline" ? certificate.title(why) : why;
   };
 }
 
@@ -68,6 +72,7 @@ function Thumbnail({
 }: { owner: string | null; scope: AgentFileScope; path: string; name: string } & Actions) {
   const t = useT(markdownMessages);
   const { transport } = useRuntime();
+  const certificate = useCertificateCopy();
   const box = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
   const [state, setState] = useState<DeliveredImageState | undefined>(() => keptImage(owner, scope, path));
@@ -129,7 +134,13 @@ function Thumbnail({
         <SentImagePreview blob={state.blob} name={name} details="" still onError={broken} onOpen={onOpen} download={download} />
       ) : (
         <div className="md-image-box small muted" aria-busy={!state}>
-          {state ? t(FAILURE_COPY[state.failure] ?? "imageNoPreview") : <span className="sr">{t("imageLoading")}</span>}
+          {offline ? (
+            certificate.title(t("imageOffline"))
+          ) : state ? (
+            t(FAILURE_COPY[state.failure] ?? "imageNoPreview")
+          ) : (
+            <span className="sr">{t("imageLoading")}</span>
+          )}
         </div>
       )}
     </div>

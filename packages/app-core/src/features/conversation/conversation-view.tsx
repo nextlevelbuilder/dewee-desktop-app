@@ -23,6 +23,7 @@ import type { ChatMessage } from "./types";
 import { WidgetActionsContext } from "./ui-helpers";
 import type { SetupAnswering } from "./use-setup-actions";
 import "./conversation.css";
+import { useCertificateCopy } from "../start/use-certificate-warning";
 
 /** What a conversation surface needs, whether backed by an agent session or local demo data. */
 export interface ConversationModel {
@@ -95,6 +96,7 @@ function HistoryFailure({ error, onRetry, busy }: { error: unknown; onRetry(): v
   const tl = useT(laneMessages);
   const failure = useReadFailure(error);
   const reasonOf = useReadReason();
+  const certificate = useCertificateCopy();
   switch (failure.kind) {
     case "signed-out":
       return <StateNotice title={tl("signedOutTitle")} body={tl("signedOutBody")} action={<SignInLink />} />;
@@ -121,7 +123,7 @@ function HistoryFailure({ error, onRetry, busy }: { error: unknown; onRetry(): v
     <StateNotice
       tone="bad"
       title={t("historyError")}
-      body={failure.noAnswer ? tr("noAnswer") : undefined}
+      body={failure.noAnswer ? certificate.body(tr("noAnswer")) : undefined}
       action={<RetryAction failure={failure} error={error} onRetry={onRetry} busy={busy} />}
     />
   );
