@@ -23,8 +23,8 @@ use dewee_device_broker::{GrantStore, LaneState, StopLane};
 use dewee_device_protocol::{FailureCode, ResourceRef};
 use dewee_provider_linux::x11::X11System;
 use dewee_provider_linux::{
-    Backend, CaptureRequest, GrabOwner, Hit, InputEvent, KeyboardFocus, Keysym, LinuxProvider,
-    OwnProcesses, SessionKind,
+    Backend, CaptureRequest, FocusBus, GrabOwner, Hit, InputEvent, KeyboardFocus, Keysym,
+    LinuxProvider, OwnProcesses, SessionKind,
 };
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -433,6 +433,9 @@ impl Backend for Tap {
     }
     fn window_at(&self, at: OsPoint) -> Hit {
         self.inner.window_at(at)
+    }
+    fn focus_bus(&self) -> FocusBus {
+        self.inner.focus_bus()
     }
     fn keyboard_focus(&self) -> Option<KeyboardFocus> {
         self.inner.keyboard_focus()

@@ -2,7 +2,8 @@
 own, so a real toolkit publishes a real accessibility tree.
 
 `app` is the window the agent is granted: fields, a password field, a check box, a slider,
-a combo box, a menu button, a modal dialog and list rows. `person` stands for the person:
+a combo box, a menu button, a modal dialog and list rows. `login` is a user name, a password
+and a field of several lines, for the checks before typing. `person` stands for the person:
 one entry with the keyboard focus, which also owns the clipboard. `big` is a list large
 enough that reading it takes a while, for the stop latency.
 
@@ -113,6 +114,19 @@ def app():
     window.add(box)
 
 
+def login():
+    widgets["title"] = named(Gtk.Entry(), "User")
+    box.add(widgets["title"])
+    widgets["password"] = named(Gtk.Entry(), "Password")
+    widgets["password"].set_visibility(False)
+    box.add(widgets["password"])
+    view = named(Gtk.TextView(), "Notes")
+    view.set_size_request(-1, 80)
+    widgets["view"] = view
+    box.add(view)
+    window.add(box)
+
+
 def person():
     widgets["title"] = Gtk.Entry()
     box.add(widgets["title"])
@@ -157,7 +171,7 @@ def cover():
     window.set_size_request(440, 400)
 
 
-roles = {"app": app, "person": person, "big": big, "painted": painted, "cover": cover}
+roles = {"app": app, "login": login, "person": person, "big": big, "painted": painted, "cover": cover}
 roles[role]()
 window.set_default_size(360, 300 if role != "app" else 600)
 window.move(x, y)
@@ -190,6 +204,32 @@ def command(source, _condition):
             state["checked"] = widgets["check"].get_active()
             state["volume"] = widgets["volume"].get_value()
         answer(state)
+    elif name == "login":
+        start, end = widgets["view"].get_buffer().get_bounds()
+        answer(
+            {
+                "user": widgets["title"].get_text(),
+                "password": widgets["password"].get_text(),
+                "notes": widgets["view"].get_buffer().get_text(start, end, True),
+            }
+        )
+    elif name == "clear":
+        widgets["title"].set_text("")
+        widgets["password"].set_text("")
+        widgets["view"].get_buffer().set_text("")
+        answer({})
+    elif name == "focus":
+        widgets[{"user": "title", "password": "password", "notes": "view"}[request["on"]]].grab_focus()
+        answer({})
+    elif name == "where":
+        # The middle of each field, on the screen.
+        _, ox, oy = window.get_window().get_origin()
+        where = {}
+        for key, widget in (("user", "title"), ("password", "password"), ("notes", "view")):
+            area = widgets[widget].get_allocation()
+            x, y = widgets[widget].translate_coordinates(window, area.width // 2, area.height // 2)
+            where[key] = [ox + x, oy + y]
+        answer(where)
     elif name == "replace":
         # Another button, of the same name, where the first one was.
         widgets["save"].destroy()

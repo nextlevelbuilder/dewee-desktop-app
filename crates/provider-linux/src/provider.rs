@@ -2,6 +2,9 @@
 //! may land, what it needs first, and what it must release. Nothing here calls the OS.
 
 mod background;
+mod focus;
+
+use focus::{leaves_field, Focus, Place};
 
 use crate::backend::{Backend, CaptureRequest, Hit, InputEvent, Keysym, MouseButton, SessionKind};
 use crate::elements::{window_app, Secure};
@@ -31,6 +34,11 @@ pub const PROVIDER_NAME: &str = "linux-native";
 const DRAG_STEP_MS: u64 = 8;
 /// Pause between the clicks of a double click, well inside any double-click time.
 const CLICK_GAP_MS: u64 = 30;
+/// The most UTF-16 units typed between two checks of what has the focus.
+const PIECE_UNITS: usize = 20;
+/// Pause between two pieces of typed text, so a program that moves the focus by itself as
+/// text arrives has a moment to say so before the next check.
+const PIECE_PAUSE_MS: u64 = 5;
 /// Pause between two asks whether the next character can be typed.
 const TYPE_WAIT_MS: u64 = 10;
 /// Longest single sleep of `observe.wait`, so a stop ends it early.
@@ -50,6 +58,11 @@ const ELEMENT_LANES: usize = 2;
 /// a window whose owner cannot be identified is refused. On Wayland neither focus nor
 /// windows can be read, so input is allowed only on the whole computer.
 ///
+/// Nothing is typed, and no key but Tab and Escape is pressed, while the accessibility bus
+/// shows a password field with the keyboard focus; it is asked again before every piece of
+/// text and after input that can move the focus. A program that publishes nothing there is
+/// typed into.
+///
 /// Input needs the stop hotkey: without it every input action is refused as
 /// `unsupported_environment`. A stop of the lane given to [`LinuxProvider::interrupt_on`]
 /// ends an action between two events, and so does the person using the mouse or keyboard
@@ -65,8 +78,10 @@ pub struct LinuxProvider<B: Backend> {
     interrupt: Option<Arc<StopLane>>,
     /// Processes whose windows input never reaches: Dewee Desktop and this broker.
     own: OwnProcesses,
-    /// Password fields seen by the element actions.
+    /// Password fields seen by the element actions and the checks before typing.
     secure: Secure,
+    /// Where the focus may have gone since it was last known.
+    focus: Focus,
 }
 
 /// Where an action stands: before any input was sent, a refusal means nothing happened.
@@ -74,6 +89,8 @@ struct Progress {
     started: bool,
     /// Whether the person takes over while it runs.
     person: ActionWatch,
+    /// Where the text or keys checked last went, until this action moves the focus.
+    into: Option<Place>,
 }
 
 impl Progress {
@@ -109,6 +126,7 @@ impl<B: Backend> LinuxProvider<B> {
             interrupt: None,
             own: OwnProcesses::of_this_process(),
             secure: Secure::default(),
+            focus: Focus::default(),
         }
     }
 
@@ -167,6 +185,7 @@ impl<B: Backend> LinuxProvider<B> {
         Ok(Progress {
             started: false,
             person,
+            into: None,
         })
     }
 
@@ -459,24 +478,42 @@ impl<B: Backend> LinuxProvider<B> {
         }
         // Left over from an action that ended early.
         self.backend.typing_unconfirmed();
-        for c in text.chars() {
-            let key = match c {
-                '\n' | '\r' => Some(keys::RETURN),
-                '\t' => Some(keys::TAB),
-                _ => None,
-            };
-            match key {
-                Some(key) => {
+        self.focus.stayed.clear();
+        let asks = self.can_ask();
+        // Text came before the Tab or Enter just sent, and one was just sent.
+        let (mut after_text, mut before_move, mut moving) = (false, false, false);
+        for piece in typing_pieces(text) {
+            if !std::mem::take(&mut moving) && progress.started && asks {
+                self.backend.sleep_ms(PIECE_PAUSE_MS);
+            }
+            self.guard_text(focus, &mut progress, before_move)?;
+            match piece {
+                Piece::Key(key) => {
+                    // Where the check just made found the focus.
+                    let from = progress.into.take();
                     let check = Some(Check::Keys);
                     self.send(InputEvent::KeyDown { key }, check, focus, &mut progress)?;
                     self.send(InputEvent::KeyUp { key }, None, focus, &mut progress)?;
+                    self.focus_may_move(from, Some(key));
+                    (before_move, after_text, moving) = (after_text, false, true);
                 }
-                None => {
-                    self.ready_to_type(c, &progress)?;
-                    let event = InputEvent::Char { c };
-                    self.send(event, Some(Check::Keys), focus, &mut progress)?;
+                Piece::Text(chars) => {
+                    for c in chars.chars() {
+                        self.ready_to_type(c, &progress)?;
+                        let event = InputEvent::Char { c };
+                        self.send(event, Some(Check::Keys), focus, &mut progress)?;
+                    }
+                    after_text = true;
                 }
             }
+        }
+        // The next command's checks must see where a last Tab or Enter went. A program may
+        // also move the focus on as text arrives, from one digit's field to the next.
+        if moving {
+            self.settle_focus(before_move);
+        } else {
+            let into = progress.into.take();
+            self.focus_may_move(into, None);
         }
         // Everything was sent, but not all of it surely arrived.
         if self.backend.typing_unconfirmed() {
@@ -491,18 +528,35 @@ impl<B: Backend> LinuxProvider<B> {
         key: Option<Key>,
         focus: &FocusConstraint,
     ) -> Result<(), ProviderError> {
+        let guarded = !leaves_field(key);
         let key = match key {
             Some(k) => Some(keys::key(k).ok_or(ProviderError::UnsupportedAction)?),
             None => None,
         };
         let mut progress = self.start(focus)?;
+        self.focus.stayed.clear();
+        // Checked before a modifier is held, and again before the key.
+        if guarded {
+            self.guard_text(focus, &mut progress, false)?;
+        }
         let held = self.press_modifiers(modifiers, Check::Keys, focus, &mut progress)?;
+        if guarded {
+            self.guard_text(focus, &mut progress, false)?;
+        }
+        // Where the check just made found the focus; asked only where none was made.
+        let from = progress.into.take().or_else(|| self.focus_before());
         if let Some(key) = key {
             let check = Some(Check::Keys);
             self.send(InputEvent::KeyDown { key }, check, focus, &mut progress)?;
             self.send(InputEvent::KeyUp { key }, None, focus, &mut progress)?;
         }
-        self.release_modifiers(&held, focus, &mut progress)
+        self.release_modifiers(&held, focus, &mut progress)?;
+        self.focus_may_move(from, key);
+        // Waited out as within a typed text: the next command may type where it went.
+        if key.is_some_and(|k| k == keys::TAB || k == keys::RETURN) {
+            self.settle_focus(false);
+        }
+        Ok(())
     }
 
     fn click(
@@ -515,6 +569,11 @@ impl<B: Backend> LinuxProvider<B> {
     ) -> Result<(), ProviderError> {
         let button = mouse_button(button);
         let mut progress = self.start(focus)?;
+        // A middle click pastes the selection where it lands, so what is there must be
+        // known to take no password: on Wayland it cannot be.
+        if button == MouseButton::Middle && self.click_target(at).password != Some(false) {
+            return Err(self.abort(&progress, ProviderError::SecureInput));
+        }
         // A modifier is a key event: it goes to the window with keyboard focus, so that
         // window is checked from the start, as is the one the click lands on.
         let first = if modifiers.is_empty() {
@@ -528,6 +587,9 @@ impl<B: Backend> LinuxProvider<B> {
             focus,
             &mut progress,
         )?;
+        // Asked with nothing held, as the program may take long to answer. A stop or the
+        // person meanwhile ends the action before the next event.
+        let mut target = Some(self.click_target(at));
         let held =
             self.press_modifiers(modifiers, Check::KeysAndPoint(at), focus, &mut progress)?;
         for n in 0..count {
@@ -541,6 +603,9 @@ impl<B: Backend> LinuxProvider<B> {
                 focus,
                 &mut progress,
             )?;
+            if let Some(target) = target.take() {
+                self.clicked(target);
+            }
             self.send(InputEvent::ButtonUp { button }, None, focus, &mut progress)?;
         }
         self.release_modifiers(&held, focus, &mut progress)
@@ -653,6 +718,42 @@ fn mouse_button(b: Button) -> MouseButton {
         Button::Right => MouseButton::Right,
         Button::Middle => MouseButton::Middle,
     }
+}
+
+/// A typed text cut for checking: Tab and Enter, which move the focus, on their own, and
+/// the rest in pieces of at most [`PIECE_UNITS`].
+enum Piece<'a> {
+    Key(Keysym),
+    Text(&'a str),
+}
+
+fn typing_pieces(text: &str) -> Vec<Piece<'_>> {
+    let mut pieces = Vec::new();
+    let (mut start, mut units) = (0, 0);
+    for (i, c) in text.char_indices() {
+        let key = match c {
+            '\n' | '\r' => Some(keys::RETURN),
+            '\t' => Some(keys::TAB),
+            _ => None,
+        };
+        if key.is_some() || units + c.len_utf16() > PIECE_UNITS {
+            if start < i {
+                pieces.push(Piece::Text(&text[start..i]));
+            }
+            (start, units) = (i, 0);
+        }
+        match key {
+            Some(key) => {
+                pieces.push(Piece::Key(key));
+                start = i + c.len_utf8();
+            }
+            None => units += c.len_utf16(),
+        }
+    }
+    if start < text.len() {
+        pieces.push(Piece::Text(&text[start..]));
+    }
+    pieces
 }
 
 /// True when every key and modifier of the action exists on Linux.
@@ -809,6 +910,11 @@ impl<B: Backend> DesktopProvider for LinuxProvider<B> {
                 Permission::ScreenCastPortal,
             ));
         }
+        let refused_in_password = match action {
+            DesktopAction::TypeText { .. } => true,
+            DesktopAction::KeyPress { combo } => !leaves_field(combo.key),
+            _ => false,
+        };
         if action.uses_input() {
             if !self.backend.input_granted() {
                 return Err(ProviderError::OsPermissionMissing(
@@ -831,6 +937,9 @@ impl<B: Backend> DesktopProvider for LinuxProvider<B> {
             };
             if keyboard && self.backend.keyboard_grabbed() && !safe_grab() {
                 return Err(ProviderError::SecureInput);
+            }
+            if refused_in_password {
+                self.preflight_password()?;
             }
         }
         Ok(())
@@ -907,14 +1016,18 @@ impl<B: Backend> DesktopProvider for LinuxProvider<B> {
                 if !focus.allows_app(app, self.constrained_app(focus).as_ref()) {
                     return Err(ProviderError::TargetGone);
                 }
+                let from = self.focus_before();
                 self.backend.open_app(app)?;
+                self.focus_may_move(from, None);
                 ActionOutput::Done
             }
             DesktopAction::FocusApp { app } => {
                 if !focus.allows_app(app, self.constrained_app(focus).as_ref()) {
                     return Err(ProviderError::TargetGone);
                 }
+                let from = self.focus_before();
                 self.backend.activate_app(app)?;
+                self.focus_may_move(from, None);
                 ActionOutput::Done
             }
             DesktopAction::FocusWindow { window } => {
@@ -922,7 +1035,9 @@ impl<B: Backend> DesktopProvider for LinuxProvider<B> {
                 if !focus.allows(Some(&w)) {
                     return Err(ProviderError::TargetGone);
                 }
+                let from = self.focus_before();
                 self.backend.raise_window(&w)?;
+                self.focus_may_move(from, None);
                 ActionOutput::Done
             }
         })
@@ -1062,11 +1177,15 @@ impl<B: Backend> Drag for Dragging<'_, B> {
         // With the button held, a stop or the person taking over releases it wherever the
         // pointer has got to, and a drop there is input to what lies under it: under a
         // constraint, nothing but what it allows may be on the path.
-        if *self.focus != FocusConstraint::Device {
-            for at in drag_path(from, self.to, DRAG_STEPS) {
-                p.point_ok(self.focus, at)?;
+        let guard_path = |p: &LinuxProvider<B>, focus: &FocusConstraint, to| {
+            if *focus == FocusConstraint::Device {
+                return Ok(());
             }
-        }
+            drag_path(from, to, DRAG_STEPS)
+                .into_iter()
+                .try_for_each(|at| p.point_ok(focus, at))
+        };
+        guard_path(p, self.focus, self.to)?;
         p.send(
             InputEvent::PointerMove { at: from },
             at_from,
@@ -1076,7 +1195,14 @@ impl<B: Backend> Drag for Dragging<'_, B> {
         let down = InputEvent::ButtonDown {
             button: MouseButton::Left,
         };
-        p.send(down, at_from, self.focus, &mut self.progress)
+        let target = p.click_target(from);
+        // The program may have taken long to answer: a window may have come up meanwhile.
+        if let Err(reason) = guard_path(p, self.focus, self.to) {
+            return Err(p.abort(&self.progress, reason));
+        }
+        p.send(down, at_from, self.focus, &mut self.progress)?;
+        p.clicked(target);
+        Ok(())
     }
 
     fn pause(&mut self) {
