@@ -384,3 +384,10 @@ Refs #583. 2027-01-01: **no physical computer**, and no gate or slice status abo
 - Linux (X11 and Wayland) does not check typed keys for password fields, before or after this change.
 - **NOT TESTED**: a physical computer, a real Gateway.
 
+## #212 shared composer, local media and #214 L0 (partial)
+
+Base dev 61fcc15. Linux Chromium 154 with synthetic microphone, English component harness, 390/768/1024/1440 px. Recorded WebM, stopped, played, confirmed and detached at all widths. Ogg and WebM play/seek, video PiP and Escape cleanup at 390px. Local Worker with real response headers passed capture, mute and resume. The L0 loopback probe then failed with no ICE candidate. No provider, external media or real calls. Physical audio devices, signed desktop WebViews, Safari and authenticated staging remain unverified.
+
+- app-core `vitest run voice-note attachments.test composer-references room.test media-preview sent-files sent-image-preview composer-format composer-paste` passed 265. Includes a verified fixture composer upload, explicit Send and sign-out during recording.
+- web-worker `vitest run handler.test chat-media.test chat-file.test` passed 732. TypeScript passed in app-core, desktop, web and web-worker. Both Vite builds, service worker and no-test-catalog checks, staging Worker dry run, Tauri config schema and plist parsing passed.
+- No release gate change. See docs/MULTIMODAL-LIVE-WORKSPACE.md for boundaries and the L0 probe.

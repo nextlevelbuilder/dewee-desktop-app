@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Record a voice note for you to review before uploading it to the conversation.</string>
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>Dewee shares your screen with an agent only when you allow it to use your computer.</string>
 </dict>

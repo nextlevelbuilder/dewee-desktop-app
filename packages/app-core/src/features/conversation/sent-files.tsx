@@ -6,11 +6,11 @@ import { formatBytes } from "../start/build-info";
 import { DeliveredImage, useDeliveredRead } from "./delivered-image";
 import { ImageMosaic, type MosaicImage } from "./image-mosaic";
 import { isPreviewableImage, localPreview, PREVIEW_PART } from "./local-image-previews";
+import { LocalFileDialog } from "./local-player";
 import { OwnFileOpening, useFileOpen } from "./markdown-text";
 import { mediaMessages } from "./media-messages";
 import { convMessages } from "./messages";
 import { SentImagePreview } from "./sent-image-preview";
-import { TextPreviewDialog } from "./text-preview";
 import type { ChatMessage } from "./types";
 import { useVerifiedKey } from "./verified-key";
 
@@ -109,7 +109,7 @@ export function SentFileChips({ files }: { files: SentFile[] }) {
   /** Files whose image did not decode: shown as a chip that says so. */
   const [broken, setBroken] = useState<ReadonlySet<number>>(() => new Set());
   const readImage = useDeliveredRead(scope);
-  /** The text file whose preview is open. */
+  /** The local file whose preview is open. */
   const [reading, setReading] = useState<number>();
   if (!files.length) return null;
   const kindOf = (f: SentFile) => (f.kind ? t(KIND_LABEL[f.kind]) : t("sharedFile"));
@@ -203,7 +203,7 @@ export function SentFileChips({ files }: { files: SentFile[] }) {
                   {chip}
                 </button>
                 {reading === i && (
-                  <TextPreviewDialog
+                  <LocalFileDialog
                     blob={blob}
                     name={label}
                     details={detailsOf(f)}

@@ -169,6 +169,7 @@ export function ConversationView({
   agentName,
   names,
   agents,
+  referenceAgents,
   apps,
   onOpenApp,
   onOpenThread,
@@ -188,6 +189,7 @@ export function ConversationView({
   agentName: string;
   names: string[];
   agents?: ComposerItem[];
+  referenceAgents?: ComposerItem[];
   apps?: ComposerItem[];
   onOpenApp?(appId: string): void;
   onOpenThread?(threadId: string): void;
@@ -283,6 +285,7 @@ export function ConversationView({
               running={isRunActive(model.run)}
               onStop={model.stop}
               agents={agents}
+              referenceAgents={referenceAgents}
               apps={apps}
               onOpenApp={onOpenApp}
               minimal={minimal}

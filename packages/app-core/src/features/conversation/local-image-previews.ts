@@ -2,7 +2,7 @@ import { isTextPreviewable } from "./text-preview-files";
 import { keepUntilSignOut } from "./verified-key";
 
 /**
- * The bytes of images and text files a person sent from this device, kept so their message can
+ * The bytes of images, audio, video and text files a person sent from this device, kept so their message can
  * show a preview. The server keeps no readable copy of an uploaded file for a
  * client (history lists only its name, type, kind and size), so a preview is possible only
  * while this device still holds the file it sent: memory only, never written to storage, and
@@ -29,11 +29,18 @@ export function isPreviewableImage(type: string | undefined): boolean {
   return !!type && PREVIEWABLE.has(type.toLowerCase());
 }
 
-/** True when this app has a preview for `file`: a passive raster image, or text. */
+/** Only local container types. Playlist formats can reference other resources. */
+export function isPlayable(type: string): boolean {
+  return /^(audio\/(?:mpeg|mp4|ogg|webm|wav|x-wav|x-m4a|aac|flac)|video\/(?:mp4|webm|ogg|quicktime))$/i.test(
+    type.split(";")[0]?.trim() ?? "",
+  );
+}
+
+/** True when this app has a preview for `file`. */
 export function isPreviewable(file: Blob): boolean {
   const name = typeof File !== "undefined" && file instanceof File ? file.name : "";
   // An SVG is an image to the person, not text to read: it stays a chip.
-  return isPreviewableImage(file.type) || (!file.type.startsWith("image/") && isTextPreviewable(name, file.type));
+  return isPlayable(file.type) || isPreviewableImage(file.type) || (!file.type.startsWith("image/") && isTextPreviewable(name, file.type));
 }
 
 /**

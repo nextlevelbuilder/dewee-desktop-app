@@ -83,6 +83,8 @@ describe("static assets", () => {
       // Self-hosted fonts and no inline styles: nothing outside this origin, nothing inline.
       expect(csp).toContain("style-src 'self';");
       expect(csp).toContain("font-src 'self';");
+      expect(csp).toContain("media-src blob:;");
+      expect(res.headers.get("permissions-policy")).toContain("camera=(), microphone=(self)");
       expect(csp).not.toMatch(/unsafe-inline|unsafe-eval|https:\/\//);
       expect(res.headers.get("strict-transport-security")).toMatch(/^max-age=\d+/);
       expect(res.headers.get("referrer-policy")).toBe("strict-origin-when-cross-origin");
