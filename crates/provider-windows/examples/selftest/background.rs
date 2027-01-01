@@ -7,13 +7,58 @@ use super::*;
 use dewee_desktop_control::{DesktopProvider, ElementRole, ElementView};
 use dewee_provider_windows::win::{
     background as fixture, control_checked, control_text, desktop_sample, foreground_lock_timeout,
-    post, set_foreground_lock_timeout,
+    post, set_foreground_lock_timeout, window_label, DesktopSample,
 };
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 
 /// The copy of this program that is the background application.
 pub(super) const APP: &str = "dewee-bg-fixture.exe";
+
+/// How long the desktop must have stayed the same before it is what a step is judged
+/// against.
+const AT_REST: Duration = Duration::from_millis(300);
+
+/// The desktop once it has come to rest with `window` in front and the keyboard on one of
+/// its controls. A window brought forward hands the keyboard to a control only when its own
+/// thread gets to the message, which on a busy runner can be after the call that raised it
+/// returned: a sample taken before that would not be the desktop the step leaves alone.
+fn at_rest(window: u32) -> Result<DesktopSample, String> {
+    let from = Instant::now();
+    let mut last = desktop_sample();
+    let mut since = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(25));
+        let now = desktop_sample();
+        if now != last {
+            (last, since) = (now, Instant::now());
+        }
+        let held = now.foreground == window && now.focus != 0 && now.focus != window;
+        if held && since.elapsed() >= AT_REST {
+            return Ok(now);
+        }
+        if from.elapsed() > Duration::from_secs(10) {
+            return Err(format!(
+                "the desktop did not come to rest on the person's window {window}: {}",
+                shown(now)
+            ));
+        }
+    }
+}
+
+/// A sample with its windows named.
+fn shown(sample: DesktopSample) -> String {
+    format!(
+        "{sample:?}, in front {}, keyboard in {}",
+        window_label(sample.foreground),
+        window_label(sample.focus)
+    )
+}
+
+/// What a step changed of the desktop it had to leave alone.
+fn changed(before: DesktopSample, after: DesktopSample) -> String {
+    format!("{} -> {}", shown(before), shown(after))
+}
 
 /// The background fixture's process.
 pub(super) struct Second {
@@ -151,7 +196,7 @@ impl Runner {
         element: &ElementView,
         value: Option<&str>,
     ) -> Result<u128, String> {
-        let before = desktop_sample();
+        let before = at_rest(self.fixture.handle())?;
         let started = Instant::now();
         let result = self.act(scope, action, element, value);
         let took = started.elapsed().as_millis();
@@ -160,15 +205,16 @@ impl Runner {
         result.map_err(|e| format!("{action} on {:?}: {}", element.name, describe(e)))?;
         if before != after {
             return Err(format!(
-                "{action} on {:?} changed the desktop: {before:?} -> {after:?}",
-                element.name
+                "{action} on {:?} changed the desktop: {}",
+                element.name,
+                changed(before, after)
             ));
         }
         Ok(took)
     }
 
     fn background_find(&mut self, app: &Scope) -> Step {
-        let before = desktop_sample();
+        let before = at_rest(self.fixture.handle())?;
         let started = Instant::now();
         let elements = self.elements(app, json!({}))?;
         let took = started.elapsed().as_millis();
@@ -233,7 +279,8 @@ impl Runner {
             missing.is_empty() && after == before,
             format!("{} elements in {took} ms", elements.len()),
             format!(
-                "missing or wrong: {missing:?}; desktop around the read: {before:?} -> {after:?}"
+                "missing or wrong: {missing:?}; desktop around the read: {}",
+                changed(before, after)
             ),
         )
     }
