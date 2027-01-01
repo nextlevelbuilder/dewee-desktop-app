@@ -1,5 +1,5 @@
-//! Typing and password fields: text, keys that carry text and paste are sent only where the
-//! accessibility bus shows no password field has the keyboard focus, over an in-memory bus
+//! Typing and password fields: text, and every key but Tab and Escape, are sent only where
+//! the accessibility bus shows no password field has the keyboard focus, over an in-memory bus
 //! and backend whose programs answer late, not at all, or as web engines do.
 
 use super::*;
@@ -185,7 +185,7 @@ fn a_focus_the_program_moves_between_two_pieces_of_text_is_seen() {
 }
 
 #[test]
-fn keys_that_carry_text_and_paste_are_refused_in_a_password_field() {
+fn only_tab_and_escape_are_pressed_in_a_password_field() {
     let login = Login::new();
     login.focus(&login.password);
     for combo in [
@@ -196,6 +196,18 @@ fn keys_that_carry_text_and_paste_are_refused_in_a_password_field() {
         &["enter"],
         &["ctrl", "v"],
         &["cmd", "shift", "v"],
+        // What edits, copies or fills the field.
+        &["backspace"],
+        &["delete"],
+        &["shift", "delete"],
+        &["ctrl", "a"],
+        &["ctrl", "c"],
+        &["ctrl", "x"],
+        &["ctrl", "z"],
+        &["left"],
+        &["down"],
+        &["shift", "home"],
+        &["f5"],
     ] {
         let mut p = login.provider();
         let r = p.perform(&key(combo), &[], &on_app(FIXTURE));
@@ -207,14 +219,13 @@ fn keys_that_carry_text_and_paste_are_refused_in_a_password_field() {
             "{combo:?}"
         );
     }
-    // Keys that put no text in, and shortcuts other than paste, go through.
+    // The keys that leave the field go through, and modifiers on their own.
     for combo in [
         &["tab"][..],
         &["shift", "tab"],
+        &["ctrl", "tab"],
         &["escape"],
-        &["backspace"],
-        &["left"],
-        &["ctrl", "a"],
+        &["shift"],
     ] {
         let mut p = login.provider();
         assert_eq!(p.preflight(&key(combo)), Ok(()), "{combo:?}");
@@ -448,6 +459,23 @@ fn a_middle_click_never_pastes_into_a_password_field() {
     assert_eq!(r, Err(ProviderError::SecureInput));
     assert!(p.backend.posted.is_empty());
     p.perform(&middle, &[ALSO_IN_FIXTURE], &on_app(FIXTURE))
+        .unwrap();
+}
+
+#[test]
+fn a_middle_click_on_wayland_pastes_nowhere_that_cannot_be_told() {
+    let middle = click(Button::Middle, 1, vec![]);
+    let mut p = wayland();
+    p.backend.a11y = Some(Login::new().bus);
+    let r = p.perform(&middle, &[IN_FIXTURE], &FocusConstraint::Device);
+    assert_eq!(r, Err(ProviderError::SecureInput));
+    assert!(p.backend.posted.is_empty());
+    // Other buttons go through, and so does this one where no program can be asked.
+    let left = click(Button::Left, 1, vec![]);
+    p.perform(&left, &[IN_FIXTURE], &FocusConstraint::Device)
+        .unwrap();
+    p.backend.a11y = None;
+    p.perform(&middle, &[IN_FIXTURE], &FocusConstraint::Device)
         .unwrap();
 }
 

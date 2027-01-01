@@ -16,10 +16,10 @@
 //! - The background element actions work through the accessibility bus (AT-SPI2), on X11,
 //!   Wayland and the virtual screen alike, without the focus, the pointer, the keyboard or
 //!   the clipboard (`elements`).
-//! - Text, keys that carry text and paste are not sent while the accessibility bus shows a
-//!   password field with the keyboard focus, on X11, Wayland and the virtual screen. A
-//!   program that publishes nothing there is typed into; one that publishes a tree and does
-//!   not answer is refused.
+//! - Nothing is typed, and no key but Tab and Escape is pressed, while the accessibility bus
+//!   shows a password field with the keyboard focus, on X11, Wayland and the virtual screen.
+//!   A program that publishes nothing there is typed into; one that publishes a tree and
+//!   does not answer is refused.
 //! - Input needs the stop hotkey (Ctrl+Alt+Super+Period; on Wayland bound through the
 //!   GlobalShortcuts portal, and active there only while the compositor reports a
 //!   trigger for it): without it every input action is refused as

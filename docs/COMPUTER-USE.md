@@ -110,7 +110,7 @@ Owner test on the macOS, Linux and Windows beta, against staging:
 
 ## Typing and password fields
 
-Text and keys are not sent into a password field. The check asks what has focus, and a program answers when it gets to it: a browser may go on reporting the field it has just left. So the check is repeated before every key and every piece of text (at most 20 UTF-16 units), and input that can move the focus is given time to show.
+Text and keys are not sent into a password field; on Linux only Tab and Escape are, to leave it. The check asks what has focus, and a program answers when it gets to it: a browser may go on reporting the field it has just left. So the check is repeated before every key and every piece of text (at most 20 UTF-16 units), and input that can move the focus is given time to show.
 
 **Windows.** The provider reads the focused element from UI Automation (and the password style of a Win32 edit control), and sends nothing unless that element has the keyboard focus, can be told apart from others and says it takes no password.
 
@@ -124,11 +124,11 @@ The price: a Tab or Enter that leaves the focus in a single-line field ends the 
 
 **macOS.** The provider refuses keys while secure keyboard entry is on, which a program turns on when its password field has focus. It waits 150 ms after a Tab or Return within a text, and at the end of typing, a key, a click, a drag or bringing something forward, and 5 ms between two pieces of text. macOS does not tell it which field took the focus.
 
-**Linux (X11, Wayland and the virtual screen).** The provider asks the accessibility bus (AT-SPI2) what has the keyboard focus. A field is a password field when its role says so, when a web engine reports the input type `password`, or when it was one earlier and now shows its text. Into such a field nothing is typed, no character, Space or Enter is pressed and nothing is pasted with Ctrl+V; Tab, Escape, the arrows, Backspace, Delete and other shortcuts still go through, so the agent can leave the field. A middle click, which pastes the selection, is refused on one (X11).
+**Linux (X11, Wayland and the virtual screen).** The provider asks the accessibility bus (AT-SPI2) what has the keyboard focus. A field is a password field when its role says so, when a web engine reports the input type `password`, or when it was one earlier and now shows its text. Into such a field nothing is typed, and no key or shortcut is pressed but Tab and Escape, alone or with modifiers, so the agent can leave the field: any other could submit it, edit it (Backspace, Delete), copy it (select all, copy, cut) or open a list of what to fill it with (the arrows). Modifiers pressed on their own go through. Windows and macOS refuse every key there, Tab and Escape too. A middle click, which pastes the selection, is refused on a password field; Wayland says nothing about what is at a point, so there every middle click is refused while the session has an accessibility bus.
 
 - On X11 the application asked is the one whose window has the keyboard. On Wayland, and for an X window that names no owner, every application is asked, and the windows marked active count.
 - The waits after a click, drag, window switch, key, typed text, Tab or Enter are those of Windows above, and so is the 5 s hold after a Tab or Enter that is not seen to move the focus. A field takes the key as text when it is a terminal, or a field of several lines for Enter, and for Tab only one outside a web page.
-- On X11, a click on a password field holds back text, Enter and paste for that window until a later click elsewhere in it is seen to move the focus, or the person uses the mouse or keyboard. Where the application publishes a tree and does not answer what is at the point, the hold ends by itself after 5 s and a middle click is refused. The hold needs an application that can say what is at a point (GTK 3 and Chromium can; GTK 4 cannot).
+- On X11, a click on a password field holds back text and every key but Tab and Escape for that window until a later click elsewhere in it is seen to move the focus, or the person uses the mouse or keyboard. Where the application publishes a tree and does not answer what is at the point, the hold ends by itself after 5 s and a middle click is refused. The hold, and the refusal of a middle click, need an application that can say what is at a point (GTK 3 and Chromium can; GTK 4 cannot, so a middle click on its password entry pastes there).
 - A click or drag asks what is at its point with nothing pressed, and looks again for a stop, the person and what lies on a drag's way before a button goes down.
 - A program that publishes an accessibility tree and does not say what has the focus (an error, or no answer within 150 ms a call for about a second) is refused `secure_input`. One call to it is not waited for longer than that, so a stop ends the wait.
 
@@ -140,8 +140,8 @@ The price: a Tab or Enter that leaves the focus in a single-line field ends the 
 - A program that moves the focus by itself while text is arriving (a form that advances from field to field) receives what is already on its way in whichever field has the focus when it reads it. The check before a piece sees only a move already made and reported, and nothing tells the provider that a program has read what was sent.
 - Focus can move between a check and the event that follows it.
 - In a field that takes Enter as text, a program that answers Enter by moving to a password field is caught only if it reports the move within 1 s.
-- A password field a program does not mark as one, including a password prompt in a terminal, looks like any other field. On Linux this includes a GTK 4 plain entry set to hide its text (GTK 4 marks its password entry only).
-- Text pasted or dropped through a program's own menu, or by dragging a selection, is not checked.
+- A password field a program does not mark as one, including a password prompt in a terminal, looks like any other field. On Linux this includes a GTK 4 plain entry set to hide its text: GTK 4 marks its password entry only, and GTK 4.14 publishes the hidden entry with the role, states and attributes of an ordinary one, so nothing tells them apart. It also publishes that entry's text unmasked, so the element actions read it as any other field's.
+- What a click does through a program's own menu or buttons (paste, cut, delete, reveal), and a selection dragged onto a field, is not checked.
 - Linux: a page too large for its browser to search within 150 ms is refused; a web view that does not publish its page is typed into as a program that publishes nothing is.
 
 ## Broker IPC: pause, stop one grant, takeover, certificate pins

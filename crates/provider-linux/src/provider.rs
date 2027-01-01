@@ -4,7 +4,7 @@
 mod background;
 mod focus;
 
-use focus::{enters_text, Focus, Place};
+use focus::{leaves_field, Focus, Place};
 
 use crate::backend::{Backend, CaptureRequest, Hit, InputEvent, Keysym, MouseButton, SessionKind};
 use crate::elements::{window_app, Secure};
@@ -58,10 +58,10 @@ const ELEMENT_LANES: usize = 2;
 /// a window whose owner cannot be identified is refused. On Wayland neither focus nor
 /// windows can be read, so input is allowed only on the whole computer.
 ///
-/// Text, keys that carry text and paste are not sent while the accessibility bus shows a
-/// password field with the keyboard focus; it is asked again before every piece of text and
-/// after input that can move the focus. A program that publishes nothing there is typed
-/// into.
+/// Nothing is typed, and no key but Tab and Escape is pressed, while the accessibility bus
+/// shows a password field with the keyboard focus; it is asked again before every piece of
+/// text and after input that can move the focus. A program that publishes nothing there is
+/// typed into.
 ///
 /// Input needs the stop hotkey: without it every input action is refused as
 /// `unsupported_environment`. A stop of the lane given to [`LinuxProvider::interrupt_on`]
@@ -528,7 +528,7 @@ impl<B: Backend> LinuxProvider<B> {
         key: Option<Key>,
         focus: &FocusConstraint,
     ) -> Result<(), ProviderError> {
-        let text = enters_text(modifiers, key);
+        let guarded = !leaves_field(key);
         let key = match key {
             Some(k) => Some(keys::key(k).ok_or(ProviderError::UnsupportedAction)?),
             None => None,
@@ -536,14 +536,15 @@ impl<B: Backend> LinuxProvider<B> {
         let mut progress = self.start(focus)?;
         self.focus.stayed.clear();
         // Checked before a modifier is held, and again before the key.
-        if text {
+        if guarded {
             self.guard_text(focus, &mut progress, false)?;
         }
         let held = self.press_modifiers(modifiers, Check::Keys, focus, &mut progress)?;
-        if text {
+        if guarded {
             self.guard_text(focus, &mut progress, false)?;
         }
-        let from = self.focus_before();
+        // Where the check just made found the focus; asked only where none was made.
+        let from = progress.into.take().or_else(|| self.focus_before());
         if let Some(key) = key {
             let check = Some(Check::Keys);
             self.send(InputEvent::KeyDown { key }, check, focus, &mut progress)?;
@@ -568,7 +569,8 @@ impl<B: Backend> LinuxProvider<B> {
     ) -> Result<(), ProviderError> {
         let button = mouse_button(button);
         let mut progress = self.start(focus)?;
-        // A middle click pastes the selection where it lands.
+        // A middle click pastes the selection where it lands, so what is there must be
+        // known to take no password: on Wayland it cannot be.
         if button == MouseButton::Middle && self.click_target(at).password != Some(false) {
             return Err(self.abort(&progress, ProviderError::SecureInput));
         }
@@ -908,9 +910,9 @@ impl<B: Backend> DesktopProvider for LinuxProvider<B> {
                 Permission::ScreenCastPortal,
             ));
         }
-        let puts_text = match action {
+        let refused_in_password = match action {
             DesktopAction::TypeText { .. } => true,
-            DesktopAction::KeyPress { combo } => enters_text(&combo.modifiers, combo.key),
+            DesktopAction::KeyPress { combo } => !leaves_field(combo.key),
             _ => false,
         };
         if action.uses_input() {
@@ -936,7 +938,7 @@ impl<B: Backend> DesktopProvider for LinuxProvider<B> {
             if keyboard && self.backend.keyboard_grabbed() && !safe_grab() {
                 return Err(ProviderError::SecureInput);
             }
-            if puts_text {
+            if refused_in_password {
                 self.preflight_password()?;
             }
         }

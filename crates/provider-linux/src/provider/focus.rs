@@ -1,5 +1,5 @@
-//! When text and keys that put text somewhere may be sent: never while the accessibility
-//! bus shows a password field with the keyboard focus.
+//! When text and keys may be sent: never while the accessibility bus shows a password
+//! field with the keyboard focus, but for Tab and Escape, which only leave it.
 //!
 //! A program says what has focus when it gets to it, browsers often late, and until then it
 //! answers with where the focus was. So input that can move the focus is remembered, and
@@ -16,9 +16,7 @@ use crate::backend::{Backend, FocusBus, Hit, InputEvent, Keysym, SessionKind};
 use crate::focused::{Focused, Scope, Search, Unreadable};
 use crate::ids::window_owner;
 use crate::keys;
-use dewee_desktop_control::{
-    FocusConstraint, Key, Modifier, NamedKey, OsPoint, ProviderError, WindowId,
-};
+use dewee_desktop_control::{FocusConstraint, Key, NamedKey, OsPoint, ProviderError, WindowId};
 
 /// Pause after input that can move the focus, before the first ask where it is.
 pub(super) const FOCUS_SETTLE_MS: u64 = 100;
@@ -95,21 +93,14 @@ pub(super) struct Focus {
     pub(super) stayed: Vec<(Keysym, Place)>,
 }
 
-/// True for a key press that puts text where the focus is, or submits it: a character,
-/// Space, Enter, or paste.
-pub(super) fn enters_text(modifiers: &[Modifier], key: Option<Key>) -> bool {
-    let shortcut = modifiers
-        .iter()
-        .any(|m| keys::modifier(*m).is_some_and(keys::is_shortcut_modifier));
-    let paste = modifiers
-        .iter()
-        .any(|m| matches!(m, Modifier::Cmd | Modifier::Ctrl));
-    match key {
-        Some(Key::Char(c)) => !shortcut || (paste && c.eq_ignore_ascii_case(&'v')),
-        Some(Key::Named(NamedKey::Space)) => !shortcut,
-        Some(Key::Named(NamedKey::Enter)) => true,
-        _ => false,
-    }
+/// True for a key press that is sent even into a password field: Tab and Escape, alone or
+/// with modifiers, which only leave it, and modifiers on their own. Any other key can put
+/// text in, submit, edit or copy the field, or open a list of what to fill it with.
+pub(super) fn leaves_field(key: Option<Key>) -> bool {
+    matches!(
+        key,
+        None | Some(Key::Named(NamedKey::Tab | NamedKey::Escape))
+    )
 }
 
 impl<B: Backend> LinuxProvider<B> {
@@ -191,10 +182,13 @@ impl<B: Backend> LinuxProvider<B> {
     }
 
     /// What a click at `at` is about to land on, asked before it is sent: after it, a page
-    /// may have put something else there. On Wayland nothing says what is at a point.
+    /// may have put something else there.
     pub(super) fn click_target(&self, at: OsPoint) -> ClickTarget {
         let mut window = None;
-        let mut password = Some(false);
+        // Wayland says nothing about what is at a point: where programs can be asked at
+        // all, it cannot be told. No window is known either, so this holds nothing back.
+        let unknown = self.backend.session() == SessionKind::Wayland && self.can_ask();
+        let mut password = (!unknown).then_some(false);
         if self.backend.session() == SessionKind::X11 && self.can_ask() {
             if let Hit::Window(w) = self.backend.window_at(at) {
                 if let (Some(owner), Some(app)) = (window_owner(&w.id), w.app) {
@@ -382,8 +376,8 @@ impl<B: Backend> LinuxProvider<B> {
         allowed.map_err(|reason| self.abort(progress, reason))
     }
 
-    /// Before keys that put text somewhere, and before each piece of text: the focus has
-    /// settled and the element that has it takes no password. Where a program that
+    /// Before a key that does more than leave a field, and before each piece of text: the
+    /// focus has settled and the element that has it takes no password. Where a program that
     /// publishes a tree cannot say, the input is refused as into a password field.
     pub(super) fn guard_text(
         &mut self,
@@ -435,9 +429,9 @@ impl<B: Backend> LinuxProvider<B> {
         }
     }
 
-    /// Before an action that puts text somewhere starts: no password field has the focus,
-    /// waiting for the focused program to say so. Every key and piece of text is checked
-    /// again as it goes.
+    /// Before an action that types, or presses such a key, starts: no password field has
+    /// the focus, waiting for the focused program to say so. Every key and piece of text is
+    /// checked again as it goes.
     pub(super) fn preflight_password(&mut self) -> Result<(), ProviderError> {
         let deadline = self.backend.now_ms() + ANSWER_LIMIT_MS;
         loop {

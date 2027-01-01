@@ -169,13 +169,25 @@ fn steps(report: &mut Report, l: &mut Login) {
             text: "pasted".into(),
         };
         wanted(l.t.act(&l.app, &clip, &[]), Ok(()))?;
-        for combo in [&["a"][..], &["space"], &["enter"], &["ctrl", "v"]] {
+        for combo in [
+            &["a"][..],
+            &["space"],
+            &["enter"],
+            &["ctrl", "v"],
+            &["backspace"],
+            &["delete"],
+            &["ctrl", "a"],
+            &["ctrl", "c"],
+            &["ctrl", "x"],
+            &["left"],
+        ] {
             wanted(l.t.key(&l.app, combo), REFUSED).map_err(|e| format!("{combo:?}: {e}"))?;
         }
         l.holds("", "", "")?;
-        Ok("a, space, enter and ctrl+v refused".into())
+        wanted(l.t.key(&l.app, &["escape"]), Ok(()))?;
+        Ok("text, editing and copy keys refused; escape sent".into())
     };
-    report.check("keys with text and paste in a password field", step(l));
+    report.check("keys in a password field", step(l));
 
     let step = |l: &mut Login| {
         l.reset("user")?;

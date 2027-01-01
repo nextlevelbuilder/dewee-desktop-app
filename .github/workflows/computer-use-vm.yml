@@ -119,7 +119,7 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- sh -c
           'openbox >/dev/null 2>&1 & sleep 2;
           exec target/debug/examples/selftest-linux'
-      # Text, keys and paste against the password fields of GTK windows and of a Chrome page,
+      # Typed text, keys and paste against the password fields of GTK windows and of a Chrome page,
       # read over the session's accessibility bus: nothing may reach them, a program that
       # stops answering is not typed into, and the stop ends the wait on it.
       - name: Typed input and password fields over AT-SPI under openbox
