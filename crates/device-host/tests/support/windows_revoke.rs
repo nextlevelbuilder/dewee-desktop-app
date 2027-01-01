@@ -84,6 +84,29 @@ fn cells(samples: &[f64]) -> String {
     format!("{} / {} / {}", cell(50.0), cell(95.0), cell(100.0))
 }
 
+/// How long this system takes to end a wait as short as the relay's while a command runs:
+/// a read of a silent socket with the relay's time-out, which is when the relay next looks
+/// for a queued answer, and a sleep of the same length. p50 / p95 / max, ms.
+fn waits() -> (String, String) {
+    let wait = RelayOptions::default().poll_running;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let mut silent = std::net::TcpStream::connect(listener.local_addr().expect("its address"))
+        .expect("a loopback connection");
+    let _other = listener.accept().expect("the other end");
+    silent.set_read_timeout(Some(wait)).expect("a time-out");
+    let (mut reads, mut sleeps) = (Vec::new(), Vec::new());
+    for _ in 0..40 {
+        let from = Instant::now();
+        let read = std::io::Read::read(&mut silent, &mut [0u8; 1]);
+        assert!(read.is_err(), "nothing was sent: {read:?}");
+        reads.push(from.elapsed().as_secs_f64() * 1e3);
+        let from = Instant::now();
+        std::thread::sleep(wait);
+        sleeps.push(from.elapsed().as_secs_f64() * 1e3);
+    }
+    (cells(&reads), cells(&sleeps))
+}
+
 /// Set on a process of this test binary that only keeps a processor busy.
 const BURN: &str = "DEWEE_REVOKE_BURN";
 
@@ -382,12 +405,20 @@ impl Drive {
              Host told to this test seeing it | Longest between two looks of this test |\n\
              |---|---|---|---|---|---|\n",
         );
+        let mut timers = String::from(
+            "\n| Load | A read that times out after the relay's wait | A sleep of that length |\n\
+             |---|---|---|\n",
+        );
         for loaded in [false, true] {
             let load = loaded.then(Load::start);
             let load_name = load.as_ref().map_or_else(
                 || "idle".to_owned(),
                 |l| format!("{} busy processes", l.0.len()),
             );
+            let (read, sleep) = waits();
+            let row = format!("| {load_name} | {read} | {sleep} |");
+            println!("revoke: waits {row}");
+            let _ = writeln!(timers, "{row}");
             for path in [Path::Gateway, Path::App] {
                 let mut case = Case::default();
                 for _ in 0..trials {
@@ -428,6 +459,7 @@ impl Drive {
             }
         }
         table.push_str(&parts);
+        table.push_str(&timers);
         println!("\n{table}");
         if let Ok(file) = std::env::var("DEWEE_SELFTEST_REPORT") {
             std::fs::write(file, &table).expect("the report is written");
