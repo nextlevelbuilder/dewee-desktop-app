@@ -416,3 +416,12 @@ Refs #580. 2027-01-01: **no physical computer**, and no gate or slice status abo
 - Cause: the wait for a focus move ended in `secure_input` when its asks and pauses ran past 1.05 s, though the element had never changed. Traced on `windows-latest` with 8 busy processes: one refusal in 1,800 trials, the element reported the same before and after and taking no password (run 53139661839).
 - A/B on `windows-latest` (run 53154839348, six jobs each), typing two letters after bringing the window forward, under a harsher load made for this run (12 high priority processes busy for part of the time, so the test is woken late): before the fix 482 of 4,659 typings refused (479 `focus_never_rested`, 3 for lack of an answer), with the fix 0 of 4,846. The load and the loop are not in the tree.
 - The same runs had `windows.focus` answered `busy` in both variants under that load, before any typing was tried. Those are not counted above, and their cause is **not proven**.
+
+## Computer Use: typing after a background element action (container tests only)
+
+2027-01-01: **no physical computer**, no virtual machine run of the new behaviour, and no gate or slice status above changes.
+
+- Cause, from the source: on Windows and Linux `elements.press` and `elements.set_value` recorded no possible focus move, and element lanes are providers of their own, so the provider that types knew nothing of them. macOS gave them no pause, unlike other input that can move the focus.
+- Before the change, 4 new tests on Windows and 4 on Linux (in-memory backends and accessibility bus) typed into a password field reported late, or did not wait; 1 on macOS passed preflight before secure input came on. All pass with it.
+- Windows also kept a UI Automation client that failed to be created, per thread, for as long as the broker ran. The test of the create-once seam failed with that behaviour and passes without it. That `CoCreateInstance` fails and later succeeds on a real Windows was **not reproduced**.
+

@@ -476,6 +476,7 @@ impl<B: Backend> WinProvider<B> {
         let front = self.in_front(app);
         self.may_act_on(app)?;
         let result = self.backend.press(&control, how);
+        self.element_acted();
         self.watch_activation(app, &control, &seen.node.name, front, result)
     }
 
@@ -503,6 +504,7 @@ impl<B: Backend> WinProvider<B> {
         let front = self.in_front(app);
         self.may_act_on(app)?;
         let result = self.backend.set_value(&control, &value);
+        self.element_acted();
         self.watch_activation(app, &control, &seen.node.name, front, result)
     }
 

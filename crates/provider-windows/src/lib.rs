@@ -38,6 +38,8 @@ mod backend;
 mod guard;
 mod image;
 mod keys;
+#[cfg(any(windows, test))]
+mod once;
 mod program;
 mod provider;
 mod state;

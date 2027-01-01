@@ -290,6 +290,14 @@ impl Backend for TestBackend {
             }
         }
         self.slept.set(self.slept.get() + self.ask_ms);
+        if let (Some(after), Some(at)) = (self.ui.password_reported_after_ms, self.ui.acted_at) {
+            if self.slept.get().saturating_sub(at) >= after {
+                return FocusReport {
+                    element: Some(900),
+                    password: Some(true),
+                };
+            }
+        }
         if let Some(report) = self.reports.borrow_mut().pop_front() {
             return report;
         }
@@ -426,6 +434,7 @@ impl Backend for TestBackend {
     }
     fn press(&mut self, control: &Control, how: Press) -> Result<(), ProviderError> {
         self.ui.pressed.push((control.handle, how));
+        self.ui.acted_at = Some(self.slept.get());
         if self.ui.activates {
             self.focused = Some(0);
         }
@@ -433,6 +442,7 @@ impl Backend for TestBackend {
     }
     fn set_value(&mut self, control: &Control, value: &str) -> Result<(), ProviderError> {
         self.ui.values.push((control.handle, value.to_owned()));
+        self.ui.acted_at = Some(self.slept.get());
         self.ui.act_error.take().map_or(Ok(()), Err)
     }
     fn person_recent(&self, _within_ms: u64) -> Option<PersonRecent> {

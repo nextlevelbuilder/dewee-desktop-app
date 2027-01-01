@@ -737,6 +737,39 @@ fn an_effect_is_reported_as_unknown_unless_it_is_seen_to_have_happened() {
 }
 
 #[test]
+fn the_command_after_a_press_or_a_new_value_sees_the_password_field_it_moved_to() {
+    for value in [false, true] {
+        for fault in [None, Some(AxFault::NoAnswer)] {
+            let mut t = FakeTree::new();
+            t.button(1, 2, "Save");
+            t.field(1, 3, "Title", "Draft");
+            let mut p = provider(t);
+            let found = find(&mut p);
+            tree(&mut p).effect_fault = fault;
+            // What the change opens turns secure keyboard entry on a moment later.
+            p.backend.secure_from = Some(p.backend.slept + 100);
+            let result = if value {
+                p.set_element_value(&app(), &named(&found, "Title").handle, "x")
+            } else {
+                p.press_element(&app(), &named(&found, "Save").handle)
+            };
+            assert_eq!(
+                result,
+                fault.map_or(Ok(()), |_| Err(ProviderError::FailedAfterStart))
+            );
+            let text = DesktopAction::TypeText {
+                text: "secret".into(),
+            };
+            assert_eq!(
+                p.preflight(&text),
+                Err(ProviderError::SecureInput),
+                "{value} {fault:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_search_is_bounded_and_says_when_it_left_elements_out() {
     let mut t = FakeTree::new();
     for i in 0..(elements::MAX_CHILDREN as AxNode + 5) {

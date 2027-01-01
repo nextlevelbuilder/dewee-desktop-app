@@ -41,6 +41,11 @@ pub(super) struct Ui {
     pub(super) cursor: Option<OsPoint>,
     pub(super) pressed: Vec<(u32, Press)>,
     pub(super) values: Vec<(u32, String)>,
+    /// A press or a new value opens a window whose password field takes the focus, which
+    /// the program says only this much waiting later.
+    pub(super) password_reported_after_ms: Option<u64>,
+    /// When the latest press or new value was made.
+    pub(super) acted_at: Option<u64>,
     pub(super) texts_read: RefCell<Vec<u32>>,
     /// What happens while an element is read, and whether it has.
     pub(super) during_read: Option<DuringRead>,
@@ -585,6 +590,86 @@ fn element_lanes_share_the_password_fields_and_the_controls_that_came_forward() 
         other.press_element(&app(), &apply),
         Err(ProviderError::UnsupportedAction)
     );
+}
+
+/// The two changes an element action makes.
+fn act(p: &mut WinProvider<TestBackend>, value: bool) -> Result<(), ProviderError> {
+    if value {
+        let name = handle(p, "Name");
+        p.set_element_value(&app(), &name, "Grace")
+    } else {
+        let apply = handle(p, "Apply");
+        p.press_element(&app(), &apply)
+    }
+}
+
+#[test]
+fn text_after_a_press_or_a_new_value_waits_for_a_password_field_reported_late() {
+    for value in [false, true] {
+        for action in [type_text("secret"), key(&["a"])] {
+            let mut p = background(|b| b.ui.password_reported_after_ms = Some(600));
+            act(&mut p, value).unwrap();
+            assert_eq!(
+                p.perform(&action, &[], &FocusConstraint::Device)
+                    .map(|_| ()),
+                Err(ProviderError::SecureInput),
+                "{value} {action:?}"
+            );
+            assert!(p.backend.sent.is_empty(), "{value} {action:?}");
+        }
+    }
+}
+
+#[test]
+fn an_unanswered_press_is_waited_for_as_well() {
+    let mut p = background(|b| {
+        b.ui.password_reported_after_ms = Some(600);
+        b.ui.act_error = Some(ProviderError::FailedAfterStart);
+    });
+    assert_eq!(act(&mut p, false), Err(ProviderError::FailedAfterStart));
+    assert_eq!(
+        p.perform(&type_text("secret"), &[], &FocusConstraint::Device),
+        Err(ProviderError::SecureInput)
+    );
+    assert!(p.backend.sent.is_empty());
+}
+
+#[test]
+fn a_press_that_opened_nothing_is_waited_for_once() {
+    let mut p = background(|_| {});
+    act(&mut p, false).unwrap();
+    let acted_at = p.backend.ui.acted_at.unwrap();
+    p.perform(&type_text("a"), &[], &FocusConstraint::Device)
+        .unwrap();
+    assert!(p.backend.slept.get() - acted_at >= FOCUS_MOVE_LIMIT_MS);
+    p.perform(
+        &DesktopAction::Wait { ms: 2_000 },
+        &[],
+        &FocusConstraint::Device,
+    )
+    .unwrap();
+    let before = p.backend.slept.get();
+    p.perform(&type_text("b"), &[], &FocusConstraint::Device)
+        .unwrap();
+    assert!(p.backend.slept.get() - before < FOCUS_MOVE_LIMIT_MS);
+    assert_eq!(typed(&p), "ab");
+}
+
+#[test]
+fn what_an_element_lane_presses_is_waited_for_by_the_provider_that_types() {
+    let mut p = background(|b| b.lane_controls = Some(form));
+    let apply = handle(&mut p, "Apply");
+    let lanes = p.element_lanes().unwrap();
+    let mut other = (lanes.factory)(Arc::new(StopLane::new())).unwrap();
+    other.press_element(&app(), &apply).unwrap();
+    // What the lane pressed opened it, as the program says to the provider that types.
+    p.backend.ui.password_reported_after_ms = Some(600);
+    p.backend.ui.acted_at = Some(p.backend.slept.get());
+    assert_eq!(
+        p.perform(&type_text("secret"), &[], &FocusConstraint::Device),
+        Err(ProviderError::SecureInput)
+    );
+    assert!(p.backend.sent.is_empty());
 }
 
 #[test]

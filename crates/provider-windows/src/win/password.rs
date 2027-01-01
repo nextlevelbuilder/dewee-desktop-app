@@ -3,6 +3,7 @@
 
 use crate::backend::{password_verdict, FocusReport};
 use crate::keys;
+use crate::once::made_once;
 use dewee_desktop_control::OsPoint;
 use std::cell::OnceCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -50,8 +51,7 @@ fn client() -> Option<ManuallyDrop<IUIAutomation2>> {
 thread_local! {
     /// COM objects stay on the thread that made them. Never released: a thread left behind
     /// by a stop ends later by itself, and a COM call as a thread ends can deadlock.
-    static AUTOMATION: OnceCell<Option<ManuallyDrop<IUIAutomation2>>> =
-        const { OnceCell::new() };
+    static AUTOMATION: OnceCell<ManuallyDrop<IUIAutomation2>> = const { OnceCell::new() };
 }
 
 /// The Win32 edit control with keyboard focus, and its window style.
@@ -84,7 +84,7 @@ pub(super) fn report() -> FocusReport {
     let hidden = edit_hides_text();
     let mut report = AUTOMATION
         .with(|cell| {
-            let automation = cell.get_or_init(client).as_deref()?;
+            let automation = made_once(cell, client)?;
             // SAFETY: calls on a live COM object of this thread; each returns an error instead
             // of an element or property it cannot give.
             unsafe {
@@ -161,7 +161,7 @@ pub(super) fn keeps_focus(vk: u16) -> bool {
         return true;
     }
     AUTOMATION.with(|cell| {
-        let Some(automation) = cell.get_or_init(client).as_deref() else {
+        let Some(automation) = made_once(cell, client) else {
             return false;
         };
         // SAFETY: calls on a live COM object of this thread; each returns an error instead
@@ -198,7 +198,7 @@ pub(super) fn at(at: OsPoint) -> Option<bool> {
         y: at.y.floor() as i32,
     };
     AUTOMATION.with(|cell| {
-        let automation = cell.get_or_init(client).as_deref()?;
+        let automation = made_once(cell, client)?;
         // SAFETY: calls on a live COM object of this thread; each returns an error instead
         // of an element or property it cannot give.
         unsafe {

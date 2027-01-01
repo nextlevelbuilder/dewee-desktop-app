@@ -89,7 +89,7 @@ pub(super) struct TestBackend {
     /// waiting later.
     moves_to_password: Option<(usize, u64)>,
     /// How much must have been waited for that secure input to be on.
-    secure_from: Option<u64>,
+    pub(super) secure_from: Option<u64>,
     captures: Vec<CaptureRequest>,
     /// The cursor. Mouse events posted to the session move it.
     pub(super) cursor: Option<OsPoint>,
@@ -101,7 +101,7 @@ pub(super) struct TestBackend {
     pub(super) activated: Vec<AppId>,
     pub(super) opened: Vec<AppId>,
     pub(super) raised: Vec<WindowId>,
-    slept: u64,
+    pub(super) slept: u64,
     /// The watch for the person's input does not run.
     unwatched: bool,
     /// Windows owned by another process than [`Backend::app_pid`] names for their app.

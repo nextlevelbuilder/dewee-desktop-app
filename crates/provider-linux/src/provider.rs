@@ -809,15 +809,18 @@ impl<B: Backend> DesktopProvider for LinuxProvider<B> {
     fn element_lanes(&self) -> Option<ElementLanes> {
         let backend = self.backend.element_backend()?;
         let (own, secure) = (self.own.clone(), self.secure.clone());
+        let element_acted_at = self.focus.element_acted_at.clone();
         Some(ElementLanes {
             count: ELEMENT_LANES,
             factory: Arc::new(move |interrupt| {
                 let backend = backend().ok_or(ProviderError::UnsupportedEnvironment)?;
                 let mut lane = LinuxProvider::new(backend).interrupt_on(interrupt);
                 // The same processes are refused, and a password field stays one, on
-                // every lane.
+                // every lane. What a lane changes is waited for before this provider
+                // types.
                 lane.own = own.clone();
                 lane.secure = secure.clone();
+                lane.focus.element_acted_at = element_acted_at.clone();
                 Ok(Box::new(lane) as Box<dyn DesktopProvider>)
             }),
         })

@@ -7,8 +7,12 @@
 //! it has had [`FOCUS_MOVE_LIMIT_MS`] to show. A Tab or Enter that is not seen to move it,
 //! in a field that does not take that key as text, leaves the focus unknown: text is then
 //! refused until another element is reported, for up to [`FOCUS_HOLD_MS`].
+//!
+//! A background element press or new value can move the focus too, by what it opens. Where
+//! the focus was is not asked for it, as that would make an element lane wait on whichever
+//! program has the focus, so it is always given the whole [`FOCUS_MOVE_LIMIT_MS`].
 
-use super::{stop_asked, AnswerWait, Progress, WinProvider, FOCUS_POLL_MS};
+use super::{stop_asked, AnswerWait, Progress, Shared, WinProvider, FOCUS_POLL_MS};
 use crate::backend::{Backend, FocusReport};
 use crate::keys;
 use dewee_desktop_control::{FocusConstraint, OsPoint, ProviderError, WindowId};
@@ -100,6 +104,9 @@ impl SecureCheck {
 pub(super) struct Focus {
     /// A move not yet settled.
     moved: Option<Move>,
+    /// When the latest element press or new value was sent, by this provider or one of its
+    /// element lanes.
+    pub(super) element_acted_at: Shared<Option<u64>>,
     /// Password fields clicked, one for each window: nothing is typed into such a window
     /// until a click elsewhere in it is seen to move the focus, or the person acts.
     password_clicks: Vec<PasswordClick>,
@@ -127,6 +134,26 @@ impl<B: Backend> WinProvider<B> {
             at_ms: self.backend.now_ms(),
             key,
         });
+    }
+
+    /// Remembers that an element was just pressed or given a new value.
+    pub(super) fn element_acted(&mut self) {
+        *self.focus.element_acted_at.lock() = Some(self.backend.now_ms());
+    }
+
+    /// Gives what the latest element press or new value opened the time to take the focus
+    /// and be reported.
+    fn wait_out_element_action(&mut self) -> Result<(), SecureCheck> {
+        let Some(at_ms) = *self.focus.element_acted_at.lock() else {
+            return Ok(());
+        };
+        while self.backend.now_ms().saturating_sub(at_ms) < FOCUS_MOVE_LIMIT_MS {
+            if self.interrupted() {
+                return Err(SecureCheck::FocusNeverRested);
+            }
+            self.backend.sleep_ms(FOCUS_POLL_MS);
+        }
+        Ok(())
     }
 
     /// What a click at `at` is about to land on, asked before it is sent: after it, a page
@@ -243,6 +270,7 @@ impl<B: Backend> WinProvider<B> {
     /// the focus is cannot be believed, if it cannot. `after_text` is true when text was
     /// typed before a Tab or Enter of the action running.
     pub(super) fn settle_focus(&mut self, after_text: bool) -> Result<(), SecureCheck> {
+        self.wait_out_element_action()?;
         let Some(moved) = self.focus.moved else {
             return Ok(());
         };
