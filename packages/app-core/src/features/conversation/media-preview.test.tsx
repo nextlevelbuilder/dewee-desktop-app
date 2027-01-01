@@ -204,3 +204,69 @@ describe("previews of files this device holds", () => {
     }
   });
 });
+
+describe("local playback", () => {
+  beforeEach(() => {
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each(["audio/ogg", "audio/webm;codecs=opus", "audio/mp4"])("plays %s only after choosing Preview, and stops on Escape", (type) => {
+    const file = new File(["sample"], "memo", { type });
+    show(<AttachedPreview file={file} name={file.name} />);
+    expect(made).toBe(0);
+    fireEvent.click(screen.getByRole("button", { name: "Preview memo" }));
+    const audio = screen.getByRole("dialog").querySelector("audio");
+    expect(audio?.controls).toBe(true);
+    expect(audio?.autoplay).toBe(false);
+    expect(audio?.src).toBe("blob:media/1");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(audio?.pause).toHaveBeenCalledOnce();
+    expect(audio?.hasAttribute("src")).toBe(false);
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:media/1");
+  });
+
+  it("shows a local sent video, handles an unsupported codec and leaves picture-in-picture on unmount", () => {
+    const file = new File(["video"], "clip.mp4", { type: "video/mp4" });
+    rememberLocalPreview("me", "/u/clip", file);
+    const { unmount } = show(<SentFileChips files={[{ name: file.name, kind: "video", previewRef: "/u/clip" }]} />, "vi");
+    fireEvent.click(screen.getByRole("button", { name: /clip.mp4/ }));
+    const video = screen.getByRole("dialog").querySelector("video");
+    if (!video) throw new Error("Missing video");
+    expect(video.src).toBe("blob:media/1");
+    expect(video.playsInline).toBe(true);
+    const exit = vi.fn(async () => {});
+    Object.defineProperties(document, {
+      pictureInPictureElement: { value: video, configurable: true },
+      exitPictureInPicture: { value: exit, configurable: true },
+    });
+    try {
+      fireEvent.error(video);
+      expect(screen.getByRole("alert").textContent).toContain("không phát được");
+      unmount();
+      expect(exit).toHaveBeenCalledOnce();
+      expect(video.pause).toHaveBeenCalledOnce();
+      expect(URL.revokeObjectURL).toHaveBeenCalledOnce();
+    } finally {
+      Reflect.deleteProperty(document, "pictureInPictureElement");
+      Reflect.deleteProperty(document, "exitPictureInPicture");
+    }
+  });
+
+  it("never plays playlists, unverified bytes or history metadata", () => {
+    rememberLocalPreview("someone-else", "/u/other", new Blob(["x"], { type: "audio/mpeg" }));
+    rememberLocalPreview("me", "/u/list", new Blob(["#EXTM3U"], { type: "audio/x-mpegurl" }));
+    const { container } = show(
+      <SentFileChips
+        files={[
+          { name: "other.mp3", kind: "audio", previewRef: "/u/other" },
+          { name: "list.m3u", kind: "audio", previewRef: "/u/list" },
+          { name: "remote.mp4", path: "/file", kind: "video", mimeType: "video/mp4" },
+        ]}
+      />,
+    );
+    expect(container.querySelector("button, audio, video")).toBeNull();
+    expect(made).toBe(0);
+  });
+});

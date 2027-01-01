@@ -3,8 +3,8 @@ import { useState } from "react";
 import { useT } from "../../runtime";
 import { ImageLightbox } from "./image-lightbox";
 import { isPreviewable, isPreviewableImage } from "./local-image-previews";
+import { LocalFileDialog } from "./local-player";
 import { mediaMessages } from "./media-messages";
-import { TextPreviewDialog } from "./text-preview";
 
 /** The preview button of a file in the composer, for what this app can show before it is sent. */
 export function AttachedPreview({ file, name }: { file: File; name: string }) {
@@ -28,7 +28,7 @@ export function AttachedPreview({ file, name }: { file: File; name: string }) {
         (isPreviewableImage(file.type) ? (
           <ImageLightbox images={[{ name, source: file }]} start={0} onClose={close} />
         ) : (
-          <TextPreviewDialog blob={file} name={name} onClose={close} />
+          <LocalFileDialog blob={file} name={name} onClose={close} />
         ))}
     </>
   );

@@ -1,5 +1,6 @@
 export const mediaMessages = {
   en: {
+    playbackFailed: "This device couldn’t play the file. Try opening it in another player.",
     previousImage: "Previous image",
     nextImage: "Next image",
     imagePosition: "{n} of {total}",
@@ -22,6 +23,7 @@ export const mediaMessages = {
     tableCut: "Only the first rows and columns are shown",
   },
   vi: {
+    playbackFailed: "Thiết bị này không phát được tệp. Hãy thử mở bằng trình phát khác.",
     previousImage: "Ảnh trước",
     nextImage: "Ảnh sau",
     imagePosition: "{n}/{total}",
