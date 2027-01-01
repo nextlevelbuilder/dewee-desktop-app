@@ -338,3 +338,12 @@ Refs #17. 2026-12-31: **no physical computer**, and no gate or slice status abov
 - Windows and macOS in the Linux container: cross type-check and fake backends only.
 - **NOT TESTED**: a physical computer, a real desktop environment, the virtual screen, Wayland (nothing to test), a released Gateway with this action, inline system views of other processes on macOS, content another process composes into a window on Windows.
 
+
+## Computer Use: intermittent stop, typing and background-read failures (CI/VM and Linux container only)
+
+Refs #580. 2027-01-01: **no physical computer**, and no gate or slice status above changes. No limit was raised and no check loosened.
+
+- macOS typing stop over 250 ms (run 53083888313, p95 261.9 ms with 8 CPU burners): the slowest trials were waiting on the keyboard-focus question, 279.9 ms in all and 263.0 ms after the stop. This is a product defect: nothing bounded how long a stop waited for it. A stop now leaves the question behind and the action ends with nothing more sent. Tested over the fake backend and type-checked for `aarch64-apple-darwin` in a Linux container; the thread that asks is tested on Linux. **Not measured on macOS before this change's own CI run.**
+- macOS `keyboard.type under load` answering `outcome_unknown` (run 52977684477, one occurrence seen): **not explained**. A typing cut short now says why (stopped, person acted and the input it went by, focus elsewhere or unanswered, refused, or a failed post), and the parity harness prints it with the input watch's counts.
+- Windows `background elements.find` reporting a changed desktop around the read (run 53043557186, first attempt): **cause not proven**. The sample before was taken as soon as the focus request returned, and the window hands the keyboard to its text field only when its own thread gets to it. The run now waits for the desktop to rest on the person's window and a control in it before each such sample, still requires the sample afterwards to equal it, and names the windows when it does not.
+- Windows revoke to the answer at the stand-in Gateway, loaded p95 up to 249.2 ms against 250 in the runs read: it passed in all of them, and where the time goes is **not known**. The measurement now also reports the time from the last text to the host being told, from then to the Gateway having the answer, from then to the test seeing it, and the longest the test went between two looks.

@@ -52,13 +52,20 @@ const WAIT: Duration = Duration::from_secs(10);
 /// socket, and the Gateway here answers only while a test reads from it.
 const HEARTBEAT: Duration = Duration::from_millis(500);
 
-/// Everything the broker wrote to the host.
+/// Everything the broker wrote to the host, and when it finished each line: how long
+/// there was of it then, and the time.
 #[derive(Clone, Default)]
-struct Output(Arc<Mutex<Vec<u8>>>);
+// The times are read by the Windows revoke measurement alone.
+#[cfg_attr(not(all(windows, feature = "staging-build")), allow(dead_code))]
+struct Output(Arc<Mutex<Vec<u8>>>, Arc<Mutex<Vec<(usize, Instant)>>>);
 
 impl Write for Output {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
+        let mut out = self.0.lock().unwrap();
+        out.extend_from_slice(buf);
+        if buf.ends_with(b"\n") {
+            self.1.lock().unwrap().push((out.len(), Instant::now()));
+        }
         Ok(buf.len())
     }
 

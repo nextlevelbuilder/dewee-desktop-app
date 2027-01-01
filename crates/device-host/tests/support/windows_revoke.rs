@@ -46,6 +46,29 @@ struct Case {
     to_last_text: Vec<f64>,
     to_returned: Vec<f64>,
     to_answer: Vec<f64>,
+    parts: Parts,
+}
+
+/// Where a revoke's time went, for the trials revoked mid-action. Nothing is judged by
+/// these: they tell a slow broker from a test that looked late.
+#[derive(Default)]
+struct Parts {
+    /// From the last text sent to the broker having told the host the command ended.
+    text_to_told: Vec<f64>,
+    /// From then to the Gateway here having the answer: the relay's share, and this
+    /// test's own delay in reading it.
+    told_to_answer: Vec<f64>,
+    /// From then to this test having seen the host told: its own delay alone.
+    told_to_seen: Vec<f64>,
+    /// The longest this test's watching thread went between two looks.
+    watcher_gap: Vec<f64>,
+}
+
+/// The milliseconds from `from` to `to`, negative when `to` came first.
+fn between_ms(from: Instant, to: Instant) -> f64 {
+    let forward = to.saturating_duration_since(from);
+    let backward = from.saturating_duration_since(to);
+    (forward.as_secs_f64() - backward.as_secs_f64()) * 1e3
 }
 
 /// The nearest-rank percentile `p` of `samples`.
@@ -184,6 +207,23 @@ impl Drive {
         self.broker.out.0.lock().unwrap().len()
     }
 
+    /// When the broker finished the first line since `from` that `is` picks.
+    fn wrote_at(&self, from: usize, is: impl Fn(&Value) -> bool) -> Option<Instant> {
+        let end = {
+            let out = self.broker.out.0.lock().unwrap();
+            let mut end = from;
+            out[from..]
+                .split_inclusive(|b| *b == b'\n')
+                .find_map(|line| {
+                    end += line.len();
+                    let value = serde_json::from_slice(line).ok()?;
+                    is(&value).then_some(end)
+                })?
+        };
+        let lines = self.broker.out.1.lock().unwrap();
+        lines.iter().find(|(len, _)| *len >= end).map(|(_, at)| *at)
+    }
+
     /// The whole lines the broker has written to the host since `from`.
     fn told_since(&self, from: usize) -> Vec<Value> {
         let out = self.broker.out.0.lock().unwrap();
@@ -252,13 +292,16 @@ impl Drive {
         // reaching the Gateway is noted as well.
         let (mut returned, mut answered) = (None, None);
         let mut outcome = Value::Null;
+        let (mut looked, mut gap) = (revoked, Duration::ZERO);
+        let ended = |l: &Value| l["type"] == "activity" && l["command_id"] == id.as_str();
         while returned.is_none() || answered.is_none() {
             assert!(
                 revoked.elapsed() < WAIT,
                 "trial {n}: the command did not end; the Gateway had {outcome}"
             );
             self.peer.pump(Duration::from_millis(1));
-            let ended = |l: &Value| l["type"] == "activity" && l["command_id"] == id.as_str();
+            gap = gap.max(looked.elapsed());
+            looked = Instant::now();
             if returned.is_none() && self.told_since(written).iter().any(ended) {
                 returned = Some(Instant::now());
             }
@@ -278,6 +321,17 @@ impl Drive {
             case.to_last_text.push(last.map_or(0.0, since));
             case.to_returned.extend(returned.map(since));
             case.to_answer.extend(answered.map(since));
+            if let (Some(told), Some(seen), Some(answered)) =
+                (self.wrote_at(written, ended), returned, answered)
+            {
+                let parts = &mut case.parts;
+                parts
+                    .text_to_told
+                    .extend(last.map(|at| between_ms(at, told)));
+                parts.told_to_answer.push(between_ms(told, answered));
+                parts.told_to_seen.push(between_ms(told, seen));
+                parts.watcher_gap.push(gap.as_secs_f64() * 1e3);
+            }
         }
         // The revoke is in force, also when the command finished before it was read.
         let until = Instant::now() + WAIT;
@@ -322,6 +376,12 @@ impl Drive {
              |---|---|---|---|---|---|---|\n"
         );
         let mut failed = Vec::new();
+        let mut parts = String::from(
+            "\n### Where the time went (diagnostics; p50 / p95 / max, milliseconds)\n\n\
+             | Revoke | Load | Last text to host told | Host told to answer at the Gateway | \
+             Host told to this test seeing it | Longest between two looks of this test |\n\
+             |---|---|---|---|---|---|\n",
+        );
         for loaded in [false, true] {
             let load = loaded.then(Load::start);
             let load_name = load.as_ref().map_or_else(
@@ -351,11 +411,23 @@ impl Drive {
                 );
                 println!("revoke: {row} finished first: {}", case.finished_first);
                 let _ = writeln!(table, "{row}");
+                let spent = &case.parts;
+                let row = format!(
+                    "| {} | {load_name} | {} | {} | {} | {} |",
+                    path.name(),
+                    cells(&spent.text_to_told),
+                    cells(&spent.told_to_answer),
+                    cells(&spent.told_to_seen),
+                    cells(&spent.watcher_gap)
+                );
+                println!("revoke: {row}");
+                let _ = writeln!(parts, "{row}");
                 if !pass {
                     failed.push(format!("{} ({load_name})", path.name()));
                 }
             }
         }
+        table.push_str(&parts);
         println!("\n{table}");
         if let Ok(file) = std::env::var("DEWEE_SELFTEST_REPORT") {
             std::fs::write(file, &table).expect("the report is written");
