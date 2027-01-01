@@ -22,6 +22,7 @@ const A: &str = "Dewee selftest: application A";
 const B: &str = "Dewee selftest: application B";
 const LONG_A: &str = "Dewee selftest: a long list A";
 const LONG_B: &str = "Dewee selftest: a long list B";
+const C: &str = "Dewee selftest: application C";
 const PERSON: &str = "Dewee selftest: the person";
 const CLIPBOARD: &str = "the person's own clipboard";
 const ACTIONS: [&str; 4] = [
@@ -226,7 +227,9 @@ fn saved(app: &mut Gtk) -> Result<u64, String> {
 struct Apps {
     a: Gtk,
     b: Gtk,
-    ids: [String; 4],
+    c: Gtk,
+    /// A, B, the two long lists, and C.
+    ids: [String; 5],
 }
 
 /// While A's main thread hangs with a command on it in flight, B is acted on.
@@ -344,6 +347,38 @@ fn order_step(rig: &mut Rig, apps: &mut Apps) -> Result<String, String> {
     ))
 }
 
+/// A write to the first window of an application waits for a lane; meanwhile a modal
+/// dialog, its second window, opens over it. The write is refused, not delivered behind it.
+fn dialog_step(rig: &mut Rig, apps: &mut Apps) -> Result<String, String> {
+    let on_a = rig.background_grant(&apps.ids[2], "session-a")?;
+    let on_b = rig.background_grant(&apps.ids[3], "session-b")?;
+    let on_c = rig.background_grant(&apps.ids[4], "session-c")?;
+    let mut write = rig.named(&on_c, "Title")?;
+    write["value"] = json!("written behind a dialog");
+    let before = apps.c.state()?["title"].clone();
+    // Both lanes are taken, so the write waits for one.
+    let first = rig.element(&on_a, "elements.find", json!({}))?;
+    let second = rig.element(&on_b, "elements.find", json!({}))?;
+    let waiting = rig.element(&on_c, "elements.set_value", write)?;
+    apps.c.ask(json!({"cmd": "dialog"}))?;
+    let answers = rig.answers(&[&first, &second, &waiting])?;
+    if answers[0].id == waiting {
+        return Err("the write did not wait for a lane".into());
+    }
+    let refused = answers
+        .iter()
+        .find(|a| a.id == waiting)
+        .ok_or("the write was not answered")?;
+    let after = apps.c.state()?["title"].clone();
+    if refused.code() != "target_unavailable" || after != before {
+        return Err(format!(
+            "the write was answered {}, the field went from {before} to {after}",
+            refused.code()
+        ));
+    }
+    Ok("the queued write to the window under the dialog was refused target_unavailable".into())
+}
+
 /// The stop hotkey pressed while both lanes read a long list: until both commands are
 /// answered.
 fn stop_step(rig: &mut Rig, apps: &Apps, desk: &Desk) -> Result<String, String> {
@@ -437,6 +472,7 @@ fn scenario(report: &mut Report) -> Result<(), String> {
     let b = Gtk::open("app", B, (900, 20), true)?;
     let _long_a = Gtk::open("big", LONG_A, (200, 420), true)?;
     let _long_b = Gtk::open("big", LONG_B, (580, 420), true)?;
+    let c = Gtk::open("app", C, (900, 420), true)?;
     // Opened last, so it has the focus.
     let mut person = Gtk::open("person", PERSON, (20, 40), true)?;
     let desk = Desk::open()?;
@@ -447,9 +483,9 @@ fn scenario(report: &mut Report) -> Result<(), String> {
         // registers it.
         let system = X11System::connect(|| {}).map_err(|e| e.to_string())?;
         let id = |title| app_of(&system, title).map(|app| format!("app:{}", app.as_str()));
-        [id(A)?, id(B)?, id(LONG_A)?, id(LONG_B)?]
+        [id(A)?, id(B)?, id(LONG_A)?, id(LONG_B)?, id(C)?]
     };
-    let mut apps = Apps { a, b, ids };
+    let mut apps = Apps { a, b, c, ids };
     let mut rig = Rig::start("linux", |setup: ProviderSetup<'_>| {
         let switch = setup.switch.clone();
         let system = X11System::connect(move || switch.trip()).map_err(|e| e.to_string())?;
@@ -512,6 +548,10 @@ fn scenario(report: &mut Report) -> Result<(), String> {
         } else {
             Err(format!("before {before:?}, after {after:?}, {clipboard}"))
         },
+    );
+    report.check(
+        "a dialog opened over a waiting write",
+        dialog_step(&mut rig, &mut apps),
     );
     report.check(
         "stop with two lanes running",

@@ -4,14 +4,20 @@
 //! The broker runs as many at once as the provider offers element lanes, one without, and
 //! the locks bound which of them may run together.
 //!
-//! A lock is a path from a root (the desktop) down to what is acted on (an application),
-//! taken shared or exclusive. Each step of a path is the set of keys that name one thing:
-//! an application goes by its ids and by the processes that run it. Two locks conflict when
-//! one path holds the other, or they are equal, and either is exclusive, a step of one
-//! being the same as a step of the other when they share any key. So work on two applications runs side by
-//! side, while anything exclusive on the whole desktop, such as pointer and keyboard input,
-//! waits for both. A command takes all its locks at once or none, so no two can wait for
-//! each other.
+//! A lock is a path from the desktop down to the deepest thing its command names (an
+//! application, a window of it, a tab of that window), taken shared or exclusive, and the
+//! document it writes when that is known. Each step of a path is the set of keys that name
+//! one thing: an application goes by its ids and by the processes that run it. Two locks
+//! conflict when either is exclusive and one path holds the other, or they are equal, a
+//! step of one being the same as a step of the other when they share any key; or when they
+//! name the same document. So work on two applications runs side by side, while anything
+//! exclusive on the whole desktop, such as pointer and keyboard input, waits for both.
+//!
+//! Windows and tabs of one application are not isolated from each other: a change in one
+//! may open a dialog over another, or change what another shows. So an exclusive lock below
+//! an application holds the whole application. A document can be open in two applications,
+//! so it is held beside the path. A command takes all of its lock at once or none of it, so
+//! no two can wait for each other.
 //!
 //! Waiting is first come, first served among commands that conflict: a later one never
 //! overtakes an earlier one it conflicts with, so a stream of small requests cannot starve
@@ -29,6 +35,8 @@ pub const MAX_QUEUED_PER_SESSION: usize = 8;
 
 /// The root of the desktop: everything on screen, and the pointer and keyboard.
 const DESKTOP: &str = "desktop";
+/// How many steps of a path name an application: the desktop and the application.
+const APPLICATION: usize = 2;
 
 /// How a lock is held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +52,8 @@ pub enum LockMode {
 pub struct Lock {
     /// From the root down.
     path: Vec<BTreeSet<String>>,
+    /// The document held beside the path.
+    document: Option<String>,
     mode: LockMode,
 }
 
@@ -55,6 +65,7 @@ impl Lock {
                 .into_iter()
                 .map(|step| BTreeSet::from([step.into()]))
                 .collect(),
+            document: None,
             mode,
         }
     }
@@ -84,6 +95,7 @@ impl Lock {
                 BTreeSet::from([DESKTOP.to_owned()]),
                 keys.into_iter().map(|k| k.to_ascii_lowercase()).collect(),
             ],
+            document: None,
             mode: LockMode::Exclusive,
         }
     }
@@ -94,14 +106,51 @@ impl Lock {
         Self::new([DESKTOP], LockMode::Exclusive)
     }
 
+    /// Names the window `id` of the application this lock is on. Changes nothing on a lock
+    /// that is on no application.
+    pub fn window(mut self, id: &str) -> Self {
+        if self.path.len() == APPLICATION {
+            self.path.push(BTreeSet::from([format!("window:{id}")]));
+        }
+        self
+    }
+
+    /// Names the tab `id` of the window this lock is on. Changes nothing on a lock that is
+    /// on no window. A tab is a key only: no command or grant is bounded by one.
+    pub fn tab(mut self, id: &str) -> Self {
+        if self.path.len() == APPLICATION + 1 {
+            self.path.push(BTreeSet::from([format!("tab:{id}")]));
+        }
+        self
+    }
+
+    /// Also holds the document `key`, however it is reached: the same key for an element
+    /// write in any application and for a file write. Keys compare without regard to case,
+    /// which only ever makes more of them one.
+    pub fn document(mut self, key: &str) -> Self {
+        self.document = Some(key.to_lowercase());
+        self
+    }
+
+    /// The steps held: an exclusive lock below an application holds the application.
+    fn held(&self) -> &[BTreeSet<String>] {
+        match self.mode {
+            LockMode::Exclusive => &self.path[..self.path.len().min(APPLICATION)],
+            LockMode::Shared => &self.path,
+        }
+    }
+
     /// True when the two cannot be held at once.
     pub fn conflicts(&self, other: &Lock) -> bool {
+        if self.mode == LockMode::Shared && other.mode == LockMode::Shared {
+            return false;
+        }
         let overlap = self
-            .path
+            .held()
             .iter()
-            .zip(&other.path)
+            .zip(other.held())
             .all(|(a, b)| !a.is_disjoint(b));
-        overlap && (self.mode == LockMode::Exclusive || other.mode == LockMode::Exclusive)
+        overlap || (self.document.is_some() && self.document == other.document)
     }
 }
 
@@ -253,6 +302,79 @@ mod tests {
         assert!(editor.conflicts(&keys(&["app:another.name", "pid:40"])));
         assert!(!editor.conflicts(&keys(&["app:org.mail", "pid:41"])));
         assert!(editor.conflicts(&Lock::desktop()) && Lock::desktop().conflicts(&editor));
+    }
+
+    /// A lock on the application `name`, as an element lane takes it.
+    fn on(name: &str) -> Lock {
+        Lock::application_keys([format!("app:{name}")])
+    }
+
+    #[test]
+    fn a_window_or_tab_lock_is_held_by_what_holds_its_application() {
+        let read = |name: &str| {
+            Lock::application(&ResourceRef::new(format!("app:{name}")).unwrap(), false)
+        };
+        let window = read("a").window("1");
+        let tab = window.clone().tab("t");
+        for exclusive in [Lock::desktop(), on("a")] {
+            assert!(exclusive.conflicts(&window) && window.conflicts(&exclusive));
+            assert!(exclusive.conflicts(&tab) && tab.conflicts(&exclusive));
+        }
+        assert!(!on("b").conflicts(&window) && !on("b").conflicts(&tab));
+        // Shared holders never wait for each other, at any depth.
+        for other in [read("a"), read("a").window("2"), tab.clone()] {
+            assert!(!window.conflicts(&other) && !other.conflicts(&window));
+        }
+        // A tab below nothing, or a window below no application, names nothing.
+        assert_eq!(Lock::desktop().window("1").tab("t"), Lock::desktop());
+        assert_eq!(on("a").tab("t"), on("a"));
+    }
+
+    #[test]
+    fn an_exclusive_lock_below_an_application_holds_the_whole_application() {
+        let first = on("a").window("1");
+        let second = on("a").window("2");
+        assert!(first.conflicts(&second) && second.conflicts(&first));
+        assert!(on("a")
+            .window("1")
+            .tab("x")
+            .conflicts(&on("a").window("1").tab("y")));
+        let read_second = Lock::application(&ResourceRef::new("app:a").unwrap(), false).window("2");
+        assert!(first.conflicts(&read_second) && read_second.conflicts(&first));
+        assert!(!first.conflicts(&on("b").window("1")));
+    }
+
+    #[test]
+    fn a_document_is_held_across_applications_and_by_a_file_write() {
+        let in_a = on("a").window("1").document("/home/u/Report.txt");
+        let in_b = on("b").window("7").document("/home/u/report.txt");
+        let elsewhere = on("b").window("7").document("/home/u/notes.txt");
+        // A file write holds the document and no application.
+        let file =
+            Lock::new(["files", "/home/u/report.txt"], Exclusive).document("/home/u/report.txt");
+        assert!(in_a.conflicts(&in_b) && in_b.conflicts(&in_a));
+        assert!(in_a.conflicts(&file) && file.conflicts(&in_b));
+        assert!(!in_a.conflicts(&elsewhere) && !file.conflicts(&elsewhere));
+        assert!(!in_a.conflicts(&on("b")));
+    }
+
+    #[test]
+    fn a_command_takes_all_of_its_lock_or_none_and_none_overtakes_it() {
+        let mut q = CommandQueue::default();
+        q.push("s", on("a").document("x"), "a writes x").unwrap();
+        q.push("s", on("b").document("x"), "b writes x").unwrap();
+        q.push("s", on("b").document("y"), "b writes y").unwrap();
+        q.push("s", on("c").document("y"), "c writes y").unwrap();
+        q.push("s", on("d"), "d").unwrap();
+        let (first, _) = q.take_next().unwrap();
+        // B is free but x is not: it takes neither. Behind it, B and then y are spoken
+        // for, so only the command that shares nothing starts.
+        let (_, next) = q.take_next().unwrap();
+        assert_eq!(next, "d");
+        assert!(q.take_next().is_none());
+        q.release(first);
+        assert_eq!(q.take_next().map(|(_, item)| item), Some("b writes x"));
+        assert!(q.take_next().is_none());
     }
 
     #[test]
