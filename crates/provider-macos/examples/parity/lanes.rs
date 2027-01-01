@@ -35,6 +35,8 @@ type SwitchSlot = Arc<Mutex<Option<StopSwitch>>>;
 struct Fixtures {
     apps: [Fixture; 5],
     ids: [String; 5],
+    /// Every lane's calls into the OS.
+    log: Arc<Mutex<Log>>,
 }
 
 impl Apps for Fixtures {
@@ -75,6 +77,22 @@ impl Apps for Fixtures {
 
     fn stop_hotkey(&mut self) -> Result<(), String> {
         press_stop()
+    }
+
+    fn calls_after(&mut self, at: Instant) -> String {
+        let Ok(log) = self.log.lock() else {
+            return String::new();
+        };
+        let mut late: Vec<_> = log.calls.iter().filter(|call| call.end > at).collect();
+        late.sort_by_key(|call| std::cmp::Reverse(call.end));
+        let mut out = String::new();
+        for call in late.into_iter().take(4) {
+            let began = call.start.saturating_duration_since(at).as_secs_f64() * 1e3
+                - at.saturating_duration_since(call.start).as_secs_f64() * 1e3;
+            let ended = call.end.saturating_duration_since(at).as_secs_f64() * 1e3;
+            out.push_str(&format!("; {} {began:.1} to {ended:.1}", call.name));
+        }
+        out
     }
 }
 
@@ -149,7 +167,10 @@ fn scenario(report: &mut Report, slot: SwitchSlot) -> Result<(), String> {
     for id in &ids {
         watched.push(AppId::new(id.trim_start_matches("app:")).map_err(|e| format!("{e:?}"))?);
     }
+    // Every lane's calls into the OS, so that a slow stop can be traced to one.
+    let log = Arc::new(Mutex::new(Log::default()));
     let mut apps = Fixtures {
+        log: Arc::clone(&log),
         apps: apps
             .try_into()
             .map_err(|_| "five fixtures were not started")?,
@@ -157,8 +178,6 @@ fn scenario(report: &mut Report, slot: SwitchSlot) -> Result<(), String> {
     };
 
     let switch = Arc::clone(&slot);
-    // Every lane's calls into the OS, so that a slow stop can be traced to one.
-    let log = Arc::new(Mutex::new(Log::default()));
     let calls = Arc::clone(&log);
     let mut rig = Rig::start("macos", move |setup| {
         if let Ok(mut slot) = switch.lock() {
