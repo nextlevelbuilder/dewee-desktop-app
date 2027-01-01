@@ -326,3 +326,20 @@ Run in a Linux container (4 logical processors). The X server runs are on Xvfb w
 - The macOS `keyboard.type under load` failure (one run of three answered `outcome_unknown`) is **not explained**: it needs a Mac. The self-test now prints what the checks before each event were told when typing fails.
 - Hosted virtual machines, on the change's own CI (8 busy processes or CPU burners when loaded; 40 trials a case), revoke to the answer at the stand-in Gateway, p95 against the 250 ms limit: Linux 7 to 13 ms idle and 14 to 41 ms loaded; macOS 8 to 36 ms idle and 61 to 147 ms loaded; Windows 71 to 76 ms idle and 181 to 237 ms loaded (largest sample 253 ms). The Windows loaded case has the least room.
 - **NOT TESTED**: a physical computer, a real Gateway, a guard process that stopped reading on Windows (the telling thread is tested over a writer that blocks).
+
+## Computer Use: element lanes on macOS and Windows (CI virtual machines only)
+
+PR #581, head `f7405be4`, hosted runners (`macos-15-intel`, `windows-latest`), `DEWEE_SELFTEST_LANES=1`: the broker's own loop and relay over the real provider with a stand-in Gateway, 40 stop trials. macOS run 53065899716 job 164321728387; Windows job 164321728128. All seven checks passed on both.
+
+| Check | macOS | Windows |
+|---|---|---|
+| Action on B while A's main thread hangs | 342 ms (A answered `target_unavailable` after 1113 ms) | 438 ms (A answered `target_unavailable` after 1087 ms) |
+| Reads of two applications: each alone, then at once | 636 and 647 ms, 753 ms for both | 3478 and 3455 ms, 3603 ms for both |
+| Four presses on one application | in order | in order |
+| Person's typing, focus, pointer, clipboard | unchanged, 368 of 368 keys | unchanged, 1422 of 1422 keys |
+| Stop hotkey to both lanes answered, p50 / p95 / max (limit p95 250 ms) | 51.9 / 228.2 / 238.2 ms | 60.4 / 73.5 / 95.3 ms |
+
+- macOS passes with little room: p95 is 22 ms under the limit.
+- The Linux X11 lanes step of the same run **failed** its stop check after six passed: a grant asked for right after a resume was refused as `stopped`, and the run then timed out waiting for the consent line. The stop step and the Linux product code are unchanged by this work, the same tree passed on #576, and it did not reproduce in the Linux container (150 trials twice, and 150 with CPU burners on two cores). The cause is **not known**.
+- **NOT TESTED**: a physical computer, a real Gateway.
+
