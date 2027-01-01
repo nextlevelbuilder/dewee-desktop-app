@@ -26,6 +26,7 @@
 
 mod link;
 pub mod pin;
+mod wait;
 
 pub(crate) use link::SharedBackoff;
 pub mod wire;
@@ -382,6 +383,8 @@ pub struct Relay {
     outbound: Sender<Queued>,
     stop: Arc<AtomicBool>,
     cancelled: Arc<CancelledCommands>,
+    /// Ends the thread's wait, so that what is queued leaves at once.
+    wake: Arc<mio::Waker>,
 }
 
 impl Relay {
@@ -395,6 +398,7 @@ impl Relay {
         let (outbound, queue) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let cancelled = Arc::new(CancelledCommands::default());
+        let (waiter, wake) = wait::Waiter::new()?;
         let thread = link::Link {
             url: params.url,
             key: params.key,
@@ -418,6 +422,7 @@ impl Relay {
             pins: params.pins,
             pin_refused: Arc::new(AtomicBool::new(false)),
             unanswered: Default::default(),
+            waiter,
         };
         std::thread::Builder::new()
             .name("gateway-relay".into())
@@ -427,6 +432,7 @@ impl Relay {
             outbound,
             stop,
             cancelled,
+            wake,
         })
     }
 
@@ -451,6 +457,8 @@ impl Relay {
         // The thread ended only if it was stopped or the key was refused; either way
         // nothing more is sent.
         let _ = self.outbound.send(Queued { session, body });
+        // A wake that fails leaves the message to the end of the thread's wait.
+        let _ = self.wake.wake();
     }
 
     /// True, once, when the Gateway cancelled `id` before it started.
@@ -462,6 +470,7 @@ impl Relay {
 impl Drop for Relay {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        let _ = self.wake.wake();
     }
 }
 

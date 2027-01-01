@@ -28,7 +28,8 @@ pub use fixture::{
     act_as_person, background, close_window, control_checked, control_text, desktop_sample,
     foreground_lock_timeout, key_is_down, post, post_value, run_background_fixture,
     run_cover_fixture, run_until, screen_colour, set_foreground_lock_timeout, set_minimized,
-    wait_idle, window_frame, DesktopSample, FixtureWindow, KillJob, PadCounts, COVER_COLOUR,
+    wait_idle, window_frame, window_label, DesktopSample, FixtureWindow, KillJob, PadCounts,
+    COVER_COLOUR,
 };
 pub use guard::release_held_on_eof;
 pub use hotkey::{HotkeyError, StopHotkey, STOP_HOTKEY};

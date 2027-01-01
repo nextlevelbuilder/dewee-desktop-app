@@ -2,7 +2,7 @@
 //! with each, and what keeps a press or a new value away from the person, a modal dialog, a
 //! secure field and whatever replaced the element an agent saw.
 
-use super::{pick_window, MacProvider};
+use super::{pick_window, MacProvider, SYSTEM_ALERTS};
 use crate::ax::{AxFault, AxInfo, AxNode, AxTree, AxValue};
 use crate::backend::Backend;
 use dewee_desktop_control::{
@@ -716,9 +716,11 @@ impl<B: Backend> MacProvider<B> {
         if self.backend.permission_prompt_on_screen() {
             return Err(ProviderError::PermissionPrompt);
         }
-        if self.is_own(app) {
+        if app.as_str() == SYSTEM_ALERTS {
             return Err(ProviderError::OwnWindow);
         }
+        // One look for the application's processes, Dewee's own among them refused: on a
+        // busy machine each can take hundreds of milliseconds, which a stop then waits out.
         let pids = self
             .backend
             .accessibility()

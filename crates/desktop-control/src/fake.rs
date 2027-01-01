@@ -150,6 +150,8 @@ pub struct FakeProvider {
     pub held: BTreeSet<Held>,
     /// Every action performed, by wire name.
     pub performed: Vec<&'static str>,
+    /// How many times a window was resolved: the OS lists the screen for each.
+    pub window_lookups: std::sync::atomic::AtomicUsize,
     /// How many times `release_all` ran.
     pub releases: usize,
     /// Returned by the next `preflight`, once.
@@ -316,6 +318,7 @@ impl Default for FakeProvider {
             clipboard: String::new(),
             held: BTreeSet::new(),
             performed: Vec::new(),
+            window_lookups: Default::default(),
             releases: 0,
             preflight_error: None,
             fail_after_press: false,
@@ -1010,6 +1013,8 @@ impl DesktopProvider for FakeProvider {
                 Resolved::Missing
             }
         } else if let Some(w) = id.strip_prefix("window:") {
+            self.window_lookups
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             match self.windows.iter().find(|x| x.id.as_str() == w) {
                 Some(x) => Resolved::Window {
                     app_id: x.app.as_str().to_owned(),

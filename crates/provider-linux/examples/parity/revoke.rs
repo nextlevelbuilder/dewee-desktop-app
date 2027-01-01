@@ -428,6 +428,11 @@ impl Rig {
         })
     }
 
+    /// Where the broker keeps its journal.
+    pub fn data_dir(&self) -> &std::path::Path {
+        self._dir.path()
+    }
+
     /// The next line the broker wrote to the host that `matches`.
     fn line(&mut self, matches: impl Fn(&Value) -> bool) -> Result<(Instant, Value), String> {
         self.until("matching line from the broker", WAIT, |rig| {

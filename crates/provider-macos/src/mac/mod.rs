@@ -19,6 +19,7 @@ pub use hotkey::{HotkeyError, StopHotkey, STOP_HOTKEY};
 use crate::ax::{bundled, AxTree, OsRelease};
 use crate::backend::{
     Backend, CaptureRequest, ElementBackend, Focused, InputEvent, KeyboardFocus, StackedWindow,
+    Unanswered,
 };
 use crate::provider::{app_id, is_unbundled, pick_window};
 use block2::RcBlock;
@@ -26,7 +27,7 @@ use dewee_desktop_control::{
     AppId, AppInfo, Bounds, DisplayId, DisplayInfo, OsPoint, ProviderError, TakeoverSupport,
     WindowId, WindowInfo,
 };
-use dewee_provider_shared::Keeper;
+use dewee_provider_shared::{Asker, InputSeen, Keeper};
 use objc2::available;
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
@@ -44,6 +45,7 @@ use objc2_foundation::{NSError, NSString};
 use std::collections::HashMap;
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::AtomicBool;
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 use windows::RawWindow;
@@ -79,6 +81,8 @@ pub struct System {
     last_refusal: Option<String>,
     /// Which applications the input watch saw in front.
     front: Arc<takeover::FrontLog>,
+    /// Asks the focused application where keys go, on a thread a stop can leave behind.
+    asker: Asker,
     nodes: ax::Nodes,
 }
 
@@ -108,6 +112,7 @@ impl System {
             nodes: ax::Nodes::default(),
             prompt_owners: PROMPT_OWNERS.iter().map(|s| (*s).to_owned()).collect(),
             last_refusal: None,
+            asker: Asker::default(),
         })
     }
 
@@ -121,6 +126,12 @@ impl System {
     /// window, such as several windows with the same frame and title.
     pub fn last_refusal(&self) -> Option<&str> {
         self.last_refusal.as_deref()
+    }
+
+    /// What the input watch has counted as the person's so far, for the self-test; `None`
+    /// without a watch.
+    pub fn input_seen(&self) -> Option<InputSeen> {
+        self.takeover.seen()
     }
 }
 
@@ -163,10 +174,25 @@ fn process_start_micros(pid: i32) -> Option<u64> {
 /// exactly one of the app's windows in `snapshot` (or, without one, in a single new listing
 /// of the window server) has its frame and title. `None` when focus cannot be read.
 fn current_focus(snapshot: Option<&[RawWindow]>) -> Option<Focused> {
+    let (app, pid) = front_application()?;
+    focused_in(app, pid, snapshot, &AtomicBool::new(false))
+}
+
+/// The application in front and its process.
+fn front_application() -> Option<(AppId, i32)> {
     let front = NSWorkspace::sharedWorkspace().frontmostApplication()?;
-    let app = running_app_id(&front)?;
-    let pid = front.processIdentifier();
-    let window = match windows::focused_window(pid).ok()? {
+    Some((running_app_id(&front)?, front.processIdentifier()))
+}
+
+/// The rest of [`current_focus`] for the application `app`, process `pid`: what that
+/// application is asked. Once `left` is set nobody waits, and nothing more is asked.
+fn focused_in(
+    app: AppId,
+    pid: i32,
+    snapshot: Option<&[RawWindow]>,
+    left: &AtomicBool,
+) -> Option<Focused> {
+    let window = match windows::focused_window(pid, left).ok()? {
         None => None,
         Some((frame, title)) => frame.and_then(|frame| {
             let listed;
@@ -378,6 +404,20 @@ impl Backend for System {
         current_focus(None)
     }
 
+    fn keyboard_focus_unless(
+        &mut self,
+        give_up: &dyn Fn() -> bool,
+    ) -> Result<Option<Focused>, Unanswered> {
+        // Which application is in front needs no answer from it; its focused window does.
+        let Some((app, pid)) = front_application() else {
+            return Ok(None);
+        };
+        self.asker.ask(
+            move |left| objc2::rc::autoreleasepool(|_| focused_in(app, pid, None, left)),
+            give_up,
+        )
+    }
+
     fn on_main_thread(&self) -> bool {
         MainThreadMarker::new().is_some()
     }
@@ -506,6 +546,7 @@ impl Backend for System {
                 nodes: nodes.clone(),
                 prompt_owners: prompt_owners.clone(),
                 last_refusal: None,
+                asker: Asker::default(),
             })
         }))
     }

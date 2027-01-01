@@ -54,6 +54,8 @@ pub(super) struct FakeTree {
     stops_on_front: Option<Arc<StopLane>>,
     /// This lane stops while the application's processes are looked for.
     stops_on_pids: Option<Arc<StopLane>>,
+    /// How often they were.
+    pids_asked: Cell<u32>,
     /// How often the application's windows were asked for.
     windows_asked: u32,
     /// The batches of children copied: the element, from which child and how many.
@@ -161,6 +163,7 @@ impl FakeTree {
 
 impl AxTree for FakeTree {
     fn pids(&self, app: &AppId) -> Vec<i32> {
+        self.pids_asked.set(self.pids_asked.get() + 1);
         if let Some(lane) = &self.stops_on_pids {
             lane.stop();
         }
@@ -1066,6 +1069,16 @@ fn a_stop_while_the_person_is_looked_for_keeps_the_value() {
         Err(ProviderError::TargetGone)
     );
     assert!(tree(&mut p).set.is_empty());
+}
+
+#[test]
+fn an_element_call_looks_for_the_application_once() {
+    let mut t = FakeTree::new();
+    t.button(1, 2, "Save");
+    let mut p = provider(t);
+    p.preflight_elements(&app()).unwrap();
+    // The one look, and no separate question for the process id.
+    assert_eq!(tree(&mut p).pids_asked.get(), 1);
 }
 
 /// A window with `n` buttons, nodes 100 and up, named by their number.

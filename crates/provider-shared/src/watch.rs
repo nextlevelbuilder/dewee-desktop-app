@@ -5,7 +5,7 @@
 use dewee_desktop_control::TakeoverSupport;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// What one watch has seen. Time counts from its start, so whatever happened before it
 /// watched, or while it was off, counts as the person's input: it may have been.
@@ -17,6 +17,18 @@ pub struct InputLog {
     /// Nanoseconds from `origin` to the person's last input.
     last_human_ns: AtomicU64,
     watching: AtomicBool,
+    events: AtomicU64,
+    gaps: AtomicU64,
+}
+
+/// What made a watch say the person acted, counted since it started, so that a run with
+/// nobody at the computer can tell an event apart from a gap in the watching.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct InputSeen {
+    /// Events without the backend's own tag.
+    pub events: u64,
+    /// Times the system turned the watch off, so that input may have gone unseen.
+    pub gaps: u64,
 }
 
 impl InputLog {
@@ -27,6 +39,8 @@ impl InputLog {
             origin: Instant::now(),
             last_human_ns: AtomicU64::new(0),
             watching: AtomicBool::new(false),
+            events: AtomicU64::new(0),
+            gaps: AtomicU64::new(0),
         }
     }
 
@@ -49,6 +63,7 @@ impl InputLog {
     /// An input event with this user data arrived; only one this backend posted has its tag.
     pub fn input(&self, user_data: i64) {
         if user_data != self.own_tag {
+            self.events.fetch_add(1, Ordering::Relaxed);
             self.person_may_have_acted();
         }
     }
@@ -57,6 +72,7 @@ impl InputLog {
     /// went unseen meanwhile, so it counts as the person's. When `turn_on` fails the watch
     /// has ended.
     pub fn turned_off(&self, turn_on: impl FnOnce() -> bool) {
+        self.gaps.fetch_add(1, Ordering::Relaxed);
         self.ended();
         if turn_on() {
             self.started();
@@ -71,6 +87,14 @@ impl InputLog {
         }
         let last = self.last_human_ns.load(Ordering::Acquire);
         Some(self.now_ns().saturating_sub(last) as f64 / 1_000_000_000.0)
+    }
+
+    /// See [`InputSeen`].
+    pub fn seen(&self) -> InputSeen {
+        InputSeen {
+            events: self.events.load(Ordering::Relaxed),
+            gaps: self.gaps.load(Ordering::Relaxed),
+        }
     }
 
     fn now_ns(&self) -> u64 {
@@ -100,6 +124,11 @@ impl ActionWatch {
         }
     }
 
+    /// How long the action has run.
+    pub fn ran(&self) -> Duration {
+        self.since.elapsed()
+    }
+
     /// True when the person used the mouse or keyboard since [`ActionWatch::begin`], or
     /// may have unseen: the watch that ran then no longer says. Without a watch at the
     /// start there is nothing to tell by, and `idle_secs` is not asked.
@@ -121,6 +150,10 @@ pub trait InputWatch {
     fn running(&self) -> bool;
     /// See [`InputLog::seconds_since_human_input`].
     fn seconds_since_human_input(&self) -> Option<f64>;
+    /// See [`InputSeen`]; `None` for a watch that does not count.
+    fn seen(&self) -> Option<InputSeen> {
+        None
+    }
 }
 
 type Start<W> = Box<dyn Fn() -> Option<W> + Send + Sync>;
@@ -159,6 +192,11 @@ impl<W: InputWatch> Keeper<W> {
     /// See [`InputLog::seconds_since_human_input`]; `None` also when no watch can run.
     pub fn seconds_since_human_input(&self) -> Option<f64> {
         self.ask(W::seconds_since_human_input)?
+    }
+
+    /// See [`InputSeen`]; `None` without a watch that counts.
+    pub fn seen(&self) -> Option<InputSeen> {
+        self.ask(W::seen)?
     }
 
     fn ask<T>(&self, question: impl FnOnce(&W) -> T) -> Option<T> {
@@ -205,6 +243,17 @@ mod tests {
         assert!(log.seconds_since_human_input().is_some());
         log.ended();
         assert_eq!(log.seconds_since_human_input(), None);
+    }
+
+    #[test]
+    fn a_log_counts_what_made_it_say_the_person_acted() {
+        let log = InputLog::new(OWN);
+        log.started();
+        log.input(OWN);
+        assert_eq!(log.seen(), InputSeen::default());
+        log.input(0);
+        log.turned_off(|| true);
+        assert_eq!(log.seen(), InputSeen { events: 1, gaps: 1 });
     }
 
     #[test]

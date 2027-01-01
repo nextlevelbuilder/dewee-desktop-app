@@ -5,6 +5,7 @@
 //! bounded backoff; when the Gateway refuses the relay key it asks for a new one and ends.
 
 use super::pin::{self, CertificatePin};
+use super::wait::{Waiter, Watched};
 use super::wire::{self, codes, names, InFrame};
 use super::{
     Attached, CancelledCommands, CapabilitiesSnapshot, DisplaySnapshot, Outbound, Queued,
@@ -402,6 +403,8 @@ pub(super) struct Link {
     pub pin_refused: Arc<AtomicBool>,
     /// The commands handed to the broker's loop on this socket that have no answer yet.
     pub unanswered: Cell<Unanswered>,
+    /// What the thread waits on while a socket is served.
+    pub waiter: Waiter,
 }
 
 /// How many commands wait for their answer, and when the last of them came.
@@ -728,7 +731,15 @@ impl Link {
                 return End::Stopped;
             }
         }
-        self.serve(&mut socket, *session, &mut ids, displays, reads)
+        let watched = self.waiter.watch(socket.get_ref().tcp());
+        self.serve(
+            &mut socket,
+            watched.as_ref(),
+            *session,
+            &mut ids,
+            displays,
+            reads,
+        )
     }
 
     fn attach(
@@ -989,6 +1000,7 @@ impl Link {
     fn serve(
         &mut self,
         socket: &mut Socket,
+        watched: Option<&Watched>,
         session: u64,
         ids: &mut u64,
         attached_with: Vec<wire::Display>,
@@ -1003,6 +1015,9 @@ impl Link {
         let heartbeat = self.options.heartbeat;
         let mut next_heartbeat = Instant::now() + heartbeat;
         let mut last_inbound = Instant::now();
+        // The longest the socket went unread since then, which tells a thread held up
+        // here from a Gateway that sent nothing.
+        let (mut looked, mut unread) = (Instant::now(), Duration::ZERO);
         // Declared after each attach, and again when it changes, without waiting: a Gateway
         // without the method refuses it and simply never issues a background command.
         *ids += 1;
@@ -1113,13 +1128,19 @@ impl Link {
                 pending.insert(*ids, Pending::Rules(policy));
             }
             let wait = self.read_wait();
-            if wait != read_wait {
+            if watched.is_none() && wait != read_wait {
                 read_wait = wait;
                 let _ = socket.get_ref().tcp().set_read_timeout(Some(wait));
             }
-            match socket.read() {
+            unread = unread.max(looked.elapsed());
+            looked = Instant::now();
+            let read = match watched {
+                Some(watched) => Self::read_ready(socket, watched),
+                None => socket.read(),
+            };
+            match read {
                 Ok(Message::Text(text)) => {
-                    last_inbound = Instant::now();
+                    (last_inbound, unread) = (Instant::now(), Duration::ZERO);
                     if let Err(end) = self.frame(
                         text.as_bytes(),
                         session,
@@ -1132,7 +1153,7 @@ impl Link {
                     }
                 }
                 Ok(Message::Close(_)) => return lost,
-                Ok(_) => last_inbound = Instant::now(),
+                Ok(_) => (last_inbound, unread) = (Instant::now(), Duration::ZERO),
                 Err(tungstenite::Error::Io(e))
                     if matches!(
                         e.kind(),
@@ -1142,24 +1163,59 @@ impl Link {
                     if socket.flush().is_err() {
                         return lost;
                     }
+                    // Three missed heartbeat answers and no ping: the socket is gone.
+                    // Judged only when a read has just found nothing, so that whatever
+                    // arrived while this thread was held up is read first.
+                    if last_inbound.elapsed() > heartbeat * 3 {
+                        log(&format!(
+                            "the Gateway stopped answering: nothing for {} ms, and the longest \
+                             the socket went unread meanwhile was {} ms",
+                            last_inbound.elapsed().as_millis(),
+                            unread.as_millis()
+                        ));
+                        return lost;
+                    }
+                    // Nothing more has arrived: wait for it, or for something to send.
+                    if watched.is_some() {
+                        self.waiter.wait(wait);
+                    }
                 }
                 Err(e) => {
                     log(&format!("the socket ended: {}", read_error(&e)));
                     return lost;
                 }
             }
-            // Three missed heartbeat answers and no ping: the socket is gone.
-            if last_inbound.elapsed() > heartbeat * 3 {
-                log("the Gateway stopped answering");
-                return lost;
-            }
         }
     }
 
-    /// How long a read may wait before queued messages are looked for again. While a
-    /// command waits for its answer it is short, so the answer, such as the one a revoke
-    /// cut short, leaves at once. A command older than any deadline no longer counts: one
-    /// the broker refused to read gets no answer.
+    /// The next message that has already arrived, without waiting for one: `WouldBlock`
+    /// when there is none. The socket blocks again afterwards, so that sending does.
+    fn read_ready(socket: &mut Socket, watched: &Watched) -> Result<Message, tungstenite::Error> {
+        socket.get_ref().tcp().set_nonblocking(true)?;
+        let mut read = None;
+        let armed = watched.read(|| match socket.read() {
+            Err(tungstenite::Error::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => Err(e),
+            other => {
+                read = Some(other);
+                Ok(())
+            }
+        });
+        socket.get_ref().tcp().set_nonblocking(false)?;
+        match read {
+            Some(read) => read,
+            None => Err(tungstenite::Error::Io(
+                armed
+                    .err()
+                    .unwrap_or_else(|| io::ErrorKind::WouldBlock.into()),
+            )),
+        }
+    }
+
+    /// How long the thread may wait with nothing arriving or queued before it looks at what
+    /// is due. Where the socket is read with a timeout instead, queued messages wait for it
+    /// too, so it is short while a command waits for its answer: the answer, such as the
+    /// one a revoke cut short, then leaves soon. A command older than any deadline no
+    /// longer counts: one the broker refused to read gets no answer.
     fn read_wait(&self) -> Duration {
         let unanswered = self.unanswered.get();
         let recent = unanswered
@@ -1440,6 +1496,109 @@ impl Link {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::install_key::MemorySecretStore;
+    use dewee_desktop_control::{BackgroundReason, BackgroundSupport};
+    use std::net::TcpListener;
+
+    /// The relay's thread can be held up for longer than the Gateway may stay silent, by a
+    /// busy or suspended computer, while what the Gateway sent meanwhile lies unread in the
+    /// socket. It reads that before it judges the Gateway silent.
+    #[test]
+    fn what_arrived_while_the_thread_was_held_up_is_read_before_the_socket_is_judged() {
+        const HEARTBEAT: Duration = Duration::from_millis(500);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+        let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let accepting =
+            std::thread::spawn(move || tungstenite::accept(listener.accept().unwrap().0).unwrap());
+        let (mut socket, _) =
+            tungstenite::client::client_with_config(url.as_str(), Stream::Plain(tcp), None)
+                .unwrap();
+        let mut gateway = accepting.join().unwrap();
+        gateway
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+
+        let (mut waiter, waker) = Waiter::new().unwrap();
+        let (held, is_held) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        waiter.hold = Some(Box::new(move || {
+            held.send(()).unwrap();
+            released.recv().unwrap();
+        }));
+        let (events, _events) = std::sync::mpsc::channel();
+        let (_outbound, queue) = std::sync::mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let options = RelayOptions {
+            heartbeat: HEARTBEAT,
+            ..RelayOptions::default()
+        };
+        let backoff = SharedBackoff::new(&options);
+        let mut link = Link {
+            url: RelayUrl::parse(&url).unwrap(),
+            key: match crate::ipc::parse_host_message(
+                br#"{"type":"connect","ws_url":"ws://127.0.0.1:1/ws","relay_key":"k","device_id":"dev-1"}"#,
+            ) {
+                Ok(crate::ipc::HostMessage::Connect(c)) => c.relay_key,
+                other => panic!("{other:?}"),
+            },
+            device_id: DeviceId::new("dev-1").unwrap(),
+            install_key: InstallKey::load_or_create(&MemorySecretStore::new()).unwrap(),
+            platform: "linux".into(),
+            broker_version: "test".into(),
+            actions: Vec::new(),
+            displays: DisplaySnapshot::default(),
+            capabilities: CapabilitiesSnapshot::new(wire::capabilities(
+                "linux",
+                "linux",
+                "test",
+                &BackgroundSupport::unsupported(BackgroundReason::NotImplemented),
+                1,
+            )),
+            options,
+            first_delay: Duration::ZERO,
+            backoff,
+            clock: Clock::system(),
+            events,
+            link: 1,
+            outbound: queue,
+            stop: Arc::clone(&stop),
+            cancelled: Arc::new(CancelledCommands::default()),
+            switch: StopSwitch::new(|| {}),
+            pins: Vec::new(),
+            pin_refused: Arc::new(AtomicBool::new(false)),
+            unanswered: Default::default(),
+            waiter,
+        };
+        let serving = std::thread::spawn(move || {
+            let watched = link.waiter.watch(socket.get_ref().tcp());
+            assert!(watched.is_some());
+            let reads = PolicyReads::after_attach(0, &WorkspacePolicy::NotOffered);
+            let end = link.serve(&mut socket, watched.as_ref(), 1, &mut 0, Vec::new(), reads);
+            matches!(end, End::Stopped)
+        });
+
+        is_held.recv_timeout(Duration::from_secs(5)).unwrap();
+        gateway.send(Message::Ping(Default::default())).unwrap();
+        std::thread::sleep(HEARTBEAT * 4);
+        release.send(()).unwrap();
+        // The socket is still served: the ping is answered and heartbeats go on.
+        let (mut ponged, mut heartbeats) = (false, 0);
+        while !ponged || heartbeats < 2 {
+            match gateway.read().expect("the relay kept the socket") {
+                Message::Pong(_) => ponged = true,
+                Message::Text(text) if text.as_str().contains(names::HEARTBEAT) => {
+                    heartbeats += 1;
+                    gateway.send(Message::Ping(Default::default())).unwrap();
+                }
+                _ => {}
+            }
+        }
+        stop.store(true, Ordering::SeqCst);
+        waker.wake().unwrap();
+        assert!(serving.join().unwrap(), "the relay ended the socket itself");
+    }
 
     #[test]
     fn the_policy_is_read_again_only_when_behind_and_one_at_a_time() {
