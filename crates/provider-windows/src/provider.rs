@@ -27,6 +27,7 @@ mod elements;
 mod focus;
 
 use focus::Focus;
+pub use focus::SecureCheck;
 #[cfg(test)]
 use focus::{FOCUS_HOLD_MS, FOCUS_MOVE_LIMIT_MS, FOCUS_SETTLE_MS};
 
@@ -91,6 +92,8 @@ pub struct WinProvider<B: Backend> {
     secure: Shared<VecDeque<ElementHandle>>,
     /// Where the focus may have gone since it was last known.
     focus: Focus,
+    /// The check that last refused keys or text as into a password field.
+    refused_by: Option<SecureCheck>,
 }
 
 /// The lane given to [`WinProvider::interrupt_on`] is no longer running.
@@ -140,6 +143,7 @@ impl<B: Backend> WinProvider<B> {
             activating: Shared::default(),
             secure: Shared::default(),
             focus: Focus::default(),
+            refused_by: None,
         }
     }
 
@@ -162,6 +166,11 @@ impl<B: Backend> WinProvider<B> {
     /// The backend.
     pub fn backend(&self) -> &B {
         &self.backend
+    }
+
+    /// Which check last refused keys or text as into a password field.
+    pub fn last_secure_check(&self) -> Option<SecureCheck> {
+        self.refused_by
     }
 
     fn interrupted(&self) -> bool {
@@ -260,10 +269,15 @@ impl<B: Backend> WinProvider<B> {
         let wait = AnswerWait::new();
         let mut waited = 0;
         loop {
-            match self.backend.password_focused() {
+            let check = match self.backend.password_focused() {
                 Some(false) => return Ok(()),
-                None if !wait.over(waited) && !self.interrupted() => {}
-                _ => return Err(ProviderError::SecureInput),
+                None if !wait.over(waited) && !self.interrupted() => None,
+                Some(true) => Some(SecureCheck::PasswordFocusedAtStart),
+                None => Some(SecureCheck::NoAnswerAtStart),
+            };
+            if let Some(check) = check {
+                self.note_secure(check);
+                return Err(ProviderError::SecureInput);
             }
             self.backend.sleep_ms(FOCUS_POLL_MS);
             waited += FOCUS_POLL_MS;
@@ -419,7 +433,8 @@ impl<B: Backend> WinProvider<B> {
         // The next command's checks must see where a last Tab or Enter went. A program may
         // also move the focus on as text arrives, from one digit's field to the next.
         if moving {
-            self.settle_focus(before_move);
+            // What it finds is asked again before the next input.
+            let _ = self.settle_focus(before_move);
         } else {
             self.focus_may_move(progress.into, None);
         }
@@ -462,7 +477,7 @@ impl<B: Backend> WinProvider<B> {
         self.focus_may_move(from, vk);
         // Waited out as within a typed text: the next command may type where it went.
         if vk.is_some_and(|vk| vk == keys::TAB || vk == keys::RETURN) {
-            self.settle_focus(false);
+            let _ = self.settle_focus(false);
         }
         Ok(())
     }

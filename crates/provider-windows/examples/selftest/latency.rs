@@ -159,11 +159,12 @@ fn trial(
         (Ok(at), _) => at,
         (Err(e), result) => {
             return Err(format!(
-                "{e}; the action gave {:?}",
+                "{e}; the action gave {:?}, refused by {:?}",
                 result
                     .as_ref()
                     .map(|_| "success")
-                    .map_err(|e| format!("{e:?}"))
+                    .map_err(|e| format!("{e:?}")),
+                r.session.provider().last_secure_check()
             ))
         }
     };

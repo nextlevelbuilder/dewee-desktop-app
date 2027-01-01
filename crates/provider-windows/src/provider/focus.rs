@@ -57,6 +57,41 @@ pub(super) struct ClickTarget {
     from: Option<u64>,
 }
 
+/// Which check refused keys or text as into a password field. It tells the checks apart
+/// and nothing of what any field holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecureCheck {
+    /// Before a keyboard action: the focused element is a password field.
+    PasswordFocusedAtStart,
+    /// Before a keyboard action: the program did not say what its focused field is.
+    NoAnswerAtStart,
+    /// A Tab or Enter was not seen to move the focus out of a field that does not take it.
+    KeyNotSeenToMove,
+    /// The focus was still moving at the end of the wait for it.
+    FocusNeverRested,
+    /// A password field was clicked and the focus was not seen to leave it.
+    PasswordClicked,
+    /// The element that has the focus is a password field.
+    PasswordFocused,
+    /// The program did not say what has the focus, or whether it takes a password.
+    NoAnswer,
+}
+
+impl SecureCheck {
+    /// A stable name, for logs.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PasswordFocusedAtStart => "password_focused_at_start",
+            Self::NoAnswerAtStart => "no_answer_at_start",
+            Self::KeyNotSeenToMove => "key_not_seen_to_move",
+            Self::FocusNeverRested => "focus_never_rested",
+            Self::PasswordClicked => "password_clicked",
+            Self::PasswordFocused => "password_focused",
+            Self::NoAnswer => "no_answer",
+        }
+    }
+}
+
 /// What is remembered between commands about where the focus may have gone.
 #[derive(Debug, Default)]
 pub(super) struct Focus {
@@ -186,12 +221,27 @@ impl<B: Backend> WinProvider<B> {
         held
     }
 
-    /// Waits for the last input that can have moved the focus to show, and says whether
-    /// where the focus is can be believed. `after_text` is true when text was typed before
-    /// a Tab or Enter of the action running.
-    pub(super) fn settle_focus(&mut self, after_text: bool) -> bool {
+    /// Notes and logs that `check` refused input as into a password field.
+    pub(super) fn note_secure(&mut self, check: SecureCheck) {
+        self.refused_by = Some(check);
+        eprintln!(
+            "dewee computer use: input refused as secure_input: {}",
+            check.as_str()
+        );
+    }
+
+    /// [`Self::refusal`] as into a password field, by `check`.
+    fn secure(&mut self, check: SecureCheck, progress: &Progress) -> ProviderError {
+        self.note_secure(check);
+        self.refusal(ProviderError::SecureInput, progress)
+    }
+
+    /// Waits for the last input that can have moved the focus to show, and says why where
+    /// the focus is cannot be believed, if it cannot. `after_text` is true when text was
+    /// typed before a Tab or Enter of the action running.
+    pub(super) fn settle_focus(&mut self, after_text: bool) -> Result<(), SecureCheck> {
         let Some(moved) = self.focus.moved else {
-            return true;
+            return Ok(());
         };
         let Move { from, at_ms, key } = moved;
         // The same key to the same field that took it before is spared the whole wait,
@@ -220,11 +270,11 @@ impl<B: Backend> WinProvider<B> {
                 self.backend.sleep_ms(FOCUS_POLL_MS);
             }
             if self.interrupted() {
-                return false;
+                return Err(SecureCheck::FocusNeverRested);
             }
             // One that never stops changing is not waited for without end.
             if since(&self.backend) >= FOCUS_MOVE_LIMIT_MS + FOCUS_STABLE_MS {
-                return false;
+                return Err(SecureCheck::FocusNeverRested);
             }
         };
         let believed = match key {
@@ -239,10 +289,11 @@ impl<B: Backend> WinProvider<B> {
             }
             Some(_) => since(&self.backend) >= FOCUS_HOLD_MS,
         };
-        if believed {
-            self.focus.moved = None;
+        if !believed {
+            return Err(SecureCheck::KeyNotSeenToMove);
         }
-        believed
+        self.focus.moved = None;
+        Ok(())
     }
 
     /// Before keys that could enter or submit something, and before each piece of text:
@@ -263,12 +314,12 @@ impl<B: Backend> WinProvider<B> {
             self.guard_keys(focus, progress)?;
             let settled = self.settle_focus(after_text);
             self.guard_keys(focus, progress)?;
-            if !settled {
-                return Err(self.refusal(ProviderError::SecureInput, progress));
+            if let Err(check) = settled {
+                return Err(self.secure(check, progress));
             }
             let report = self.backend.focus_report();
             if self.held_by_password_click(report) {
-                return Err(self.refusal(ProviderError::SecureInput, progress));
+                return Err(self.secure(SecureCheck::PasswordClicked, progress));
             }
             let pause = match (report.password, report.element) {
                 (Some(false), Some(element)) => {
@@ -285,12 +336,18 @@ impl<B: Backend> WinProvider<B> {
                     FOCUS_SETTLE_MS
                 }
                 (Some(true), _) => {
-                    return Err(self.refusal(ProviderError::SecureInput, progress));
+                    return Err(self.secure(SecureCheck::PasswordFocused, progress));
                 }
                 _ => FOCUS_POLL_MS,
             };
             if wait.over(waited) {
-                return Err(self.refusal(ProviderError::SecureInput, progress));
+                // Only an element that changed since the piece before waits this long.
+                let check = if pause == FOCUS_SETTLE_MS {
+                    SecureCheck::FocusNeverRested
+                } else {
+                    SecureCheck::NoAnswer
+                };
+                return Err(self.secure(check, progress));
             }
             self.backend.sleep_ms(pause);
             waited += pause;

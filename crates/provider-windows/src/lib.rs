@@ -54,7 +54,7 @@ pub use dewee_provider_shared::{CaptureSource, OsRect, OwnProcesses};
 pub use guard::{held, releases_at_end, snapshot};
 pub use image::Rgb;
 pub use program::may_start;
-pub use provider::{WinProvider, PROVIDER_NAME};
+pub use provider::{SecureCheck, WinProvider, PROVIDER_NAME};
 pub use state::{desktop_state, hook_behind, parse_window_id, webview_host, window_id};
 pub use synth::{absolute, synthesize, Synthetic};
 
