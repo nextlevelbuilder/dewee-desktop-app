@@ -33,6 +33,7 @@ mod approval_request;
 mod capability;
 mod capture;
 mod command;
+mod element_job;
 mod elements;
 mod files;
 mod grant_create;
@@ -61,6 +62,7 @@ pub use capture::{
     CaptureRegistry, CaptureTransform, MapError, OsPoint, CAPTURE_TTL_MS, MAX_CAPTURES,
 };
 pub use command::{check_command, parse_desktop_command};
+pub use element_job::{ElementJob, ElementOutcome};
 pub use elements::{
     check_elements_command, is_elements_command, parse_elements_command, BackgroundReason,
     BackgroundSupport, ElementAction, ElementHandle, ElementNode, ElementQuery, ElementRole,
@@ -82,9 +84,9 @@ pub use grant_request::{
 };
 pub use plain_text::{is_plain_text, is_refused_in_plain_text};
 pub use provider::{
-    topmost_window_at, ActionOutput, AppInfo, Bounds, DesktopProvider, DisplayInfo, EntryKind,
-    FocusConstraint, FolderEntry, Frame, Permission, ProviderError, ProviderInfo, TakeoverSupport,
-    WindowInfo,
+    topmost_window_at, ActionOutput, AppInfo, Bounds, DesktopProvider, DisplayInfo,
+    ElementLaneFactory, ElementLanes, EntryKind, FocusConstraint, FolderEntry, Frame, Permission,
+    ProviderError, ProviderInfo, TakeoverSupport, WindowInfo, MAX_ELEMENT_LANES,
 };
 pub use session::{Clock, ControlSession, Enablement, Received, Request, RunError};
 pub use workspace_rules::RuleRisk;

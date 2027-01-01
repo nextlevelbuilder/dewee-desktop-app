@@ -18,10 +18,11 @@ use crate::relay::pin::CertificatePin;
 use crate::relay::wire::{ApprovalResolve, Decision};
 use dewee_desktop_control::{
     action_access, is_high_risk, parse_approval_cancelled, parse_approval_request,
-    parse_grant_request, ApprovalPreview, ApprovalRequest, Clock, ControlSession, DesktopAction,
-    DesktopProvider, ElementAction, Enablement, FilesAction, FolderProvider, GrantCreate,
-    GrantRequest, Received, Request, RunError, TakeoverSupport, MAX_CONTROL_GRANT_TTL_SECONDS,
-    MAX_GRANT_TTL_SECONDS, MIN_GRANT_TTL_SECONDS,
+    parse_grant_request, ActionOutput, ApprovalPreview, ApprovalRequest, Clock, ControlSession,
+    DesktopAction, DesktopProvider, ElementAction, ElementJob, ElementOutcome, Enablement,
+    FilesAction, FolderProvider, GrantCreate, GrantRequest, Received, Request, RunError,
+    TakeoverSupport, MAX_CONTROL_GRANT_TTL_SECONDS, MAX_ELEMENT_LANES, MAX_GRANT_TTL_SECONDS,
+    MIN_GRANT_TTL_SECONDS,
 };
 use dewee_device_broker::{
     Approval, ApproverKind, AuthorityContext, ConsentError, ConsentScope, ConsentWindow, FolderId,
@@ -172,8 +173,9 @@ struct Control {
     paused_by_person: bool,
     /// Pauses read from the host that the broker has yet to handle.
     pauses_ahead: usize,
-    /// What the command running now was issued under.
-    running: Option<Running>,
+    /// What the command running now in each slot was issued under: slot 0 is the broker's
+    /// own thread, the others are the element lanes.
+    running: [Option<Running>; SLOTS],
     /// Grants the person stopped, or the Gateway revoked, that the store has not revoked yet.
     stopped_grants: Vec<GrantId>,
     /// What the current relay's Gateway has ended.
@@ -184,13 +186,20 @@ struct Control {
     read_pins: Option<Vec<CertificatePin>>,
 }
 
+/// The broker's own thread and each element lane run one command at a time.
+const SLOTS: usize = MAX_ELEMENT_LANES + 1;
+
+/// The slot of the command the broker's own thread runs.
+const MAIN_SLOT: usize = 0;
+
 /// What a running command was issued under, so that its end can cut it short.
 struct Running {
     grant_id: GrantId,
     lease_generation: u64,
     policy_epoch: u64,
-    /// Its grant's time ran out while it ran.
-    expired: bool,
+    /// Why it was cut short, once it was. Kept until it ends, so that a resume or a new
+    /// connection never lets its result through.
+    cut: Option<FailureCode>,
 }
 
 /// The newest lease generation and policy epoch relay `link` announced. Anything issued under
@@ -219,10 +228,11 @@ impl GatewayEnds {
 }
 
 struct StopInner {
-    /// Given to the provider: it ends a long action between two input events once this
-    /// lane is not running. Paused on every stop and pause and while a command of a
-    /// stopped grant runs, and resumed after, as a stopped lane never runs again.
-    interrupt: Arc<StopLane>,
+    /// One per slot, given to that slot's provider: it ends a long action between two input
+    /// events once this lane is not running. Paused on every stop and pause and while a
+    /// command of a stopped grant runs, and resumed after, as a stopped lane never runs
+    /// again.
+    interrupts: [Arc<StopLane>; SLOTS],
     control: Mutex<Control>,
     /// The current store's device lane.
     device: Mutex<Arc<StopLane>>,
@@ -240,7 +250,8 @@ struct StopInner {
 ///
 /// The person's pause and the stop of one grant come through it too, so each takes effect
 /// while an action runs. So do the Gateway's revoke of a grant, its lease fence and its new
-/// policy epoch, which the relay's thread reports here as soon as it reads them.
+/// policy epoch, which the relay's thread reports here as soon as it reads them. Each
+/// reaches every command running, on the broker's thread and on every element lane.
 #[derive(Clone)]
 pub struct StopSwitch(Arc<StopInner>);
 
@@ -257,7 +268,7 @@ impl StopSwitch {
     /// example to wake the broker's loop.
     pub fn new(on_trip: impl Fn() + Send + Sync + 'static) -> Self {
         Self(Arc::new(StopInner {
-            interrupt: Arc::new(StopLane::new()),
+            interrupts: std::array::from_fn(|_| Arc::new(StopLane::new())),
             control: Mutex::new(Control::default()),
             device: Mutex::new(Arc::new(StopLane::new())),
             tripped: AtomicBool::new(false),
@@ -268,16 +279,44 @@ impl StopSwitch {
 
     /// The lane to give the provider's `interrupt_on`.
     pub fn interrupt_lane(&self) -> Arc<StopLane> {
-        Arc::clone(&self.0.interrupt)
+        Arc::clone(&self.0.interrupts[MAIN_SLOT])
     }
 
-    /// Stops dispatch now: the provider's interrupt lane and the store's device lane.
+    /// The lane to give the provider of element lane `lane`, counted from 0.
+    pub(crate) fn lane_interrupt(&self, lane: usize) -> Arc<StopLane> {
+        Arc::clone(&self.0.interrupts[lane + 1])
+    }
+
+    fn interrupt_all(&self) {
+        for interrupt in &self.0.interrupts {
+            interrupt.pause();
+        }
+    }
+
+    /// Cuts short every running command `why` names a code for.
+    fn cut(&self, control: &mut Control, why: impl Fn(usize, &Running) -> Option<FailureCode>) {
+        for (slot, running) in control.running.iter_mut().enumerate() {
+            let Some(running) = running else {
+                continue;
+            };
+            if let Some(code) = why(slot, running) {
+                running.cut = Some(code);
+                self.0.interrupts[slot].pause();
+            }
+        }
+    }
+
+    /// Stops dispatch now: every provider's interrupt lane and the store's device lane.
     pub fn trip(&self) {
-        // Both lanes before anything that could wait.
-        self.0.interrupt.pause();
+        // Every lane before anything that could wait.
+        self.interrupt_all();
         self.device_lane().stop();
         self.0.tripped.store(true, Ordering::SeqCst);
-        self.hold();
+        {
+            let mut control = self.control();
+            control.held = true;
+            self.cut(&mut control, |_, _| Some(FailureCode::Stopped));
+        }
         (self.0.on_trip)();
     }
 
@@ -290,13 +329,14 @@ impl StopSwitch {
 
     fn pause_locked(&self, control: &mut Control) {
         control.held = true;
-        self.0.interrupt.pause();
+        self.interrupt_all();
         if self.device_lane().pause() {
             control.paused_by_person = true;
+            self.cut(control, |_, _| Some(FailureCode::Paused));
         }
     }
 
-    /// The person's pause: the running action ends between two input events, and nothing
+    /// The person's pause: the running actions end between two input events, and nothing
     /// runs until [`Broker::resume`]. Grants stay.
     pub fn pause(&self) {
         self.pause_locked(&mut self.control());
@@ -314,28 +354,24 @@ impl StopSwitch {
         control.pauses_ahead = control.pauses_ahead.saturating_sub(1);
     }
 
-    /// Ends the running action between two input events, without pausing the device:
+    /// Ends the running actions between two input events, without pausing the device:
     /// the broker is about to end.
     pub(crate) fn hold(&self) {
         let mut control = self.control();
         control.held = true;
-        self.0.interrupt.pause();
+        self.interrupt_all();
     }
 
-    /// Stops one grant: its running action ends between two input events, and the broker
+    /// Stops one grant: its running actions end between two input events, and the broker
     /// revokes it before it runs anything else.
     pub fn stop_grant(&self, grant_id: &GrantId) {
         let mut control = self.control();
         if !control.stopped_grants.contains(grant_id) {
             control.stopped_grants.push(grant_id.clone());
         }
-        if control
-            .running
-            .as_ref()
-            .is_some_and(|r| &r.grant_id == grant_id)
-        {
-            self.0.interrupt.pause();
-        }
+        self.cut(&mut control, |_, r| {
+            (&r.grant_id == grant_id).then_some(FailureCode::GrantRevoked)
+        });
     }
 
     /// Relay `link` is about to start: what an earlier one's Gateway ended says nothing
@@ -375,12 +411,13 @@ impl StopSwitch {
         self.end_under(link, |ended| ended.switched_off = false);
     }
 
-    /// The running command's grant has expired: it ends between two input events.
-    fn grant_expired(&self) {
+    /// The grant of the command running in `slot` has expired: it ends between two input
+    /// events.
+    fn grant_expired(&self, slot: usize) {
         let mut control = self.control();
-        if let Some(running) = &mut control.running {
-            running.expired = true;
-            self.0.interrupt.pause();
+        if let Some(running) = &mut control.running[slot] {
+            running.cut.get_or_insert(FailureCode::GrantExpired);
+            self.0.interrupts[slot].pause();
         }
     }
 
@@ -390,63 +427,107 @@ impl StopSwitch {
             return;
         }
         advance(&mut control.ended);
-        let ended = control.running.as_ref().and_then(|r| control.ended.code(r));
-        if ended.is_some() {
-            self.0.interrupt.pause();
+        for (slot, running) in control.running.iter().enumerate() {
+            let ended = running.as_ref().and_then(|r| control.ended.code(r));
+            if ended.is_some() {
+                self.0.interrupts[slot].pause();
+            }
         }
     }
 
     /// Relay `link` attached and the Gateway says only the grants in `live` still
     /// authorize: a running command of any other ends between two input events.
     pub(crate) fn only_live(&self, link: u64, live: &[GrantId]) {
-        let running = {
+        let gone: Vec<GrantId> = {
             let control = self.control();
-            (control.ended.link == link)
-                .then(|| control.running.as_ref().map(|r| r.grant_id.clone()))
+            if control.ended.link != link {
+                return;
+            }
+            control
+                .running
+                .iter()
                 .flatten()
+                .map(|r| r.grant_id.clone())
+                .filter(|g| !live.contains(g))
+                .collect()
         };
-        if let Some(grant_id) = running.filter(|g| !live.contains(g)) {
+        for grant_id in gone {
             self.stop_grant(&grant_id);
         }
     }
 
-    /// `cmd` is about to run: from now on the end of its grant, lease or policy epoch cuts
-    /// it short. Returns the grants to revoke first, and the code of a lease or epoch of
-    /// `cmd` that ended before the broker's loop reached it: a control action is then not
-    /// started, so an effect that sends no input does not happen either.
-    fn begin(&self, cmd: &CommandEnvelope) -> (Vec<GrantId>, Option<FailureCode>) {
+    /// `cmd` is about to run in `slot`: from now on the end of its grant, lease or policy
+    /// epoch cuts it short. Returns the grants to revoke first, and the code of a lease or
+    /// epoch of `cmd` that ended before the broker's loop reached it: a control action is
+    /// then not started, so an effect that sends no input does not happen either.
+    fn begin(&self, slot: usize, cmd: &CommandEnvelope) -> (Vec<GrantId>, Option<FailureCode>) {
         let mut control = self.control();
         let running = Running {
             grant_id: cmd.grant_id.clone(),
             lease_generation: cmd.lease_generation,
             policy_epoch: cmd.policy_epoch,
-            expired: false,
+            cut: None,
         };
         let ended = control.ended.code(&running);
-        control.running = Some(running);
+        control.running[slot] = Some(running);
         (std::mem::take(&mut control.stopped_grants), ended)
     }
 
-    fn end(&self) {
+    fn end(&self, slot: usize) {
         let mut control = self.control();
-        control.running = None;
+        control.running[slot] = None;
         if !control.held {
-            self.0.interrupt.resume();
+            self.0.interrupts[slot].resume();
         }
     }
 
+    /// The grants stopped or revoked since the last look, for the broker to revoke.
+    fn take_stopped_grants(&self) -> Vec<GrantId> {
+        std::mem::take(&mut self.control().stopped_grants)
+    }
+
+    /// The broker revoked `grant_id`.
     fn grant_revoked(&self, grant_id: &GrantId) {
-        self.control().stopped_grants.retain(|g| g != grant_id);
+        let mut control = self.control();
+        control.stopped_grants.retain(|g| g != grant_id);
+        self.cut(&mut control, |_, r| {
+            (&r.grant_id == grant_id).then_some(FailureCode::GrantRevoked)
+        });
+    }
+
+    /// The broker adopted lease generation `generation`: a command an element lane runs
+    /// under an earlier one ends.
+    fn lanes_fenced(&self, generation: u64) {
+        let mut control = self.control();
+        self.cut(&mut control, |slot, r| {
+            (slot != MAIN_SLOT && r.lease_generation < generation)
+                .then_some(FailureCode::StaleGeneration)
+        });
+    }
+
+    /// The connection is gone: a command an element lane runs ends.
+    fn lanes_detached(&self) {
+        let mut control = self.control();
+        self.cut(&mut control, |slot, _| {
+            (slot != MAIN_SLOT).then_some(FailureCode::CapabilityOff)
+        });
+    }
+
+    /// Why the command in `slot` must not go on to its effect, when something does.
+    fn cut_short(&self, slot: usize) -> Option<FailureCode> {
+        let control = self.control();
+        let running = control.running[slot].as_ref()?;
+        running.cut.or_else(|| control.ended.code(running))
     }
 
     fn paused_by_person(&self) -> bool {
         self.control().paused_by_person
     }
 
-    /// What the person or the Gateway did about the running command of `grant_id` or about
-    /// the device that its result must not get past: the code to answer with instead. A
-    /// takeover is not one: the action reports that itself.
-    fn overruled(&self, grant_id: &GrantId) -> Option<FailureCode> {
+    /// What the person or the Gateway did about the command running in `slot`, of
+    /// `grant_id`, or about the device, that its result must not get past: the code to
+    /// answer with instead. A takeover is not one: the action reports that itself.
+    fn overruled(&self, slot: usize, grant_id: &GrantId) -> Option<FailureCode> {
         let control = self.control();
         if control.stopped_grants.contains(grant_id) {
             return Some(FailureCode::GrantRevoked);
@@ -454,18 +535,15 @@ impl StopSwitch {
         match self.device_lane().state() {
             LaneState::Stopped => Some(FailureCode::Stopped),
             LaneState::Paused if control.paused_by_person => Some(FailureCode::Paused),
-            _ => control.running.as_ref().and_then(|r| {
-                if r.expired {
-                    Some(FailureCode::GrantExpired)
-                } else {
-                    control.ended.code(r)
-                }
-            }),
+            _ => control.running[slot]
+                .as_ref()
+                .and_then(|r| r.cut.or_else(|| control.ended.code(r))),
         }
     }
 
     /// Runs `resume` and lets actions run again, unless a pause was read that the broker
-    /// has yet to handle: that pause came after this resume and overtakes it.
+    /// has yet to handle: that pause came after this resume and overtakes it. A slot still
+    /// running a command that was cut short stays interrupted until it ends.
     fn resume_with<E>(&self, resume: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
         let mut control = self.control();
         if control.pauses_ahead > 0 {
@@ -474,7 +552,11 @@ impl StopSwitch {
         resume()?;
         control.held = false;
         control.paused_by_person = false;
-        self.0.interrupt.resume();
+        for (slot, interrupt) in self.0.interrupts.iter().enumerate() {
+            if control.running[slot].is_none() {
+                interrupt.resume();
+            }
+        }
         Ok(())
     }
 
@@ -585,6 +667,43 @@ impl PendingCommand {
     pub fn command(&self) -> &CommandEnvelope {
         self.parsed.command()
     }
+}
+
+/// What the run of one admitted command needs.
+struct AdmittedCommand {
+    connection: Connection,
+    ctx: AuthorityContext,
+    /// The approval this device's prompt gave for it.
+    approval: Option<Approval>,
+    within_session_grant: bool,
+    takeover_promised: bool,
+}
+
+/// An element command a lane is running, as the broker's thread keeps it.
+#[derive(Debug)]
+pub(crate) struct LaneCommand {
+    parsed: ParsedCommand,
+    slot: usize,
+    was_paused: bool,
+    /// Ends it between two input events once its grant's time runs out.
+    watch: Option<ExpiryWatch>,
+    tenant_id: TenantId,
+    principal_id: PrincipalId,
+}
+
+impl LaneCommand {
+    /// The command.
+    pub(crate) fn command(&self) -> &CommandEnvelope {
+        self.parsed.command()
+    }
+}
+
+/// What [`Broker::start_element_command`] did.
+pub(crate) enum Started {
+    /// A lane runs it.
+    Lane(Box<LaneCommand>, Arc<ElementJob>),
+    /// It was answered at once.
+    Done(CommandOutcome),
 }
 
 /// What [`Broker::receive_command`] decided.
@@ -844,6 +963,8 @@ impl<P: DesktopProvider> Broker<P> {
                     .extend(self.approvals.drain(..).map(|p| p.request.approval_id));
             }
             self.policy_epoch = Some(c.policy.epoch);
+        } else {
+            self.switch.lanes_detached();
         }
         self.connection = connection;
     }
@@ -1734,6 +1855,7 @@ impl<P: DesktopProvider> Broker<P> {
     /// generation than the one adopted is refused and changes nothing.
     pub fn adopt_lease_generation(&mut self, generation: u64) -> Result<(), GenerationWentBack> {
         self.store.adopt_generation(generation)?;
+        self.switch.lanes_fenced(generation);
         self.installation_generation = Some(generation);
         let store = &self.store;
         self.grants
@@ -1830,9 +1952,141 @@ impl<P: DesktopProvider> Broker<P> {
         let PendingCommand {
             parsed, received, ..
         } = *pending;
+        let (was_paused, watch, admitted) = self.admit_command(MAIN_SLOT, &parsed, inputs);
+        let result = admitted.and_then(|admitted| {
+            let connection = &admitted.connection;
+            // A folder is open only while one of its commands runs, so nothing holds
+            // it open between commands; the run checks the grant and the folder.
+            let opened = open_folder(&mut self.session, &self.store, connection, &parsed);
+            let result = self.session.run(Request {
+                cmd: parsed.command(),
+                received: &received,
+                ctx: &admitted.ctx,
+                store: &self.store,
+                policy: &connection.policy,
+                approval: admitted.approval.as_ref().or(inputs.approval),
+                gateway_risk: inputs.gateway_risk,
+                within_session_grant: admitted.within_session_grant,
+                takeover_promised: admitted.takeover_promised,
+            });
+            if let (Some(id), Some(folders)) = (opened, self.session.folders_mut()) {
+                folders.close(&id);
+            }
+            result
+        });
+        // Ended before the result is read, so the watch cannot change it halfway.
+        drop(watch);
+        self.conclude(MAIN_SLOT, &parsed, was_paused, result)
+    }
+
+    /// Starts a received element command on element lane `lane`: every check that needs no
+    /// call to the application. A command that passes is run by the lane with
+    /// [`ElementJob::run`], gated by [`Self::gate_element_command`], and ended by
+    /// [`Self::finish_element_command`]; any other is answered at once.
+    pub(crate) fn start_element_command(
+        &mut self,
+        lane: usize,
+        pending: Box<PendingCommand>,
+        inputs: CommandInputs<'_>,
+    ) -> Started {
+        self.sync_stop();
+        let slot = lane + 1;
+        let PendingCommand {
+            parsed, received, ..
+        } = *pending;
+        let (was_paused, watch, admitted) = self.admit_command(slot, &parsed, inputs);
+        let prepared = admitted.and_then(|admitted| {
+            let job = self.session.prepare_elements(Request {
+                cmd: parsed.command(),
+                received: &received,
+                ctx: &admitted.ctx,
+                store: &self.store,
+                policy: &admitted.connection.policy,
+                approval: admitted.approval.as_ref().or(inputs.approval),
+                gateway_risk: inputs.gateway_risk,
+                within_session_grant: admitted.within_session_grant,
+                takeover_promised: admitted.takeover_promised,
+            })?;
+            Ok((job, admitted.connection))
+        });
+        match prepared {
+            Ok((job, connection)) => Started::Lane(
+                Box::new(LaneCommand {
+                    parsed,
+                    slot,
+                    was_paused,
+                    watch,
+                    tenant_id: connection.tenant_id,
+                    principal_id: connection.principal_id,
+                }),
+                Arc::new(job),
+            ),
+            Err(e) => {
+                drop(watch);
+                Started::Done(self.conclude(slot, &parsed, was_paused, Err(e)))
+            }
+        }
+    }
+
+    /// The broker's answer to a lane that is about to act: what has happened since the
+    /// command started is applied first (a stop, a revoked grant, a lost connection, a
+    /// prompt now open), then the grant and policy checks run against the store as it is.
+    pub(crate) fn gate_element_command(
+        &mut self,
+        command: &LaneCommand,
+        job: &ElementJob,
+        target: TargetState,
+    ) -> Result<(), RunError> {
+        self.sync_stop();
+        for id in self.switch.take_stopped_grants() {
+            self.revoke_grant(&id);
+        }
+        if let Some(code) = self.switch.cut_short(command.slot) {
+            return Err(code.into());
+        }
+        let connection = self
+            .connection
+            .clone()
+            .filter(|c| c.tenant_id == command.tenant_id && c.principal_id == command.principal_id);
+        let (Some(connection), Some(device_id)) = (connection, self.device_id.clone()) else {
+            return Err(FailureCode::CapabilityOff.into());
+        };
+        if self.input_waits_for_consent(command.parsed.command())
+            || self.indicator_missing()
+            || self.policy_unread()
+        {
+            return Err(FailureCode::Busy.into());
+        }
+        let ctx = self.context(&connection, &device_id);
+        job.gate(&self.store, &connection.policy, &ctx, target)
+    }
+
+    /// Ends an element command a lane ran.
+    pub(crate) fn finish_element_command(
+        &mut self,
+        command: LaneCommand,
+        job: &ElementJob,
+        outcome: Result<ElementOutcome, RunError>,
+    ) -> CommandOutcome {
+        self.sync_stop();
+        let result = self.session.finish_elements(job, outcome);
+        drop(command.watch);
+        self.conclude(command.slot, &command.parsed, command.was_paused, result)
+    }
+
+    /// What every command goes through before it runs in `slot`. Returns whether the
+    /// device was already paused, the watch on its grant's time, and what the run needs or
+    /// why there is none. Each call is followed by one [`Self::conclude`] for the same slot,
+    /// with the watch dropped first.
+    fn admit_command(
+        &mut self,
+        slot: usize,
+        parsed: &ParsedCommand,
+        inputs: CommandInputs<'_>,
+    ) -> (bool, Option<ExpiryWatch>, Result<AdmittedCommand, RunError>) {
         // Grants stopped or revoked while this command waited are revoked before it runs,
         // and the end of its own from here on ends it between two input events.
-        let (revoked, ended) = self.switch.begin(parsed.command());
+        let (revoked, ended) = self.switch.begin(slot, parsed.command());
         for id in revoked {
             self.revoke_grant(&id);
         }
@@ -1855,14 +2109,16 @@ impl<P: DesktopProvider> Broker<P> {
             .expires_at_ms(&parsed.command().grant_id)
             .map(|at_ms| {
                 let switch = self.switch.clone();
-                ExpiryWatch::start(self.clock.clone(), at_ms, move || switch.grant_expired())
+                ExpiryWatch::start(self.clock.clone(), at_ms, move || {
+                    switch.grant_expired(slot)
+                })
             })
             .transpose();
-        let ended = match &watch {
-            Ok(_) => ended,
-            Err(_) => Some(FailureCode::Busy),
+        let (watch, ended) = match watch {
+            Ok(watch) => (watch, ended),
+            Err(_) => (None, Some(FailureCode::Busy)),
         };
-        let result = match (ended, self.connection.clone(), self.device_id.clone()) {
+        let admitted = match (ended, self.connection.clone(), self.device_id.clone()) {
             (Some(code), ..) => Err(RunError::Refused(code)),
             _ if consent_pending || indicator_missing || policy_unread => {
                 Err(RunError::Refused(FailureCode::Busy))
@@ -1872,46 +2128,45 @@ impl<P: DesktopProvider> Broker<P> {
             (_, Some(_), Some(_)) if parsed.command().verify_approval().is_err() => {
                 Err(RunError::Refused(FailureCode::ApprovalMismatch))
             }
-            (_, Some(connection), Some(device_id)) => 'run: {
+            (_, Some(connection), Some(device_id)) => 'admit: {
                 let ctx = self.context(&connection, &device_id);
                 // An approval counts only when this device's own prompt gave it. An action
                 // that needs one is never inside the session grant alone.
-                let local = match self.take_approval(parsed.command(), &connection) {
+                let approval = match self.take_approval(parsed.command(), &connection) {
                     Ok(local) => local,
-                    Err(code) => break 'run Err(RunError::Refused(code)),
+                    Err(code) => break 'admit Err(RunError::Refused(code)),
                 };
-                let approval = local.as_ref().or(inputs.approval);
                 let approved_here = is_high_risk(parsed.action.as_str());
                 let within_session_grant = inputs.within_session_grant && !approved_here;
                 let takeover_promised = self.takeover_promised(parsed.command());
-                let connection = &connection;
-                // A folder is open only while one of its commands runs, so nothing holds
-                // it open between commands; the run checks the grant and the folder.
-                let opened = open_folder(&mut self.session, &self.store, connection, &parsed);
-                let result = self.session.run(Request {
-                    cmd: parsed.command(),
-                    received: &received,
-                    ctx: &ctx,
-                    store: &self.store,
-                    policy: &connection.policy,
+                Ok(AdmittedCommand {
+                    connection,
+                    ctx,
                     approval,
-                    gateway_risk: inputs.gateway_risk,
                     within_session_grant,
                     takeover_promised,
-                });
-                if let (Some(id), Some(folders)) = (opened, self.session.folders_mut()) {
-                    folders.close(&id);
-                }
-                result
+                })
             }
             _ => Err(RunError::Refused(FailureCode::CapabilityOff)),
         };
-        // Ended before the result is read, so the watch cannot change it halfway.
-        drop(watch);
+        (was_paused, watch, admitted)
+    }
+
+    /// Turns the run of the command in `slot` into its result message.
+    fn conclude(
+        &mut self,
+        slot: usize,
+        parsed: &ParsedCommand,
+        was_paused: bool,
+        result: Result<ActionOutput, RunError>,
+    ) -> CommandOutcome {
         // A stop or pause that arrived while it ran wins: what it observed is not sent, and
         // an action cut short before any input says why. What input did stays as it is.
         let observation = action_access(parsed.action.as_str()) == Some(Access::Observe);
-        let result = match (self.switch.overruled(&parsed.command().grant_id), result) {
+        let result = match (
+            self.switch.overruled(slot, &parsed.command().grant_id),
+            result,
+        ) {
             (Some(code), Ok(_)) if observation => Err(RunError::Refused(code)),
             // A provider that is interrupted before its first event knows no better code
             // than that it could not act: the target gone, a tree or shortcut it could no
@@ -1926,7 +2181,7 @@ impl<P: DesktopProvider> Broker<P> {
             ) => Err(RunError::Refused(code)),
             (_, result) => result,
         };
-        self.switch.end();
+        self.switch.end(slot);
         // Paused while it ran, and not by the person's pause: they took over.
         if !was_paused && self.is_paused() && !self.switch.paused_by_person() {
             self.takeover_pause = true;
@@ -1943,22 +2198,20 @@ impl<P: DesktopProvider> Broker<P> {
         let message = match result {
             Ok(output) => match encode_output(&output, at_ms)
                 .ok_or(())
-                .and_then(|map| OutgoingMessage::succeeded(&parsed, map).map_err(|_| ()))
+                .and_then(|map| OutgoingMessage::succeeded(parsed, map).map_err(|_| ()))
             {
                 Ok(message) => message,
                 // An observation that cannot be encoded had no effect; anything else may
                 // have, so its outcome is unknown.
-                Err(()) if !control => {
-                    OutgoingMessage::failed(&parsed, FailureCode::ProviderFailed)
-                }
-                Err(()) => OutgoingMessage::outcome_unknown(&parsed, UnknownReason::ResultLost),
+                Err(()) if !control => OutgoingMessage::failed(parsed, FailureCode::ProviderFailed),
+                Err(()) => OutgoingMessage::outcome_unknown(parsed, UnknownReason::ResultLost),
             },
-            Err(RunError::Refused(code)) => OutgoingMessage::failed(&parsed, code),
+            Err(RunError::Refused(code)) => OutgoingMessage::failed(parsed, code),
             Err(RunError::OutcomeUnknown) => {
-                OutgoingMessage::outcome_unknown(&parsed, UnknownReason::ResultLost)
+                OutgoingMessage::outcome_unknown(parsed, UnknownReason::ResultLost)
             }
         };
-        self.remember(&parsed, &message);
+        self.remember(parsed, &message);
         CommandOutcome { message, activity }
     }
 

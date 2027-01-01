@@ -16,6 +16,7 @@ const CLOCK_POLL_MS: u64 = 50;
 
 /// Watches one running command's grant. Dropping it ends the watch and waits for it, so
 /// it never reaches a later command.
+#[derive(Debug)]
 pub(crate) struct ExpiryWatch {
     done: Option<Sender<()>>,
     thread: Option<JoinHandle<()>>,

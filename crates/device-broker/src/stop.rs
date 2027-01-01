@@ -348,6 +348,24 @@ pub struct Admission {
     pub(crate) resource: LaneTicket,
 }
 
+/// The lanes one command was admitted on, held so that another thread can ask whether they
+/// still run, immediately before an effect, without the store. Only
+/// [`crate::GrantStore::admitted_lanes`] makes one.
+#[derive(Debug, Clone)]
+pub struct AdmittedLanes {
+    pub(crate) lanes: [(Arc<StopLane>, LaneTicket); 4],
+}
+
+impl AdmittedLanes {
+    /// `stopped` or `paused` once any of the lanes no longer runs at the epoch the command
+    /// was admitted under. It takes no lock and does no I/O.
+    pub fn check(&self) -> Result<(), FailureCode> {
+        self.lanes
+            .iter()
+            .try_for_each(|(lane, ticket)| lane.check(*ticket))
+    }
+}
+
 /// Runs `effect` for `cmd` only if, immediately before the call:
 ///
 /// - `pass` is policy's decision for this exact request: the same command, workspace,

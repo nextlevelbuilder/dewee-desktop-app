@@ -15,6 +15,7 @@
 
 use dewee_desktop_control::{
     BackgroundReason, BackgroundSupport, Capability, DisplayInfo, ElementAction, RuleRisk,
+    MAX_ELEMENT_LANES,
 };
 use dewee_device_broker::MAX_QUEUED_PER_SESSION;
 use dewee_device_protocol::{
@@ -475,14 +476,15 @@ pub struct CapabilitiesRequest<'a> {
     pub capabilities: &'a Capabilities,
 }
 
-/// The declaration of a `platform` broker over a provider named `provider`. The broker runs
-/// one background command at a time, so it declares that concurrency; text the Gateway
-/// would refuse is left out.
+/// The declaration of a `platform` broker over a provider named `provider`, whose element
+/// commands on different applications run `lanes` at a time (1 without element lanes);
+/// text the Gateway would refuse is left out.
 pub fn capabilities(
     platform: &str,
     provider: &str,
     broker_version: &str,
     support: &BackgroundSupport,
+    lanes: usize,
 ) -> Capabilities {
     let text = |s: &Option<String>| {
         s.clone().filter(|s| {
@@ -513,7 +515,7 @@ pub fn capabilities(
             actions,
             reason: None,
             isolation: "application",
-            max_concurrent: 1,
+            max_concurrent: lanes.clamp(1, MAX_ELEMENT_LANES) as u32,
             queue_limit: MAX_QUEUED_PER_SESSION as u32,
         }
     };
@@ -883,7 +885,10 @@ mod tests {
         };
         let want: Value =
             serde_json::from_slice(&fixture("request.computer.device.capabilities.json")).unwrap();
-        assert_eq!(sent(&capabilities("macos", "macos", "0.1.0", &all)), want);
+        assert_eq!(
+            sent(&capabilities("macos", "macos", "0.1.0", &all, 1)),
+            want
+        );
         let none = BackgroundSupport {
             os_version: Some("24.04".into()),
             session: SessionType::Wayland,
@@ -894,7 +899,10 @@ mod tests {
             "request.computer.device.capabilities.unsupported.json",
         ))
         .unwrap();
-        assert_eq!(sent(&capabilities("linux", "linux", "0.1.0", &none)), want);
+        assert_eq!(
+            sent(&capabilities("linux", "linux", "0.1.0", &none, 1)),
+            want
+        );
         // Actions without find and read, or names outside the table, are not declared, and
         // text the Gateway refuses is left out.
         let odd = BackgroundSupport {
@@ -903,7 +911,7 @@ mod tests {
             compositor: Some("a\nb".into()),
             ..all.clone()
         };
-        let odd = capabilities("linux", "linux", "0.1.0", &odd);
+        let odd = capabilities("linux", "linux", "0.1.0", &odd, 2);
         assert!(odd.background.actions.is_empty());
         assert_eq!(odd.background.reason, Some("not_implemented"));
         assert_eq!((odd.os.version, odd.session.compositor), (None, None));
