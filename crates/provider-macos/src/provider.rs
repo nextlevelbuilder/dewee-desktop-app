@@ -84,6 +84,30 @@ pub struct MacProvider<B: Backend> {
     handles: elements::Shared,
     /// How many element lanes are offered; fewer than two is none.
     lanes: usize,
+    /// Why the latest input action ended before it was done.
+    cut_short: Option<CutShort>,
+}
+
+/// Why an input action ended before it had sent everything. The command's answer says only
+/// that its outcome is unknown once input went out; the self-test reports this beside it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CutShort {
+    /// A stop of the interrupt lane.
+    Stopped,
+    /// The person's input, or a watch that could no longer rule it out: how long ago the
+    /// watch says they acted, and how long the action had run.
+    PersonActed {
+        /// `None` when the watch no longer says.
+        idle: Option<f64>,
+        /// Since the action began.
+        ran: std::time::Duration,
+    },
+    /// Keyboard focus was not where the command may type, or could not be read.
+    FocusElsewhere,
+    /// The application had not said where keys go when the action was stopped.
+    FocusUnanswered,
+    /// A protected surface, one of Dewee's own windows, or an event the system refused.
+    Refused(ProviderError),
 }
 
 /// The bundle id of the system process that shows `CFUserNotification` alerts, Dewee
@@ -121,6 +145,7 @@ impl<B: Backend> MacProvider<B> {
             own: OwnProcesses::of_this_process(),
             handles: elements::Shared::default(),
             lanes: ELEMENT_LANES,
+            cut_short: None,
         }
     }
 
@@ -150,6 +175,7 @@ impl<B: Backend> MacProvider<B> {
         if !reached {
             return Ok(());
         }
+        self.cut_short = Some(CutShort::Refused(ProviderError::OwnWindow));
         if progress.started {
             return Err(self.abort(progress));
         }
@@ -177,6 +203,11 @@ impl<B: Backend> MacProvider<B> {
         &self.backend
     }
 
+    /// Why the latest input action ended before it was done; `None` when it ran through.
+    pub fn cut_short(&self) -> Option<&CutShort> {
+        self.cut_short.as_ref()
+    }
+
     fn interrupted(&self) -> bool {
         self.interrupt
             .as_ref()
@@ -185,7 +216,8 @@ impl<B: Backend> MacProvider<B> {
 
     /// The start of an action under `focus`: nothing sent yet, and the process its events
     /// go to. [`ProviderError::TargetGone`] when the constrained app is not running.
-    fn start(&self, focus: &FocusConstraint) -> Result<Progress, ProviderError> {
+    fn start(&mut self, focus: &FocusConstraint) -> Result<Progress, ProviderError> {
+        self.cut_short = None;
         let to = match focus {
             FocusConstraint::Device | FocusConstraint::Except(_) => None,
             FocusConstraint::App(app) => {
@@ -211,10 +243,19 @@ impl<B: Backend> MacProvider<B> {
     }
 
     /// True when the person used the mouse or keyboard since the action began.
-    fn person_acted(&self, progress: &Progress) -> bool {
-        progress
-            .person
-            .taken_over(|| self.backend.seconds_since_human_input())
+    fn person_acted(&mut self, progress: &Progress) -> bool {
+        let mut idle = None;
+        let acted = progress.person.taken_over(|| {
+            idle = self.backend.seconds_since_human_input();
+            idle
+        });
+        if acted {
+            self.cut_short = Some(CutShort::PersonActed {
+                idle,
+                ran: progress.person.ran(),
+            });
+        }
+        acted
     }
 
     /// Ends the action when the person has taken over: everything held is released, and
@@ -242,6 +283,7 @@ impl<B: Backend> MacProvider<B> {
     /// for one that has not started.
     fn end_if_stopped(&mut self, progress: &Progress) -> Result<(), ProviderError> {
         if self.interrupted() {
+            self.cut_short = Some(CutShort::Stopped);
             return Err(self.abort(progress));
         }
         Ok(())
@@ -265,6 +307,7 @@ impl<B: Backend> MacProvider<B> {
             // It may have landed while the system was answering.
             return self.end_if_stopped(progress);
         };
+        self.cut_short = Some(CutShort::Refused(reason.clone()));
         if progress.started {
             return Err(self.abort(progress));
         }
@@ -281,7 +324,18 @@ impl<B: Backend> MacProvider<B> {
     ) -> Result<(), ProviderError> {
         self.yield_to_person(progress)?;
         self.end_if_stopped(progress)?;
-        let focused = self.backend.keyboard_focus();
+        // A stop does not wait for the application's answer. Without one nothing more is
+        // sent, whatever the constraint: no answer is not the same as no focused window.
+        let interrupt = &self.interrupt;
+        let stopped = || {
+            interrupt
+                .as_ref()
+                .is_some_and(|lane| lane.state() != LaneState::Running)
+        };
+        let Ok(focused) = self.backend.keyboard_focus_unless(&stopped) else {
+            self.cut_short = Some(CutShort::FocusUnanswered);
+            return Err(self.abort(progress));
+        };
         // It may have landed while the application was answering.
         self.end_if_stopped(progress)?;
         let own = focused
@@ -292,9 +346,11 @@ impl<B: Backend> MacProvider<B> {
             FocusConstraint::Device => true,
             _ => focused.is_some_and(|f| keys_allowed(focus, &f.to)),
         };
-        if self.interrupted() || !allowed {
+        if !allowed {
+            self.cut_short = Some(CutShort::FocusElsewhere);
             return Err(self.abort(progress));
         }
+        self.end_if_stopped(progress)?;
         self.refuse_protected(true, progress)
     }
 
@@ -310,7 +366,9 @@ impl<B: Backend> MacProvider<B> {
         self.end_if_stopped(progress)?;
         let verdict = self.point_check(focus, at);
         self.refuse_own(verdict == Err(ProviderError::OwnWindow), progress)?;
-        if self.interrupted() || verdict.is_err() {
+        self.end_if_stopped(progress)?;
+        if verdict.is_err() {
+            self.cut_short = Some(CutShort::FocusElsewhere);
             return Err(self.abort(progress));
         }
         Ok(())
@@ -339,6 +397,7 @@ impl<B: Backend> MacProvider<B> {
     /// unknown outcome.
     fn post(&mut self, event: InputEvent, progress: &mut Progress) -> Result<(), ProviderError> {
         if let Err(e) = self.backend.post(&event, route(&event, progress.to)) {
+            self.cut_short = Some(CutShort::Refused(e.clone()));
             if progress.started {
                 return Err(self.abort(progress));
             }

@@ -13,15 +13,25 @@ use super::{now, Rig, DEVICE, EPOCH, WAIT};
 use dewee_desktop_control::ElementRole;
 use dewee_device_host::broker::StopSwitch;
 use serde_json::{json, Value};
+use std::io::Write as _;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// How often the stop hotkey's press has been taken in full.
 static TRIPS: AtomicUsize = AtomicUsize::new(0);
 
+/// When the work of the press taken last began and ended.
+static TAKEN: Mutex<Option<(Instant, Instant)>> = Mutex::new(None);
+
 /// What every OS's stop hotkey does in this run: the stop, counted once it has returned.
 pub fn trip(switch: &StopSwitch) {
+    let began = Instant::now();
     switch.trip();
+    if let Ok(mut taken) = TAKEN.lock() {
+        *taken = Some((began, Instant::now()));
+    }
     TRIPS.fetch_add(1, Ordering::SeqCst);
 }
 
@@ -55,6 +65,118 @@ pub trait Apps {
     fn open_dialog(&mut self) -> Result<(), String>;
     /// Presses the stop hotkey, as the person would.
     fn stop_hotkey(&mut self) -> Result<(), String>;
+    /// The calls into the OS that ended after `at`, longest after it first, for saying
+    /// what a stop was waiting for. Empty where a run does not record its calls.
+    fn calls_after(&mut self, _at: Instant) -> String {
+        String::new()
+    }
+}
+
+/// Where one stop's time went: each moment in ms from the press.
+struct Spent {
+    trial: usize,
+    /// The hotkey's work began, and ended with the stop recorded.
+    began: f64,
+    recorded: f64,
+    /// The broker told the app it had stopped.
+    told: Option<f64>,
+    /// The two commands' answers reached this test.
+    answers: [f64; 2],
+    /// Lines the broker's journal grew by.
+    records: usize,
+    calls: String,
+}
+
+/// The lines in the files of `dir` and below, which the broker's journal is one of.
+fn lines_under(dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                lines_under(&path)
+            } else {
+                std::fs::read(&path).map_or(0, |b| b.iter().filter(|b| **b == b'\n').count())
+            }
+        })
+        .sum()
+}
+
+/// What one line synced to this disk costs, as the broker's journal writes each record.
+fn synced_append(dir: &Path) -> Result<String, String> {
+    let path = dir.join("synced-append-probe");
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| e.to_string())?;
+    let mut took = Vec::new();
+    for _ in 0..40 {
+        let from = Instant::now();
+        file.write_all(b"{\"probe\":\"a line about as long as a journal record\"}\n")
+            .and_then(|()| file.sync_data())
+            .map_err(|e| e.to_string())?;
+        took.push(ms(from, Instant::now()));
+    }
+    drop(file);
+    let _ = std::fs::remove_file(path);
+    Ok(percentiles(&took))
+}
+
+fn percentiles(samples: &[f64]) -> String {
+    let at = |p: f64| percentile(samples, p).map_or("-".into(), |v| format!("{v:.1}"));
+    format!("{} / {} / {}", at(50.0), at(95.0), at(100.0))
+}
+
+/// Prints where the stops' time went. Nothing is judged by it.
+fn print_spent(spent: &mut [Spent], append: Result<String, String>) {
+    let of = |take: fn(&Spent) -> Option<f64>| {
+        percentiles(&spent.iter().filter_map(take).collect::<Vec<_>>())
+    };
+    println!(
+        "lanes-stop: ms from the press, p50 / p95 / max over {} stops",
+        spent.len()
+    );
+    println!("lanes-stop: hotkey work began {}", of(|s| Some(s.began)));
+    println!("lanes-stop: stop recorded {}", of(|s| Some(s.recorded)));
+    println!("lanes-stop: broker told the app {}", of(|s| s.told));
+    println!(
+        "lanes-stop: first answer {}",
+        of(|s| Some(s.answers[0].min(s.answers[1])))
+    );
+    println!(
+        "lanes-stop: both answers {}",
+        of(|s| Some(s.answers[0].max(s.answers[1])))
+    );
+    println!(
+        "lanes-stop: journal lines per stop {}",
+        of(|s| Some(s.records as f64))
+    );
+    match append {
+        Ok(cost) => println!("lanes-stop: one synced append on this disk {cost}"),
+        Err(e) => println!("lanes-stop: the synced append was not measured: {e}"),
+    }
+    spent.sort_by(|a, b| {
+        let both = |s: &Spent| s.answers[0].max(s.answers[1]);
+        both(b).total_cmp(&both(a))
+    });
+    for s in spent.iter().take(5) {
+        println!(
+            "lanes-stop: slow trial {}: began {:.1}, recorded {:.1}, told {:.1}, answers {:.1} \
+             and {:.1}, {} journal lines{}",
+            s.trial,
+            s.began,
+            s.recorded,
+            s.told.unwrap_or(f64::NAN),
+            s.answers[0],
+            s.answers[1],
+            s.records,
+            s.calls
+        );
+    }
 }
 
 /// A background grant of one application, held by one agent session.
@@ -403,6 +525,7 @@ fn stop_step(rig: &mut Rig, apps: &mut dyn Apps) -> Result<String, String> {
     let mut rng = Rng::new();
     let mut measured = Vec::new();
     let mut finished_first = 0;
+    let mut spent = Vec::new();
     // How long one read takes, so that the press lands inside it.
     let whole = {
         let under = rig.background_grant(apps.id(2), "session-a")?;
@@ -431,6 +554,7 @@ fn stop_step(rig: &mut Rig, apps: &mut dyn Apps) -> Result<String, String> {
             std::thread::sleep(Duration::from_micros(500));
         }
         taken = TRIPS.load(Ordering::SeqCst);
+        let written = lines_under(rig.data_dir());
         let pressed = Instant::now();
         apps.stop_hotkey()?;
         let answers = rig.answers(&[&first, &second])?;
@@ -458,6 +582,35 @@ fn stop_step(rig: &mut Rig, apps: &mut dyn Apps) -> Result<String, String> {
         rig.until("stop taken in full", WAIT, |_| {
             (TRIPS.load(Ordering::SeqCst) > taken).then_some(())
         })?;
+        if stopped.len() == 2 {
+            let (began, recorded) = TAKEN
+                .lock()
+                .ok()
+                .and_then(|taken| *taken)
+                .ok_or("the hotkey's work was not timed")?;
+            let told = rig
+                .out
+                .lines
+                .lock()
+                .map_err(|e| e.to_string())?
+                .iter()
+                .find_map(|(at, line)| {
+                    (*at >= pressed && line["type"] == "state" && line["stopped"] == true)
+                        .then(|| ms(pressed, *at))
+                });
+            spent.push(Spent {
+                trial,
+                began: ms(pressed, began),
+                recorded: ms(pressed, recorded),
+                told,
+                answers: [
+                    ms(pressed, stopped[0].at.max(pressed)),
+                    ms(pressed, stopped[1].at.max(pressed)),
+                ],
+                records: lines_under(rig.data_dir()).saturating_sub(written),
+                calls: apps.calls_after(pressed),
+            });
+        }
         // Nothing more runs until the person resumes.
         let after = rig.element(&on_a, "elements.find", json!({}))?;
         let refused = rig.answers(&[&after])?.remove(0);
@@ -477,6 +630,7 @@ fn stop_step(rig: &mut Rig, apps: &mut dyn Apps) -> Result<String, String> {
                    "reason": "taken_over"}),
         )?;
     }
+    print_spent(&mut spent, synced_append(rig.data_dir()));
     let at = |p: f64| percentile(&measured, p).map_or("-".into(), |v| format!("{v:.1}"));
     let detail = format!(
         "{} of {trials} trials stopped both lanes mid-read ({finished_first} had one finish \

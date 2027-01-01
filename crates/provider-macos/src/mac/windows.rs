@@ -18,6 +18,7 @@ use objc2_core_graphics::{
 };
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A dictionary with string keys, as the window server and the session return them.
 type Dict = CFDictionary<CFString, CFType>;
@@ -297,15 +298,25 @@ pub(super) fn hit_test(x: f64, y: f64, may_hit_self: bool) -> Option<(i32, AxWin
 
 /// The frame and title of the window Accessibility says has focus in process `pid`:
 /// `Ok(None)` when the app has no focused window, `Err` when it cannot be read.
-pub(super) fn focused_window(pid: i32) -> Result<Option<AxWindow>, AXError> {
+/// Once `left` is set the caller no longer waits, and the application is asked no more.
+pub(super) fn focused_window(pid: i32, left: &AtomicBool) -> Result<Option<AxWindow>, AXError> {
+    let asked = || {
+        (!left.load(Ordering::SeqCst))
+            .then_some(())
+            .ok_or(AXError::CannotComplete)
+    };
     run_ax(pid, || {
+        asked()?;
         match ax_copy(&bounded_app(pid), "AXFocusedWindow") {
             Ok(window) => {
                 let window = window
                     .downcast::<AXUIElement>()
                     .map_err(|_| AXError::Failure)?;
                 set_timeout(&window, LIVE_TIMEOUT);
-                Ok(Some((ax_frame(&window), ax_title(&window))))
+                asked()?;
+                let frame = ax_frame(&window);
+                asked()?;
+                Ok(Some((frame, ax_title(&window))))
             }
             Err(AXError::NoValue) => Ok(None),
             Err(e) => Err(e),

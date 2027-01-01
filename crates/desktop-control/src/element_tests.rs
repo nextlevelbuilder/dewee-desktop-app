@@ -304,6 +304,14 @@ fn find_lists_only_the_granted_application_s_elements() {
 }
 
 #[test]
+fn a_find_asks_about_each_window_once_however_many_elements_it_holds() {
+    let mut env = Env::new();
+    assert_eq!(env.find(APP, json!({})).len(), 3);
+    let lookups = &env.session.provider().window_lookups;
+    assert_eq!(lookups.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[test]
 fn a_press_and_a_new_value_take_nothing_from_the_person() {
     let mut env = Env::new();
     let (save, title) = (env.id_of("Save"), env.id_of("Title"));

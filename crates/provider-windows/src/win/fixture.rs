@@ -956,6 +956,16 @@ pub fn desktop_sample() -> DesktopSample {
     }
 }
 
+/// The window `handle` by its class and process, for saying which one a check found.
+pub fn window_label(handle: u32) -> String {
+    let window = super::shell::handle(handle);
+    format!(
+        "{handle} ({:?} of process {:?})",
+        super::shell::class_of(window),
+        super::shell::process_of(window)
+    )
+}
+
 /// How long after the person's last input Windows keeps other programs from taking the
 /// foreground.
 pub fn foreground_lock_timeout() -> Option<u32> {

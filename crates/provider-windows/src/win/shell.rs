@@ -84,7 +84,7 @@ pub(super) fn children(window: HWND) -> Vec<HWND> {
     list
 }
 
-fn process_of(window: HWND) -> Option<i32> {
+pub(super) fn process_of(window: HWND) -> Option<i32> {
     let mut pid = 0u32;
     // SAFETY: `pid` is writable; a window that is gone leaves it 0.
     unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };

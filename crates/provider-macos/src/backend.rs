@@ -105,7 +105,7 @@ pub enum InputEvent {
 /// The most UTF-16 units one Unicode key event carries.
 pub const MAX_UNICODE_UNITS: usize = 20;
 
-pub use dewee_provider_shared::{CaptureSource, KeyboardFocus, OsRect, StackedWindow};
+pub use dewee_provider_shared::{CaptureSource, KeyboardFocus, OsRect, StackedWindow, Unanswered};
 
 /// Where keyboard input goes, and the process that has it. Answered together, so a typed
 /// chunk does not look the application up again.
@@ -177,6 +177,16 @@ pub trait Backend: 'static {
     /// `AXFocusedWindow`), not inferred from the window order. `None` when it cannot be
     /// read.
     fn keyboard_focus(&self) -> Option<Focused>;
+    /// [`Backend::keyboard_focus`], left [`Unanswered`] once `give_up` says so: the
+    /// application answers when it gets to it, and a stop does not wait for that. The
+    /// default asks on this thread and waits.
+    fn keyboard_focus_unless(
+        &mut self,
+        give_up: &dyn Fn() -> bool,
+    ) -> Result<Option<Focused>, Unanswered> {
+        let _ = give_up;
+        Ok(self.keyboard_focus())
+    }
     /// True on the main thread. Input and waits are refused there: the main thread runs
     /// the app's event loop, which delivers the stop hotkey, so a stop could not end them.
     fn on_main_thread(&self) -> bool;

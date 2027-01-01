@@ -1015,10 +1015,15 @@ mod selftest {
                 stopped && refused && title.starts_with("sign-in name:4 password:0"),
                 "the user name was typed, typing stopped at the password field after Tab, \
                  more typing was refused as secure_input and the field stayed empty",
+                // What the provider is told of the field now tells a stale answer from
+                // text that got there before the focus did.
                 format!(
-                    "title {title:?}, first {:?}, second {:?}",
+                    "title {title:?}, first {:?}, second {:?}, password field focused \
+                     {:?}, element {:?}",
                     both.map_err(describe),
-                    again.map_err(describe)
+                    again.map_err(describe),
+                    self.session.provider().backend().password_focused(),
+                    self.session.provider().backend().focused_element()
                 ),
             )
         }

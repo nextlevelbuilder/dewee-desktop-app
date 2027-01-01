@@ -2,7 +2,7 @@
 //! they may land, and what is released.
 
 use super::*;
-use crate::backend::{CaptureSource, Focused, KeyboardFocus, StackedWindow};
+use crate::backend::{CaptureSource, Focused, KeyboardFocus, StackedWindow, Unanswered};
 use dewee_desktop_control::{
     DisplayId, DisplayInfo, KeyCombo, PixelPoint, TakeoverSupport, WindowId, WindowInfo,
 };
@@ -47,6 +47,8 @@ pub(super) struct TestBackend {
     panel_focus: Option<AppId>,
     /// Keyboard focus cannot be read.
     focus_unreadable: bool,
+    /// The focused application does not answer before the action is stopped.
+    focus_unanswered: bool,
     /// Calls come from the main thread.
     pub(super) main_thread: bool,
     /// After this many posted events, keyboard focus moves to this window, once.
@@ -271,6 +273,19 @@ impl Backend for TestBackend {
         }
         self.window_stack()
             .and_then(|stack| dewee_provider_shared::topmost_at(&stack, at).cloned())
+    }
+    fn keyboard_focus_unless(
+        &mut self,
+        give_up: &dyn Fn() -> bool,
+    ) -> Result<Option<Focused>, Unanswered> {
+        if self.focus_unanswered {
+            if let Some(lane) = &self.stops_on_focus {
+                lane.stop();
+                assert!(give_up(), "the stop is what the wait looks at");
+            }
+            return Err(Unanswered);
+        }
+        Ok(self.keyboard_focus())
     }
     fn keyboard_focus(&self) -> Option<Focused> {
         self.focus_queries.set(self.focus_queries.get() + 1);
@@ -899,6 +914,57 @@ fn no_query_starts_once_a_stop_has_landed() {
     assert_eq!(r, Err(ProviderError::TargetGone));
     assert_eq!(p.backend.hit_queries.get(), 0);
     assert!(p.backend.posted.is_empty());
+}
+
+#[test]
+fn a_focus_question_left_unanswered_sends_nothing_even_on_the_whole_computer() {
+    // A focus that cannot be read lets a whole-computer command type; one nobody waited
+    // for decides nothing.
+    let mut p = MacProvider::new(TestBackend::new());
+    p.backend.focus_unanswered = true;
+    for focus in [FocusConstraint::Device, on_app(FIXTURE), on_window("10")] {
+        let r = p.perform(&type_text("a"), &[], &focus);
+        assert_eq!(r, Err(ProviderError::TargetGone));
+        assert!(p.backend.posted.is_empty());
+        assert_eq!(p.cut_short(), Some(&CutShort::FocusUnanswered));
+    }
+    // The stop the wait gives up for is seen by the wait itself.
+    let lane = Arc::new(StopLane::new());
+    let mut p = MacProvider::new(TestBackend::new()).interrupt_on(Arc::clone(&lane));
+    p.backend.focus_unanswered = true;
+    p.backend.stops_on_focus = Some(lane);
+    let r = p.perform(&key(&["cmd", "s"]), &[], &FocusConstraint::Device);
+    assert!(r.is_err(), "{r:?}");
+    assert!(p
+        .backend
+        .posted
+        .iter()
+        .all(|e| matches!(e, InputEvent::KeyDown { .. } | InputEvent::KeyUp { .. })));
+    assert!(held_nothing(&p));
+}
+
+#[test]
+fn an_action_cut_short_says_why() {
+    let mut p = MacProvider::new(TestBackend::new());
+    p.perform(&type_text("a"), &[], &on_app(FIXTURE)).unwrap();
+    assert_eq!(p.cut_short(), None);
+
+    p.backend.focus(&WindowId::new("20").unwrap());
+    assert!(p.perform(&type_text("a"), &[], &on_app(FIXTURE)).is_err());
+    assert_eq!(p.cut_short(), Some(&CutShort::FocusElsewhere));
+
+    // The next action starts without the last one's reason.
+    p.backend.focus(&WindowId::new("10").unwrap());
+    p.perform(&type_text("a"), &[], &on_app(FIXTURE)).unwrap();
+    assert_eq!(p.cut_short(), None);
+
+    let lane = Arc::new(StopLane::new());
+    let mut p = MacProvider::new(TestBackend::new()).interrupt_on(Arc::clone(&lane));
+    p.backend.stop_after = Some((1, lane));
+    assert!(p
+        .perform(&type_text(&"a".repeat(45)), &[], &on_app(FIXTURE))
+        .is_err());
+    assert_eq!(p.cut_short(), Some(&CutShort::Stopped));
 }
 
 #[test]
