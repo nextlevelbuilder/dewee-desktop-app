@@ -202,16 +202,6 @@ jobs:
       - name: Build the self-test
         working-directory: crates
         run: cargo build --locked -p dewee-provider-macos --features selftest --example selftest
-      # One measurement of the element lanes, which macOS does not offer as it ships, to see
-      # where a stop's time goes with two of them. Taken out again before merge.
-      - name: Element lanes measurement
-        continue-on-error: true
-        working-directory: crates
-        timeout-minutes: 20
-        env:
-          DEWEE_SELFTEST: "1"
-          DEWEE_SELFTEST_LANES: "1"
-        run: target/debug/examples/selftest
       # A step the runner's privacy (TCC) permissions do not allow is recorded as skipped,
       # with the permissions it had at the top of the report.
       - name: Parity, stop latency and background element actions
