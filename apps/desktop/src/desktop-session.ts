@@ -606,14 +606,15 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     // The list belongs to one account: another one, or none, never sees it.
     if (!sameAccount(session, before)) {
       opening = null;
+      // Before anything below reads for the new account (dropping the list does): only what was
+      // sent until here is the previous one's.
+      certificate.expire();
       // The host opens nothing for an account that is no longer the active one.
       openings.end();
       openings = newOpenings();
     }
     if (opening || !sameAccount(session, before)) setListing(opening);
     opening = null;
-    // Before the map reads for the new account: only what was sent until here is the previous one's.
-    if (!sameAccount(session, before)) certificate.expire();
     // Nor is the previous account's or workspace's capability map shown any longer.
     capabilities?.sync();
     // After the map, so the warning going away does not ask the previous account's map to read again.
