@@ -505,6 +505,18 @@ fn on_wayland_the_focused_field_is_found_among_the_active_windows() {
 }
 
 #[test]
+fn on_wayland_a_password_field_reported_late_gets_nothing() {
+    let login = Login::new();
+    let mut p = wayland();
+    p.backend.a11y = Some(login.bus.clone());
+    // Reported well after the Tab was sent.
+    login.moves(&mut p, 4, 400, &login.password);
+    let r = p.perform(&type_text("ab\tsecret"), &[], &FocusConstraint::Device);
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    assert_eq!(typed(&p), "ab\t");
+}
+
+#[test]
 fn a_stop_ends_the_wait_for_the_focus_and_nothing_more_is_sent() {
     let login = Login::new();
     let lane = Arc::new(StopLane::new());
