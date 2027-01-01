@@ -21,5 +21,6 @@
   "elements.find": "low",
   "elements.read": "low",
   "elements.press": "medium",
-  "elements.set_value": "medium"
+  "elements.set_value": "medium",
+  "elements.capture": "low"
 }

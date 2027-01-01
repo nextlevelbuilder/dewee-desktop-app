@@ -32,6 +32,9 @@
 //! (`parity/elements.rs`): find, read, press and set_value on GTK 3 windows over the
 //! session's accessibility bus, while another window is typed into. It needs a session bus
 //! and `at-spi2-core`.
+//!
+//! With `DEWEE_SELFTEST_PICTURE=1`, on X11, it runs the privacy gate for the picture of one
+//! window instead (`parity/window-picture.rs`), with and without a compositing manager.
 
 #[cfg(not(target_os = "linux"))]
 fn main() {
@@ -61,6 +64,9 @@ mod picture;
 #[cfg(target_os = "linux")]
 #[path = "parity/revoke.rs"]
 mod revoke;
+#[cfg(target_os = "linux")]
+#[path = "parity/window-picture.rs"]
+mod window_picture;
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -1505,10 +1511,12 @@ mod linux {
         let parity = std::env::var("DEWEE_SELFTEST_PARITY").as_deref() == Ok("1");
         let revoke = std::env::var("DEWEE_SELFTEST_REVOKE").as_deref() == Ok("1");
         let elements = std::env::var("DEWEE_SELFTEST_ELEMENTS").as_deref() == Ok("1");
+        let picture = std::env::var("DEWEE_SELFTEST_PICTURE").as_deref() == Ok("1");
         let lanes = std::env::var("DEWEE_SELFTEST_LANES").as_deref() == Ok("1");
         match SessionKind::from_env() {
             Some(SessionKind::X11) if lanes => return crate::revoke::lanes::run(),
             Some(SessionKind::X11) if elements => return crate::elements::run(),
+            Some(SessionKind::X11) if picture => return crate::window_picture::run(),
             Some(SessionKind::X11) if parity => return crate::parity::run(),
             Some(SessionKind::X11) if revoke => return crate::parity::run_revoke(),
             Some(SessionKind::X11) => {}

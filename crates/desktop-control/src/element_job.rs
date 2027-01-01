@@ -11,15 +11,19 @@
 //!
 //! [`crate::ControlSession::run`] does all three on one thread.
 
-use crate::action::{combine_risk, AppId, WindowId};
+use crate::action::{combine_risk, AppId, ImageFormat, WindowId};
 use crate::elements::{ElementAction, ElementNode, ElementQuery, Recorded};
-use crate::provider::{DesktopProvider, ProviderError};
-use crate::session::{provider_failure, refusal, Clock, RunError};
+use crate::provider::{DesktopProvider, Picture, ProviderError, WindowBinding};
+use crate::session::{
+    provider_failure, refusal, Clock, RunError, JPEG_QUALITIES, MAX_RECAPTURES, MIN_CAPTURE_WIDTH,
+};
 use dewee_device_broker::{
     execute_guarded, Admission, AdmittedLanes, Approval, AuthorityContext, ControlTicket,
     GrantStore, Policy, PolicyRequest, ResolveTarget, Resolved, Risk, TargetState,
 };
-use dewee_device_protocol::{params_digest, CommandEnvelope, FailureCode, TargetId};
+use dewee_device_protocol::{
+    params_digest, CommandEnvelope, FailureCode, TargetId, MAX_CAPTURE_IMAGE_BYTES,
+};
 use std::fmt;
 
 /// A background element command that passed the checks which need nothing from the
@@ -63,6 +67,8 @@ pub enum ElementOutcome {
     Found(Vec<ElementNode>, bool),
     /// `elements.read`: the element.
     Read(ElementNode),
+    /// `elements.capture`: the window shown and its picture.
+    Pictured(WindowId, Picture),
     /// A press or a new value.
     Done,
 }
@@ -124,7 +130,8 @@ impl ElementJob {
     }
 
     /// The command's provider work: the provider's preflight (permissions, lock screen,
-    /// permission prompts); that the person is not using the application they would be
+    /// permission prompts); for a picture, that the window can be pictured, before any
+    /// approval is used; that the person is not using the application they would be
     /// acted on in (the retryable `busy`, so they come first); `gate`, which must answer
     /// with [`ElementJob::gate`] on the thread that owns the store; then, immediately before
     /// the effect, the stop lanes, the person and the element read again, unchanged.
@@ -136,6 +143,12 @@ impl ElementJob {
     ) -> Result<ElementOutcome, RunError> {
         let control = self.is_control();
         provider.preflight_elements(&self.app).map_err(refusal)?;
+        let bound = match &self.action {
+            ElementAction::Capture { window, .. } => {
+                Some(provider.bind_window(&self.app, window).map_err(refusal)?)
+            }
+            _ => None,
+        };
         if control && provider.person_using(&self.app) {
             return Err(FailureCode::Busy.into());
         }
@@ -144,7 +157,19 @@ impl ElementJob {
         if control && provider.person_using(&self.app) {
             return Err(FailureCode::Busy.into());
         }
-        self.perform(provider)
+        match (&self.action, bound) {
+            (
+                ElementAction::Capture {
+                    window,
+                    max_width,
+                    format,
+                },
+                Some(bound),
+            ) => self
+                .picture(provider, window, bound, *max_width, *format)
+                .map(|p| ElementOutcome::Pictured(window.clone(), p)),
+            _ => self.perform(provider),
+        }
     }
 
     /// The broker's checks immediately before the effect, against the store and the policy
@@ -189,6 +214,52 @@ impl ElementJob {
         ctx.target = target.clone();
         execute_guarded(store, pass, &AsResolved(target), cmd, &ctx, |_grant| {})?;
         Ok(())
+    }
+
+    /// Takes the picture of `window`, kept only when it is bound as `bound`, the same
+    /// process, and is still the application's both before and after it, with the command
+    /// still allowed. A picture over [`MAX_CAPTURE_IMAGE_BYTES`] is taken again as JPEG,
+    /// lower in quality and then narrower, as a capture is.
+    fn picture<P: DesktopProvider + ?Sized>(
+        &self,
+        provider: &mut P,
+        window: &WindowId,
+        bound: WindowBinding,
+        max_width: Option<u32>,
+        format: ImageFormat,
+    ) -> Result<Picture, RunError> {
+        let app = &self.app;
+        let same = |provider: &mut P| -> Result<(), RunError> {
+            self.still_allowed()?;
+            let now = provider.bind_window(app, window).map_err(refusal)?;
+            if now != bound || !window_of(provider, window, app) {
+                return Err(FailureCode::TargetUnavailable.into());
+            }
+            Ok(())
+        };
+        let fits = |p: &Picture| (1..=MAX_CAPTURE_IMAGE_BYTES).contains(&p.data.len());
+        same(provider)?;
+        let mut taken = provider
+            .picture_window(app, &bound, max_width, format, 100)
+            .map_err(refusal)?;
+        let first_width = taken.width;
+        for attempt in 0..MAX_RECAPTURES {
+            let width = first_width >> (attempt / JPEG_QUALITIES.len());
+            if fits(&taken) || width < MIN_CAPTURE_WIDTH {
+                break;
+            }
+            same(provider)?;
+            let quality = JPEG_QUALITIES[attempt % JPEG_QUALITIES.len()];
+            taken = provider
+                .picture_window(app, &bound, Some(width), ImageFormat::Jpeg, quality)
+                .map_err(refusal)?;
+        }
+        if !fits(&taken) {
+            return Err(refusal(ProviderError::CaptureTooLarge));
+        }
+        // The window the picture shows is still the one that was granted.
+        same(provider)?;
+        Ok(taken)
     }
 
     /// Carries out the element action. An element is read again first and refused when it

@@ -16,8 +16,8 @@ use crate::install_key::InstallKey;
 use crate::ipc::RelayKey;
 use dewee_desktop_control::Clock;
 use dewee_device_protocol::{
-    parse_device_message, DeviceId, DeviceMessage, PrincipalId, TenantId, MAX_DEADLINE_WINDOW_MS,
-    MAX_FILE_MESSAGE_BYTES,
+    parse_device_message, DeviceId, DeviceMessage, PrincipalId, TenantId, ELEMENT_CAPTURE_ACTION,
+    MAX_DEADLINE_WINDOW_MS, MAX_FILE_MESSAGE_BYTES,
 };
 use dewee_relay_url::RelayUrl;
 use rustls::pki_types::ServerName;
@@ -102,10 +102,22 @@ enum Pending {
     ControlState,
     Displays(Vec<wire::Display>),
     GrantDeny,
-    Capabilities,
+    /// Whether the declaration offered window pictures.
+    Capabilities {
+        pictures: bool,
+    },
     Policy,
     /// The rules of this policy, which counts as read once they are.
     Rules(Box<wire::DevicePolicy>),
+}
+
+/// The capability declarations of one attached socket.
+#[derive(Debug, Default)]
+struct Declarations {
+    /// The Gateway refused one that offered window pictures: it is from before them.
+    without_pictures: bool,
+    /// Declare again now.
+    again: bool,
 }
 
 /// The workspace policy reads of one attached socket. The Gateway states the policy only
@@ -934,17 +946,7 @@ impl Link {
             }
             // Taken by `serve`, which sends the latest list once the displays settle.
             Outbound::DisplaysChanged => None,
-            Outbound::CapabilitiesChanged => {
-                let capabilities = self.capabilities.get();
-                let params = wire::raw(&wire::CapabilitiesRequest {
-                    device_id: &self.device_id,
-                    capabilities: &capabilities,
-                })?;
-                Some((
-                    wire::request(id, names::DEVICE_CAPABILITIES, &params),
-                    Pending::Capabilities,
-                ))
-            }
+            Outbound::CapabilitiesChanged => self.declaration(id, false),
             Outbound::ControlState { state, reason } => {
                 let params = wire::raw(&wire::ControlState {
                     device_id: &self.device_id,
@@ -957,6 +959,30 @@ impl Link {
                 ))
             }
         }
+    }
+
+    /// The frame declaring the latest capabilities, leaving window pictures out for a
+    /// Gateway that does not know them.
+    fn declaration(&self, id: u64, without_pictures: bool) -> Option<(String, Pending)> {
+        let mut capabilities = self.capabilities.get();
+        if without_pictures {
+            capabilities
+                .background
+                .actions
+                .retain(|a| *a != ELEMENT_CAPTURE_ACTION);
+        }
+        let pictures = capabilities
+            .background
+            .actions
+            .contains(&ELEMENT_CAPTURE_ACTION);
+        let params = wire::raw(&wire::CapabilitiesRequest {
+            device_id: &self.device_id,
+            capabilities: &capabilities,
+        })?;
+        Some((
+            wire::request(id, names::DEVICE_CAPABILITIES, &params),
+            Pending::Capabilities { pictures },
+        ))
     }
 
     /// Serves an attached socket until it ends.
@@ -973,6 +999,7 @@ impl Link {
         // The host asks for a comparison after every attach (`DisplaysChanged`), once it
         // has read the displays again for the end of the last socket.
         let mut updates = DisplayUpdates::new(attached_with, &self.options);
+        let mut declarations = Declarations::default();
         let heartbeat = self.options.heartbeat;
         let mut next_heartbeat = Instant::now() + heartbeat;
         let mut last_inbound = Instant::now();
@@ -1008,6 +1035,10 @@ impl Link {
                     updates.changed(Instant::now());
                     continue;
                 }
+                if matches!(queued.body, Outbound::CapabilitiesChanged) {
+                    declarations.again = true;
+                    continue;
+                }
                 *ids += 1;
                 let Some((frame, awaited)) = self.encode(*ids, queued.body) else {
                     log("a queued message could not be encoded");
@@ -1020,6 +1051,17 @@ impl Link {
             }
             if self.stopped() {
                 continue;
+            }
+            if std::mem::take(&mut declarations.again) {
+                *ids += 1;
+                let Some((frame, awaited)) = self.declaration(*ids, declarations.without_pictures)
+                else {
+                    return End::Stopped;
+                };
+                if !Self::send(socket, &frame) {
+                    return lost;
+                }
+                pending.insert(*ids, awaited);
             }
             let now = Instant::now();
             if let Some(list) = updates.take(now, || self.displays.latest()) {
@@ -1084,6 +1126,7 @@ impl Link {
                         &mut pending,
                         &mut updates,
                         &mut reads,
+                        &mut declarations,
                     ) {
                         return end;
                     }
@@ -1137,6 +1180,7 @@ impl Link {
         pending: &mut HashMap<u64, Pending>,
         updates: &mut DisplayUpdates,
         reads: &mut PolicyReads,
+        declarations: &mut Declarations,
     ) -> Result<(), End> {
         let Some(frame) = InFrame::parse(bytes) else {
             log("a frame that does not parse was ignored");
@@ -1155,6 +1199,16 @@ impl Link {
                 };
                 if let Pending::Displays(list) = awaited {
                     Self::displays_answer(&frame, list, updates);
+                    return Ok(());
+                }
+                // A Gateway from before window pictures refuses the whole declaration.
+                if matches!(awaited, Pending::Capabilities { pictures: true })
+                    && frame.ok != Some(true)
+                    && refusal(&frame) == codes::INVALID_REQUEST
+                {
+                    log("declaring again without window pictures");
+                    declarations.without_pictures = true;
+                    declarations.again = true;
                     return Ok(());
                 }
                 self.answer(&frame, awaited, session, reads)?
@@ -1231,7 +1285,7 @@ impl Link {
                     log(&format!("grant denial not taken: {code}"));
                     Ok(true)
                 }
-                Pending::Capabilities => {
+                Pending::Capabilities { .. } => {
                     log(&format!("capability declaration not taken: {code}"));
                     Ok(true)
                 }
@@ -1247,7 +1301,7 @@ impl Link {
             | Pending::DeviceMessage
             | Pending::Displays(_)
             | Pending::GrantDeny
-            | Pending::Capabilities => true,
+            | Pending::Capabilities { .. } => true,
             Pending::Policy => match wire::DevicePolicy::read(payload, &self.device_id) {
                 Some(policy) => {
                     reads.wanted = reads.wanted.max(policy.policy_epoch);

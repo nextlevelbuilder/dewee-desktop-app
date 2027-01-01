@@ -12,10 +12,13 @@
 
 use super::{Backend, WinProvider};
 use crate::backend::{Control, ControlDetails, Desktop, Press, Toggled};
+use crate::state::{parse_window_id, window_id};
 use dewee_desktop_control::{
     AppId, BackgroundReason, BackgroundSupport, ElementHandle, ElementNode, ElementQuery,
-    ElementRole, FoundElements, ProviderError, SessionType, WindowId, WindowInfo,
+    ElementRole, FoundElements, ImageFormat, Picture, ProviderError, SessionType, WindowBinding,
+    WindowId, WindowInfo,
 };
+use dewee_device_protocol::ELEMENT_CAPTURE_ACTION;
 use std::time::{Duration, Instant};
 
 /// How long one `elements.find` may walk, so a slow application cannot hold the broker.
@@ -139,6 +142,11 @@ impl<B: Backend> WinProvider<B> {
         if self.may_change() {
             actions.extend(["elements.press", "elements.set_value"]);
         }
+        // A picture changes nothing, so it needs no stop hotkey. An elevated broker could
+        // picture elevated windows, so it takes none.
+        if !self.backend.broker_elevated() {
+            actions.push(ELEMENT_CAPTURE_ACTION);
+        }
         let (os_version, os_build) = self.backend.os_version();
         BackgroundSupport {
             actions,
@@ -177,6 +185,62 @@ impl<B: Backend> WinProvider<B> {
             return Err(ProviderError::TargetGone);
         }
         Ok(windows)
+    }
+
+    /// The binding of `window`, one of `app`'s, when a picture of it can be taken now.
+    /// Refuses what an element action refuses of an application, and a window that is not
+    /// `app`'s or is minimised. It needs no control an element action could use.
+    pub(super) fn bind_picture(
+        &self,
+        app: &AppId,
+        window: &WindowId,
+    ) -> Result<WindowBinding, ProviderError> {
+        if !self.backend.automation_available() {
+            return Err(ProviderError::UnsupportedEnvironment);
+        }
+        let shown = self
+            .app_windows(app)?
+            .into_iter()
+            .find(|w| w.id == *window)
+            .ok_or(ProviderError::TargetGone)?;
+        if shown.minimized {
+            return Err(ProviderError::TargetGone);
+        }
+        let (handle, pid, started) = parse_window_id(window).ok_or(ProviderError::TargetGone)?;
+        Ok(WindowBinding {
+            pid: u32::try_from(pid).map_err(|_| ProviderError::TargetGone)?,
+            started,
+            handle: u64::from(handle),
+        })
+    }
+
+    /// The picture of the window `binding` names, while it is still that window of `app`.
+    pub(super) fn take_picture(
+        &mut self,
+        app: &AppId,
+        binding: &WindowBinding,
+        max_width: Option<u32>,
+        format: ImageFormat,
+        quality: u8,
+    ) -> Result<Picture, ProviderError> {
+        let handle = u32::try_from(binding.handle).map_err(|_| ProviderError::TargetGone)?;
+        let window = i32::try_from(binding.pid)
+            .ok()
+            .and_then(|pid| window_id(handle, pid, binding.started))
+            .ok_or(ProviderError::TargetGone)?;
+        if self.bind_picture(app, &window)? != *binding {
+            return Err(ProviderError::TargetGone);
+        }
+        let image = self.backend.picture_window(handle)?;
+        let width = max_width.map_or(image.width, |max| image.width.min(max.max(1)));
+        let height = u64::from(image.height) * u64::from(width) / u64::from(image.width.max(1));
+        let height = u32::try_from(height.max(1)).map_err(|_| ProviderError::CaptureTooLarge)?;
+        Ok(Picture {
+            format,
+            data: image.scaled(width, height).encode(format, quality)?,
+            width,
+            height,
+        })
     }
 
     /// Refuses an application this provider cannot work on: none of its windows has a

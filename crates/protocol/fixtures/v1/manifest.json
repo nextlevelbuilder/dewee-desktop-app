@@ -28,6 +28,10 @@
       "sha256": "2b4d57691e9adeed4ecfdfac25d617891316356d51f9d7ccd20ec22bbac17b45"
     },
     {
+      "file": "command.elements.capture.json",
+      "sha256": "9d044203c229139e46f681e0dcf65af99800d301e9e0dcfa97544568d1687cf3"
+    },
+    {
       "file": "command.elements.find.json",
       "sha256": "949b489a0cf45e849470528d708b3e4500f5aed0be9fcb61410c919e09eb2c93"
     },
@@ -122,6 +126,10 @@
     {
       "file": "device.result.displays.list.json",
       "sha256": "caea13caf4a8c799e4c644a745bb90e70621a5ac6ce2178c7a6e8e549ec9d6a8"
+    },
+    {
+      "file": "device.result.elements.capture.json",
+      "sha256": "0790d6a48ec7cf74c6342737499e3946e3e88dc7a730a7d6c7ba4c80c2aac760"
     },
     {
       "file": "device.result.elements.find.json",
@@ -274,6 +282,10 @@
     {
       "file": "event.computer.grant.request.background.json",
       "sha256": "8e9e0faa819eb3e8b5e77a74f70b07066af8f746c3edf23869dad9bbf856aae3"
+    },
+    {
+      "file": "event.computer.grant.request.background.pictures.json",
+      "sha256": "96e3d2202e14d97515dd7f6f3c3ad45dc6ec7e2fa3f4f907ed1f3ec2957b6258"
     },
     {
       "file": "event.computer.grant.request.folder_pick.json",
@@ -514,6 +526,46 @@
     {
       "file": "invalid.command.duplicate_member.json",
       "sha256": "796ff6e48fdf85198a2955258ace16250e8f455e9a00fa7521e4a0f3729a552b"
+    },
+    {
+      "file": "invalid.command.element_capture_desktop_resource.expect.json",
+      "sha256": "7e1174b47cb0f09f42f839b465abcfe1325d438ebe4ef84a897a34ff23c37028"
+    },
+    {
+      "file": "invalid.command.element_capture_desktop_resource.json",
+      "sha256": "1866041ab0608a2835ad47d7c13563ac081b1eed2eecd7b880a6d3aa8a6d8f06"
+    },
+    {
+      "file": "invalid.command.element_capture_in_foreground.expect.json",
+      "sha256": "da6010aff31e82958aae1b397fdac8c638f5d3240feafce8d273f3ca760fb2d5"
+    },
+    {
+      "file": "invalid.command.element_capture_in_foreground.json",
+      "sha256": "ee64256d1e94ac4c477a70fa5f455a07d6dfad2f472680e2cf563f00a1ce988f"
+    },
+    {
+      "file": "invalid.command.element_capture_region.expect.json",
+      "sha256": "6a50ff39613bd83c72cbe351312ccd8f52ab842668660deaf370c0a69883f4fb"
+    },
+    {
+      "file": "invalid.command.element_capture_region.json",
+      "sha256": "d31b4fb9dd2bcdf9208e992ca05037260856c633d58d517f395173b7a41ecf5d"
+    },
+    {
+      "file": "invalid.command.element_capture_window_mismatch.expect.json",
+      "sha256": "6473f851a9d7f29d0b3e543205fbf522b5d7a404931f217c2d9e7d51e794e435"
+    },
+    {
+      "file": "invalid.command.element_capture_window_mismatch.json",
+      "sha256": "eeebaad29f94ef101060bf60bb7d7f2fa5c44f6c798b469c5594dff1c07e4086"
+    },
+    {
+      "file": "invalid.command.element_capture_without_window.expect.json",
+      "sha256": "9e9235d1283c8fb8dc307331ff2cea29b25dde5a33825bd2d7ad7ce7a98b9b70"
+    },
+    {
+      "file": "invalid.command.element_capture_without_window.json",
+      "sha256": "97adfb2c4a9d324f1914c4e56aa63ab73a78451c782a10da6f41fabbc60a1bd3"
     },
     {
       "file": "invalid.command.element_find_screen_target.expect.json",
@@ -1044,6 +1096,14 @@
       "sha256": "0ae529c081de2f4b1915b8226f835ecc71caffd5711aeb56fcb2d27bd4a2372b"
     },
     {
+      "file": "invalid.device.result.elements.capture.capture_id.expect.json",
+      "sha256": "ccea40e9ba745908982725b98bad9314373a2da3c4e4566dc56e65adb4688434"
+    },
+    {
+      "file": "invalid.device.result.elements.capture.capture_id.json",
+      "sha256": "c66bcdee4379962b930b66b55326d9f8d849badd0c7c0d73c28ea1bc4f5ffd0f"
+    },
+    {
       "file": "invalid.device.result.elements.find.no_elements.expect.json",
       "sha256": "d0e181b73550b7ec6f091f716320636870d025abb080e6272b29930039093c50"
     },
@@ -1074,6 +1134,14 @@
     {
       "file": "invalid.device.result.elements.read.secure_value.json",
       "sha256": "ec3af32bb91352d85bb97d510dc69bb5090f8fab097b663620892f34509552df"
+    },
+    {
+      "file": "invalid.device.result.screen.capture.without_capture_id.expect.json",
+      "sha256": "d54cd39831cd66e868ec5faf39f24e1d8513e0b709d7c52df47dfad5753d6be8"
+    },
+    {
+      "file": "invalid.device.result.screen.capture.without_capture_id.json",
+      "sha256": "598909a3dcb621e3d4b305220f0999b8e8e80cc213de1573b827548e76483455"
     },
     {
       "file": "invalid.device.result.windows.list.truncated_not_boolean.expect.json",
@@ -1461,11 +1529,11 @@
     },
     {
       "file": "policy.capabilities.json",
-      "sha256": "5300073d870f666b698bf1b4f1a58dca3c4785153e8e53be4f7466156f67fd5d"
+      "sha256": "0903dcdcb6413b7eb241028e905283861a86242f02d8f213820cda06b2a4bbe1"
     },
     {
       "file": "policy.risks.json",
-      "sha256": "6852d1e117032aad2690216c1296863717441056a4ccfa13ae2dfdbaaf46bb27"
+      "sha256": "fc24175ecb6c39d2ecbb41e146277421232bcc881fda5d47f03af057584061b9"
     },
     {
       "file": "proof.computer.device.attach.json",
@@ -1588,6 +1656,10 @@
       "sha256": "277df484f86f21dceeb5f87f422b82e91b63d7456cbc2ef689b93e401f5b2cda"
     },
     {
+      "file": "request.computer.device.capabilities.pictures.json",
+      "sha256": "02c795b32c01422d483cdb6eed3b0cc3230bfbb6b800788b408ff6465c5d84c5"
+    },
+    {
       "file": "request.computer.device.capabilities.unsupported.json",
       "sha256": "5fce7cbf2468824aedbf22850e5b5649aff4ac469f1238e23d027a79df873a6d"
     },
@@ -1602,6 +1674,10 @@
     {
       "file": "request.computer.grant.create.background.json",
       "sha256": "8f1d65a65ef1c4031ccfadb07c21b3a3d93a0d33b92f6af53033d197e949228f"
+    },
+    {
+      "file": "request.computer.grant.create.background.pictures.json",
+      "sha256": "1193ecb5ff0fd928415c8c8e27eaa9d5d6652f6dca9e9d31e3f0892c91247d22"
     },
     {
       "file": "request.computer.grant.create.clipboard.json",

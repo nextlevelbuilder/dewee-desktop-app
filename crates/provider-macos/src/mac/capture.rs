@@ -9,8 +9,9 @@ use objc2::{available, AnyThread};
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImageCompressionFactor};
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
-    CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGContext, CGImage,
-    CGImageAlphaInfo, CGPreflightScreenCaptureAccess,
+    CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapContextGetBytesPerRow,
+    CGBitmapContextGetData, CGBitmapContextGetHeight, CGBitmapContextGetWidth, CGColorSpace,
+    CGContext, CGImage, CGImageAlphaInfo, CGPreflightScreenCaptureAccess,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSError, NSNumber};
 use objc2_screen_capture_kit::{
@@ -29,6 +30,9 @@ const CAPTURE_TIMEOUT: Duration = Duration::from_secs(10);
 enum Shot {
     Display(u32),
     Window(u32),
+    /// One window without its child windows or shadow, for a picture under a background
+    /// grant.
+    Alone(u32),
 }
 
 fn cg_rect(r: OsRect) -> CGRect {
@@ -83,7 +87,7 @@ fn screenshot(
                                     &NSArray::new(),
                                 )
                             }),
-                        Shot::Window(id) => content
+                        Shot::Window(id) | Shot::Alone(id) => content
                             .windows()
                             .iter()
                             .find(|w| w.windowID() == id)
@@ -120,6 +124,12 @@ fn screenshot(
                     config.setHeight(height);
                     config.setSourceRect(cg_rect(rect));
                     config.setShowsCursor(false);
+                    // A sheet or panel attached to the window is another window, and may be
+                    // another program's.
+                    if matches!(shot, Shot::Alone(_)) && available!(macos = 14.2) {
+                        config.setIncludeChildWindows(false);
+                        config.setIgnoreShadowsSingleWindow(true);
+                    }
                     SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(
                         &filter,
                         &config,
@@ -182,6 +192,24 @@ impl Canvas {
         CGContext::draw_image(Some(&self.context), rect, Some(image));
     }
 
+    /// Every pixel is the same, as a window that drew nothing is.
+    fn is_uniform(&self) -> bool {
+        let data = CGBitmapContextGetData(Some(&self.context)).cast::<u8>();
+        let row = CGBitmapContextGetBytesPerRow(Some(&self.context));
+        let width = CGBitmapContextGetWidth(Some(&self.context));
+        let height = CGBitmapContextGetHeight(Some(&self.context));
+        if data.is_null() || row < width * 4 {
+            return true;
+        }
+        // SAFETY: the context owns `height` rows of `row` bytes at `data`, alive while
+        // `self` is, and nothing draws into it during this borrow.
+        let bytes = unsafe { std::slice::from_raw_parts(data, row * height) };
+        let first = bytes.get(..4);
+        bytes
+            .chunks_exact(row)
+            .all(|line| line[..width * 4].chunks_exact(4).all(|p| Some(p) == first))
+    }
+
     fn image(&self) -> Result<CFRetained<CGImage>, ProviderError> {
         CGBitmapContextCreateImage(Some(&self.context)).ok_or(ProviderError::CaptureTooLarge)
     }
@@ -208,6 +236,32 @@ fn encode(image: &CGImage, format: ImageFormat, quality: u8) -> Result<Vec<u8>, 
     let data = unsafe { rep.representationUsingType_properties(kind, &properties) }
         .ok_or(ProviderError::CaptureTooLarge)?;
     Ok(data.to_vec())
+}
+
+/// The picture of the one window `request` names, from its own content: desktop
+/// independent, so nothing over it appears, and without its child windows. A picture of one
+/// colour is refused. Never prompts for Screen Recording.
+pub(super) fn picture(request: &CaptureRequest) -> Result<Vec<u8>, ProviderError> {
+    if !CGPreflightScreenCaptureAccess() {
+        return Err(ProviderError::OsPermissionMissing(
+            Permission::ScreenRecording,
+        ));
+    }
+    if !available!(macos = 14.2) {
+        return Err(ProviderError::UnsupportedEnvironment);
+    }
+    let CaptureSource::Window(id) = request.source else {
+        return Err(ProviderError::TargetGone);
+    };
+    let (w, h) = (request.width, request.height);
+    let canvas = Canvas::new(w, h)?;
+    let image = screenshot(Shot::Alone(id), request.rect, w as usize, h as usize)?;
+    canvas.draw(&image, 0.0, 0.0, f64::from(w), f64::from(h));
+    if canvas.is_uniform() {
+        return Err(ProviderError::TargetGone);
+    }
+    let image = canvas.image()?;
+    encode(&image, request.format, request.quality)
 }
 
 /// Captures and encodes `request`. Never prompts for Screen Recording: without it, the

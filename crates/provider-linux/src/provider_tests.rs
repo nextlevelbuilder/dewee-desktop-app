@@ -28,7 +28,7 @@ fn other_window() -> WindowId {
 pub(crate) struct TestBackend {
     session: SessionKind,
     displays: Vec<DisplayInfo>,
-    windows: RefCell<Vec<WindowInfo>>,
+    pub(crate) windows: RefCell<Vec<WindowInfo>>,
     pub(crate) posted: Vec<InputEvent>,
     /// Windows above every app window under the point: menus, panels, docks.
     overlays: Vec<StackedWindow>,
@@ -91,6 +91,8 @@ pub(crate) struct TestBackend {
     pub(crate) a11y: Option<std::sync::Arc<dyn crate::accessibility::Accessibility>>,
     pub(crate) focused: Option<crate::backend::FocusedApp>,
     pub(crate) modal: Option<crate::ModalWindows>,
+    /// One window's own content can be read, as with the Composite extension.
+    pub(crate) pictures: bool,
 }
 
 fn bounds(x: i64, y: i64, width: u32, height: u32) -> Bounds {
@@ -194,6 +196,7 @@ impl TestBackend {
             a11y: None,
             focused: None,
             modal: None,
+            pictures: false,
         }
     }
 
@@ -417,6 +420,22 @@ impl Backend for TestBackend {
 
     fn modal_windows(&self, _pid: i32) -> Option<crate::ModalWindows> {
         self.modal
+    }
+
+    fn pictures_windows(&self) -> bool {
+        self.pictures
+    }
+
+    fn bind_window(
+        &self,
+        window: &WindowInfo,
+    ) -> Result<dewee_desktop_control::WindowBinding, ProviderError> {
+        let owner = crate::window_owner(&window.id).ok_or(ProviderError::TargetGone)?;
+        Ok(dewee_desktop_control::WindowBinding {
+            pid: u32::try_from(owner.pid).unwrap(),
+            started: owner.start,
+            handle: u64::from(crate::window_xid(&window.id).unwrap()),
+        })
     }
 }
 

@@ -1,5 +1,7 @@
 //! Captures with `GetImage` on the root window. A window capture shows only that window:
-//! whatever covers it is painted black, so no other app's pixels are shown.
+//! whatever covers it is painted black, so no other app's pixels are shown. A picture of one
+//! window under a background grant is read from the window's own pixmap instead
+//! (`picture`).
 
 use super::Conn;
 use crate::backend::{CaptureRequest, CaptureSource};
@@ -129,10 +131,10 @@ impl Conn {
 }
 
 /// The server held by this connection alone while it lives.
-struct ServerGrab<'a>(&'a Conn);
+pub(super) struct ServerGrab<'a>(&'a Conn);
 
 impl<'a> ServerGrab<'a> {
-    fn new(conn: &'a Conn) -> Result<Self, ProviderError> {
+    pub(super) fn new(conn: &'a Conn) -> Result<Self, ProviderError> {
         conn.conn
             .grab_server()
             .map_err(|_| ProviderError::TargetGone)?;

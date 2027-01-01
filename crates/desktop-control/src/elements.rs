@@ -2,10 +2,13 @@
 //! accessibility elements of one application, without the foreground, the pointer, the
 //! keyboard or the clipboard. This module holds their arguments and mode check, what a
 //! provider reports, and the ids under which the broker hands elements to an agent.
+//!
+//! One of them, `elements.capture`, pictures one window of that application from the
+//! window's own content, for what the elements do not tell. It has no coordinates and no
+//! capture id, so nothing can point into it.
 
-use crate::action::{AppId, WindowId};
+use crate::action::{AppId, ImageFormat, WindowId};
 use crate::command::resource_names_this_device;
-use crate::provider::ProviderError;
 use dewee_device_broker::Risk;
 use dewee_device_protocol::{
     is_element_action, lower_hex, parse_command, Access, ActionName, CommandEnvelope, FailureCode,
@@ -15,6 +18,9 @@ use dewee_device_protocol::{
 use serde_json::{Map, Value};
 use std::collections::VecDeque;
 use std::fmt;
+
+/// The widest a picture may be asked for, in pixels: the contract's largest coordinate.
+const MAX_PICTURE_WIDTH: u64 = 1 << 20;
 
 /// The longest text `elements.set_value` writes, in characters, as `keyboard.type`.
 const MAX_SET_VALUE_CHARS: usize = crate::action::MAX_TYPE_CHARS;
@@ -131,6 +137,15 @@ pub enum ElementAction {
         /// The whole new value.
         value: String,
     },
+    /// `elements.capture`: a picture of one window.
+    Capture {
+        /// The window to picture.
+        window: WindowId,
+        /// The widest the picture may be.
+        max_width: Option<u32>,
+        /// The image format.
+        format: ImageFormat,
+    },
 }
 
 impl fmt::Debug for ElementAction {
@@ -147,7 +162,7 @@ impl ElementAction {
     /// The access the action table gives `name`, or `None` for a name outside it.
     pub fn access_of(name: &str) -> Option<Access> {
         match name {
-            "elements.find" | "elements.read" => Some(Access::Observe),
+            "elements.find" | "elements.read" | "elements.capture" => Some(Access::Observe),
             "elements.press" | "elements.set_value" => Some(Access::Control),
             _ => None,
         }
@@ -160,13 +175,14 @@ impl ElementAction {
             Self::Read { .. } => "elements.read",
             Self::Press { .. } => "elements.press",
             Self::SetValue { .. } => "elements.set_value",
+            Self::Capture { .. } => "elements.capture",
         }
     }
 
     /// Whether the action observes or controls.
     pub fn access(&self) -> Access {
         match self {
-            Self::Find { .. } | Self::Read { .. } => Access::Observe,
+            Self::Find { .. } | Self::Read { .. } | Self::Capture { .. } => Access::Observe,
             Self::Press { .. } | Self::SetValue { .. } => Access::Control,
         }
     }
@@ -182,7 +198,7 @@ impl ElementAction {
     /// The window and element an action on one element names.
     pub fn element(&self) -> Option<(&WindowId, &str)> {
         match self {
-            Self::Find { .. } => None,
+            Self::Find { .. } | Self::Capture { .. } => None,
             Self::Read { window, element }
             | Self::Press { window, element }
             | Self::SetValue {
@@ -195,6 +211,7 @@ impl ElementAction {
     pub fn window(&self) -> Option<&WindowId> {
         match self {
             Self::Find { window, .. } => window.as_ref(),
+            Self::Capture { window, .. } => Some(window),
             _ => self.element().map(|(window, _)| window),
         }
     }
@@ -207,6 +224,7 @@ impl ElementAction {
             "elements.find" => &["window_id", "role", "name", "limit"],
             "elements.read" | "elements.press" => &["window_id", "element_id"],
             "elements.set_value" => &["window_id", "element_id", "value"],
+            "elements.capture" => &["window_id", "max_width", "format"],
             _ => return Err(invalid),
         };
         if args.keys().any(|k| !allowed.contains(&k.as_str())) {
@@ -246,6 +264,28 @@ impl ElementAction {
             });
         }
         let window = window.ok_or(invalid)?;
+        if action.as_str() == "elements.capture" {
+            let max_width = match args.get("max_width") {
+                None => None,
+                Some(v) => Some(
+                    v.as_u64()
+                        .filter(|n| (1..=MAX_PICTURE_WIDTH).contains(n))
+                        .and_then(|n| u32::try_from(n).ok())
+                        .ok_or(invalid)?,
+                ),
+            };
+            let format = match text("format")? {
+                None => ImageFormat::default(),
+                Some("png") => ImageFormat::Png,
+                Some("jpeg") => ImageFormat::Jpeg,
+                Some(_) => return Err(invalid),
+            };
+            return Ok(Self::Capture {
+                window,
+                max_width,
+                format,
+            });
+        }
         let element = text("element_id")?.ok_or(invalid)?;
         if !is_element_id(element) {
             return Err(invalid);
@@ -679,11 +719,6 @@ impl ElementRegistry {
             .filter(|e| now_ms.saturating_sub(e.seen_ms) <= ELEMENT_TTL_MS)
             .cloned()
     }
-}
-
-/// The error of a provider that has no background actions.
-pub(crate) fn no_background<T>() -> Result<T, ProviderError> {
-    Err(ProviderError::UnsupportedAction)
 }
 
 #[cfg(test)]

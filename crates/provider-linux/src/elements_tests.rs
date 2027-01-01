@@ -3,12 +3,12 @@
 
 use super::{role, state};
 use crate::accessibility::{A11yError, Accessibility, NodeInfo, Numeric, ObjectRef, Process};
-use crate::backend::{FocusedApp, SessionKind};
+use crate::backend::{Backend, FocusedApp, SessionKind};
 use crate::provider::tests::{TestBackend, FIXTURE, OTHER};
 use crate::{LinuxProvider, ModalWindows};
 use dewee_desktop_control::{
     AppId, BackgroundReason, DesktopProvider, ElementNode, ElementQuery, ElementRole, OsPoint,
-    ProviderError,
+    ProviderError, WindowId, WindowInfo,
 };
 use dewee_device_broker::{Resolved, StopLane};
 use dewee_device_protocol::TargetId;
@@ -1113,4 +1113,132 @@ fn a_stop_while_the_person_is_looked_for_keeps_the_element_untouched() {
         Err(ProviderError::TargetGone)
     );
     assert!(f.changes().is_empty());
+}
+
+/// The fixture application's windows on the screen, each under the id of the process
+/// `APP_PID` names, with the X id and title given; the other application keeps its own.
+fn on_screen(p: &mut LinuxProvider<TestBackend>, fixtures: &[(u32, &str)]) -> Vec<WindowId> {
+    let windows = p.backend_mut().windows.get_mut();
+    let template = windows
+        .iter()
+        .find(|w| w.app == app(FIXTURE))
+        .cloned()
+        .unwrap();
+    windows.retain(|w| w.app != template.app);
+    let ids: Vec<WindowId> = fixtures
+        .iter()
+        .map(|(xid, title)| {
+            let id = crate::window_id(*xid, APP_PID, 1_765_000_000, BOOT).unwrap();
+            windows.push(WindowInfo {
+                id: id.clone(),
+                title: (*title).to_owned(),
+                ..template.clone()
+            });
+            id
+        })
+        .collect();
+    ids
+}
+
+#[test]
+fn a_picture_is_offered_only_where_one_window_can_be_read() {
+    let f = fixture();
+    let mut p = f.provider();
+    assert!(!p.background_support().actions.contains(&"elements.capture"));
+    p.backend_mut().pictures = true;
+    assert_eq!(
+        p.background_support().actions,
+        [
+            "elements.find",
+            "elements.read",
+            "elements.press",
+            "elements.set_value",
+            "elements.capture"
+        ]
+    );
+    // A picture changes nothing, so it needs no stop shortcut.
+    p.backend_mut().hotkey = false;
+    assert_eq!(
+        p.background_support().actions,
+        ["elements.find", "elements.read", "elements.capture"]
+    );
+}
+
+#[test]
+fn a_picture_is_bound_to_a_window_of_the_application_alone() {
+    let f = fixture();
+    let mut p = f.provider();
+    p.backend_mut().pictures = true;
+    let fixture_app = app(FIXTURE);
+    let ids = on_screen(&mut p, &[(0x40_0001, "Fixture"), (0x40_0002, "Another")]);
+    let bound = p.bind_window(&fixture_app, &ids[1]).unwrap();
+    assert_eq!(
+        (bound.pid, bound.started, bound.handle),
+        (101, 1_765_000_000, 0x40_0002)
+    );
+
+    // Another application's window, under this application's grant.
+    let other = p
+        .backend()
+        .windows()
+        .into_iter()
+        .find(|w| w.app == app(OTHER))
+        .unwrap();
+    assert_eq!(
+        p.bind_window(&fixture_app, &other.id),
+        Err(ProviderError::TargetGone)
+    );
+
+    // A window of the accessibility tree is the one of the screen with its title.
+    let tree = find(&mut p);
+    let named_in_tree = &tree[0].window;
+    assert_eq!(
+        p.bind_window(&fixture_app, named_in_tree).unwrap().handle,
+        0x40_0001
+    );
+    // Two of the same title: none is meant.
+    on_screen(&mut p, &[(0x40_0001, "Fixture"), (0x40_0002, "Fixture")]);
+    assert_eq!(
+        p.bind_window(&fixture_app, named_in_tree),
+        Err(ProviderError::TargetGone)
+    );
+
+    let ids = on_screen(&mut p, &[(0x40_0001, "Fixture")]);
+    p.backend_mut()
+        .windows
+        .get_mut()
+        .last_mut()
+        .unwrap()
+        .minimized = true;
+    assert_eq!(
+        p.bind_window(&fixture_app, &ids[0]),
+        Err(ProviderError::TargetGone)
+    );
+}
+
+#[test]
+fn no_picture_is_bound_on_a_locked_screen_under_a_prompt_or_of_dewees_own_windows() {
+    let f = fixture();
+    let mut p = f.provider();
+    p.backend_mut().pictures = true;
+    let fixture_app = app(FIXTURE);
+    let ids = on_screen(&mut p, &[(0x40_0001, "Fixture")]);
+    assert!(p.bind_window(&fixture_app, &ids[0]).is_ok());
+    p.backend_mut().locked = true;
+    assert_eq!(
+        p.bind_window(&fixture_app, &ids[0]),
+        Err(ProviderError::ScreenLocked)
+    );
+    p.backend_mut().locked = false;
+    p.backend_mut().prompt = true;
+    assert_eq!(
+        p.bind_window(&fixture_app, &ids[0]),
+        Err(ProviderError::PermissionPrompt)
+    );
+    p.backend_mut().prompt = false;
+    let mut p = p.own_processes(dewee_provider_shared::OwnProcesses::new(&[APP_PID]));
+    assert_eq!(
+        p.bind_window(&fixture_app, &ids[0]),
+        Err(ProviderError::OwnWindow)
+    );
 }

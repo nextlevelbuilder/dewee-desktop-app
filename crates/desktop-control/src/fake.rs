@@ -11,7 +11,8 @@ use crate::elements::{
 };
 use crate::provider::{
     topmost_window_at, ActionOutput, AppInfo, Bounds, DesktopProvider, DisplayInfo, ElementLanes,
-    FocusConstraint, Frame, ProviderError, ProviderInfo, TakeoverSupport, WindowInfo,
+    FocusConstraint, Frame, Picture, ProviderError, ProviderInfo, TakeoverSupport, WindowBinding,
+    WindowInfo,
 };
 use dewee_device_broker::{Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
@@ -225,6 +226,14 @@ pub struct FakeProvider {
     pub person_app: Option<AppId>,
     /// Returned by the next press or new value instead of its effect, once.
     pub element_error: Option<ProviderError>,
+    /// The process every window is reported to belong to, as (pid, start time).
+    pub window_process: (u32, u64),
+    /// When set, the process id is given to a new process while the next picture is taken.
+    pub recycle_during_picture: bool,
+    /// Returned by every `bind_window` while set: a missing permission, say.
+    pub picture_error: Option<ProviderError>,
+    /// Every picture taken, as (window handle, max width, JPEG quality).
+    pub pictures: Vec<(u64, Option<u32>, u8)>,
 }
 
 fn bounds(x: i64, y: i64, width: u32, height: u32) -> Bounds {
@@ -338,6 +347,10 @@ impl Default for FakeProvider {
             pressed: Vec::new(),
             person_app: None,
             element_error: None,
+            window_process: (4_242, 1),
+            recycle_during_picture: false,
+            picture_error: None,
+            pictures: Vec::new(),
         }
     }
 }
@@ -841,6 +854,62 @@ impl DesktopProvider for FakeProvider {
         }
         self.check_os_prompt()?;
         self.preflight_error.take().map_or(Ok(()), Err)
+    }
+
+    fn bind_window(
+        &mut self,
+        app: &AppId,
+        window: &WindowId,
+    ) -> Result<WindowBinding, ProviderError> {
+        self.check_os_prompt()?;
+        if let Some(refused) = self.picture_error.clone() {
+            return Err(refused);
+        }
+        let handle = self
+            .windows
+            .iter()
+            .position(|w| &w.id == window && &w.app == app && !w.minimized)
+            .ok_or(ProviderError::TargetGone)?;
+        Ok(WindowBinding {
+            pid: self.window_process.0,
+            started: self.window_process.1,
+            handle: handle as u64,
+        })
+    }
+
+    fn picture_window(
+        &mut self,
+        _app: &AppId,
+        binding: &WindowBinding,
+        max_width: Option<u32>,
+        format: ImageFormat,
+        quality: u8,
+    ) -> Result<Picture, ProviderError> {
+        self.performed.push("elements.capture");
+        self.pictures.push((binding.handle, max_width, quality));
+        let window = self
+            .windows
+            .get(binding.handle as usize)
+            .ok_or(ProviderError::TargetGone)?;
+        let scale = self.display(&window.display)?.scale_factor;
+        let (mut width, mut height) = (
+            px(window.bounds.width, scale),
+            px(window.bounds.height, scale),
+        );
+        if let Some(max) = max_width.filter(|max| *max < width) {
+            height =
+                ((f64::from(height) * f64::from(max) / f64::from(width)).round() as u32).max(1);
+            width = max;
+        }
+        if std::mem::take(&mut self.recycle_during_picture) {
+            self.window_process.1 += 1;
+        }
+        Ok(Picture {
+            format,
+            data: vec![0; (self.encoded_size)(format, width, height, quality)],
+            width,
+            height,
+        })
     }
 
     fn find_elements(

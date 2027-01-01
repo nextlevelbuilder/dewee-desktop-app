@@ -1,0 +1,18 @@
+{
+  "device_id": "0193a5b0-7000-4000-8000-0000000000d1",
+  "request_id": "0193a5b0-7000-4000-8000-0000000000f3",
+  "agent_id": "0193a5b0-7000-4000-8000-0000000000b1",
+  "agent_name": "Research assistant",
+  "session_id": "agent:example-agent:app:direct:usr_0123456789abcdef0123456789abcdef-1a2b3c4d",
+  "mode": {
+    "access": "observe",
+    "presence": "background"
+  },
+  "resource": "app:com.apple.TextEdit",
+  "actions": [
+    "elements.find",
+    "elements.read",
+    "elements.capture"
+  ],
+  "reason": "Look at the chart in your report while you keep working"
+}

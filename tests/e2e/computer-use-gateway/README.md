@@ -10,6 +10,8 @@ hotkey). It then:
 - ends one grant and checks that the other grants keep working;
 - reads and changes a GTK window's fields and buttons while another window keeps the keyboard, and
   checks that a password field is refused;
+- pictures that window while another program's window covers it, under a consent of its own
+  (reported as a `GAP` on a Gateway from before window pictures);
 - has two agent sessions act on two applications at once;
 - attaches a virtual screen as a second installation, with its own consent, input and stop.
 

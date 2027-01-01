@@ -25,6 +25,7 @@ use dewee_desktop_control::{
     WindowId, WindowInfo,
 };
 use dewee_provider_shared::Keeper;
+use objc2::available;
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
@@ -117,10 +118,15 @@ impl System {
     }
 }
 
-/// When process `pid` started, Unix seconds, from the kernel; `None` when it is gone. This,
-/// not `NSRunningApplication.launchDate`, which is nil for a process LaunchServices did not
-/// start (a binary run from Terminal), tells a reused pid apart.
+/// When process `pid` started, Unix seconds; `None` when it is gone.
 fn process_start_secs(pid: i32) -> Option<u64> {
+    Some(process_start_micros(pid)? / 1_000_000)
+}
+
+/// When process `pid` started, Unix microseconds, from the kernel; `None` when it is gone.
+/// This, not `NSRunningApplication.launchDate`, which is nil for a process LaunchServices did
+/// not start (a binary run from Terminal), tells a reused pid apart.
+fn process_start_micros(pid: i32) -> Option<u64> {
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
     let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
     // SAFETY: the buffer is a writable proc_bsdinfo of the size passed, which is what the
@@ -140,7 +146,11 @@ fn process_start_secs(pid: i32) -> Option<u64> {
     // SAFETY: the kernel filled the whole struct, and it started zeroed, which is a valid
     // proc_bsdinfo (plain integers and byte arrays) in any case.
     let info = unsafe { info.assume_init() };
-    Some(info.pbi_start_tvsec)
+    Some(
+        info.pbi_start_tvsec
+            .saturating_mul(1_000_000)
+            .saturating_add(info.pbi_start_tvusec),
+    )
 }
 
 /// Where keyboard input goes: the frontmost app and its `AXFocusedWindow`, named only when
@@ -223,6 +233,19 @@ fn window_id(w: &RawWindow) -> Option<WindowId> {
 impl Backend for System {
     fn screen_recording_granted(&self) -> bool {
         CGPreflightScreenCaptureAccess()
+    }
+
+    fn pictures_windows(&self) -> bool {
+        // The first release that can leave a window's child windows out of its capture.
+        available!(macos = 14.2)
+    }
+
+    fn process_start(&self, pid: i32) -> Option<u64> {
+        process_start_micros(pid)
+    }
+
+    fn picture_window(&mut self, request: &CaptureRequest) -> Result<Vec<u8>, ProviderError> {
+        capture::picture(request)
     }
 
     fn accessibility_granted(&self) -> bool {

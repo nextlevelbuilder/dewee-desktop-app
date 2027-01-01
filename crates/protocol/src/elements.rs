@@ -1,6 +1,10 @@
 //! The background element actions (ADR-039 §13): actions on the accessibility elements of
 //! one application, which need neither the foreground, the pointer, the keyboard nor the
 //! clipboard. Their names, bounds and the shape of their results.
+//!
+//! `elements.capture` is the one that shows pixels: a picture of one window of the granted
+//! application, taken from that window's own content. It has no coordinates and no
+//! `capture_id`, so no pointer action can name it.
 
 use crate::envelope::ProtocolError;
 use serde_json::{Map, Value};
@@ -8,12 +12,18 @@ use serde_json::{Map, Value};
 /// The background element actions, in the contract's order. They run only with presence
 /// `background`, under a grant of one application, and a broker never lists them in an
 /// attach, which an older Gateway would refuse.
-pub const ELEMENT_ACTIONS: [&str; 4] = [
+pub const ELEMENT_ACTIONS: [&str; 5] = [
     "elements.find",
     "elements.read",
     "elements.press",
     "elements.set_value",
+    ELEMENT_CAPTURE_ACTION,
 ];
+
+/// The background action that pictures one window of the granted application.
+pub const ELEMENT_CAPTURE_ACTION: &str = "elements.capture";
+/// The widest or tallest window picture, in pixels: the contract's largest coordinate.
+const MAX_PICTURE_SIDE: u64 = 1 << 20;
 
 /// The most elements one `elements.find` result carries.
 pub const MAX_ELEMENTS: usize = 100;
@@ -51,8 +61,9 @@ pub fn is_element_action(name: &str) -> bool {
 }
 
 /// Checks the success output of an element action: `elements.find` carries `elements` and
-/// optionally `truncated`, `elements.read` one element's members, and `elements.press` and
-/// `elements.set_value` nothing. Every refusal is `invalid_command`.
+/// optionally `truncated`, `elements.read` one element's members, `elements.capture` the
+/// picture of one window, and `elements.press` and `elements.set_value` nothing. Every
+/// refusal is `invalid_command`.
 pub(crate) fn validate_element_output(
     action: &str,
     output: &Map<String, Value>,
@@ -69,6 +80,7 @@ pub(crate) fn validate_element_output(
                     })
         }
         "elements.read" => element(output),
+        ELEMENT_CAPTURE_ACTION => picture(output),
         _ => output.is_empty(),
     };
     if ok {
@@ -93,6 +105,24 @@ fn text(value: Option<&Value>, max: usize) -> bool {
     value
         .and_then(Value::as_str)
         .is_some_and(|s| s.chars().count() <= max)
+}
+
+/// True for the output of `elements.capture`: the window shown, its image and size, and when it
+/// was taken. There is no `capture_id`, scale or cursor, nothing a pointer action could use.
+/// The image itself is bounded where the message is parsed.
+fn picture(output: &Map<String, Value>) -> bool {
+    let number = |name: &str, lo: u64, hi: u64| {
+        output
+            .get(name)
+            .and_then(Value::as_u64)
+            .is_some_and(|n| (lo..=hi).contains(&n))
+    };
+    output.len() == 5
+        && is_id(output.get("window_id"))
+        && output.get("image").is_some_and(Value::is_object)
+        && number("width", 1, MAX_PICTURE_SIDE)
+        && number("height", 1, MAX_PICTURE_SIDE)
+        && number("captured_at_ms", 0, i64::MAX as u64)
 }
 
 /// True for one element of a result. A secure element, such as a password field, carries no
@@ -181,5 +211,27 @@ mod tests {
         }
         let many: Vec<Value> = (0..=MAX_ELEMENTS).map(|_| field()).collect();
         assert!(!check("elements.find", json!({"elements": many})));
+    }
+
+    #[test]
+    fn a_window_picture_carries_no_capture_id_or_coordinates() {
+        let picture = || {
+            json!({"window_id": "w-1", "image": {"mime": "image/png", "data_base64": "aGk="},
+                   "width": 2, "height": 2, "captured_at_ms": 1})
+        };
+        assert!(check("elements.capture", picture()));
+        for (member, value) in [
+            ("capture_id", json!("cap-1")),
+            ("scale_factor", json!(2.0)),
+            ("cursor", json!({"x": 0, "y": 0})),
+            ("window_id", json!("a b")),
+            ("width", json!(0)),
+            ("height", json!(1.5)),
+            ("captured_at_ms", json!(-1)),
+        ] {
+            let mut out = picture();
+            out[member] = value.clone();
+            assert!(!check("elements.capture", out), "{member}: {value}");
+        }
     }
 }

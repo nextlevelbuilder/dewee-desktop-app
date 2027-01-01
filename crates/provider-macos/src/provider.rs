@@ -5,9 +5,9 @@ use crate::backend::{Backend, CaptureRequest, Flags, InputEvent, MouseButton, MA
 use crate::keys;
 use dewee_desktop_control::{
     ActionOutput, AppId, BackgroundSupport, Bounds, Button, CaptureTarget, DesktopAction,
-    DesktopProvider, DisplayInfo, ElementHandle, ElementNode, ElementQuery, FocusConstraint,
-    FoundElements, Frame, ImageFormat, Key, Modifier, OsPoint, Permission, ProviderError,
-    ProviderInfo, Region,
+    DesktopProvider, DisplayInfo, ElementHandle, ElementLanes, ElementNode, ElementQuery,
+    FocusConstraint, FoundElements, Frame, ImageFormat, Key, Modifier, OsPoint, Permission,
+    Picture, ProviderError, ProviderInfo, Region, WindowBinding, WindowId,
 };
 use dewee_device_broker::{LaneState, Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
@@ -22,6 +22,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 mod elements;
+mod picture;
 
 /// The provider's name, as the broker reports it on attach.
 pub const PROVIDER_NAME: &str = "macos-native";
@@ -786,6 +787,25 @@ impl<B: Backend> DesktopProvider for MacProvider<B> {
         self.background()
     }
 
+    fn bind_window(
+        &mut self,
+        app: &AppId,
+        window: &WindowId,
+    ) -> Result<WindowBinding, ProviderError> {
+        self.bind_picture(app, window)
+    }
+
+    fn picture_window(
+        &mut self,
+        app: &AppId,
+        binding: &WindowBinding,
+        max_width: Option<u32>,
+        format: ImageFormat,
+        quality: u8,
+    ) -> Result<Picture, ProviderError> {
+        self.take_picture(app, binding, max_width, format, quality)
+    }
+
     fn preflight_elements(&mut self, app: &AppId) -> Result<(), ProviderError> {
         self.element_guard(app).map(|_| ())
     }
@@ -966,6 +986,26 @@ impl<B: Backend> DesktopProvider for MacProvider<B> {
             return Err(ProviderError::UnsupportedAction);
         };
         self.capture(target, *region, Some(max_width), ImageFormat::Jpeg, quality)
+    }
+
+    /// An application here goes by one id.
+    fn app_aliases(&self, _apps: &[AppId]) -> Vec<Vec<AppId>> {
+        Vec::new()
+    }
+
+    /// Without lanes, commands run one at a time and no lock on an application is needed.
+    fn app_identity(&self, _app: &AppId) -> Option<Vec<String>> {
+        None
+    }
+
+    /// Which document a window shows is not read here: a write is held to its window.
+    fn window_document(&self, _app: &AppId, _window: &WindowId) -> Option<String> {
+        None
+    }
+
+    /// Element commands run one at a time on the broker's thread.
+    fn element_lanes(&self) -> Option<ElementLanes> {
+        None
     }
 
     fn release_all(&mut self) {

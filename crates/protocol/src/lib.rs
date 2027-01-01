@@ -29,8 +29,8 @@ pub mod strict;
 pub use attach::{attach_message, is_valid_nonce, ATTACH_DOMAIN, CHALLENGE_TTL_MS, KEY_PREFIX};
 pub use digest::{canonical_params, lower_hex, params_digest};
 pub use elements::{
-    is_element_action, ELEMENT_ACTIONS, ELEMENT_ROLES, MAX_ELEMENTS, MAX_ELEMENT_NAME_CHARS,
-    MAX_ELEMENT_NAME_FILTER_CHARS, MAX_ELEMENT_VALUE_CHARS,
+    is_element_action, ELEMENT_ACTIONS, ELEMENT_CAPTURE_ACTION, ELEMENT_ROLES, MAX_ELEMENTS,
+    MAX_ELEMENT_NAME_CHARS, MAX_ELEMENT_NAME_FILTER_CHARS, MAX_ELEMENT_VALUE_CHARS,
 };
 pub use envelope::{
     parse_command, parse_device_message, Access, Ack, CommandApproval, CommandEnvelope,

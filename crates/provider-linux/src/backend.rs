@@ -6,10 +6,11 @@ pub use dewee_provider_shared::{CaptureSource, KeyboardFocus, OsRect, StackedWin
 
 use crate::accessibility::Accessibility;
 pub use crate::elements::ModalWindows;
+use crate::image::Rgb;
 use crate::names::{DesktopEntry, RunningApp, SECURE_OWNERS};
 use dewee_desktop_control::{
-    AppId, AppInfo, DisplayInfo, ImageFormat, OsPoint, ProviderError, TakeoverSupport, WindowId,
-    WindowInfo,
+    AppId, AppInfo, DisplayInfo, ImageFormat, OsPoint, ProviderError, TakeoverSupport,
+    WindowBinding, WindowId, WindowInfo,
 };
 use std::sync::Arc;
 
@@ -219,6 +220,26 @@ pub trait Backend: 'static {
     fn seconds_since_human_input(&self) -> Option<f64>;
     /// Captures and encodes an image. No effect on the desktop.
     fn capture(&mut self, request: &CaptureRequest) -> Result<Vec<u8>, ProviderError>;
+
+    /// Whether one window's own content can be read here, whatever covers it: on X11 with
+    /// the Composite extension. On Wayland it cannot: the portal lets the person pick any
+    /// window, so nothing says the window shared is the granted application's.
+    fn pictures_windows(&self) -> bool {
+        false
+    }
+
+    /// The binding of `window`, one of [`Backend::windows`], while it is on a screen and
+    /// still owned by the process its id names.
+    fn bind_window(&self, window: &WindowInfo) -> Result<WindowBinding, ProviderError> {
+        let _ = window;
+        Err(ProviderError::UnsupportedEnvironment)
+    }
+
+    /// The pixels of the window `binding` names, from the window's own content.
+    fn picture_window(&mut self, binding: &WindowBinding) -> Result<Rgb, ProviderError> {
+        let _ = binding;
+        Err(ProviderError::UnsupportedEnvironment)
+    }
     /// True when another client grabbed pressing `key` with the modifiers `held` (and the
     /// lock keys now on) on the whole screen, a global shortcut: the key event would go to
     /// that client, not to the window with focus. False when it cannot be told.

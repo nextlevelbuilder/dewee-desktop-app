@@ -16,6 +16,16 @@ const OTHER_PID: i32 = 202;
 
 #[derive(Debug, Default)]
 pub(super) struct TestBackend {
+    /// One window can be captured alone, as on macOS 14.2 and later.
+    pub(super) pictures: bool,
+    /// Screen Recording is not granted.
+    pub(super) no_screen_recording: bool,
+    /// Added to every process's start time, as after a pid was used again.
+    pub(super) restarted: u64,
+    /// What a picture answers instead, for a window that draws nothing.
+    pub(super) picture_error: Option<ProviderError>,
+    /// The pictures asked for.
+    pub(super) pictured: Vec<CaptureRequest>,
     /// The accessibility tree, for background element actions.
     pub(super) tree: Option<super::element_tests::FakeTree>,
     displays: Vec<DisplayInfo>,
@@ -156,6 +166,16 @@ impl TestBackend {
         }
     }
 
+    /// Puts the windows `ids` of `app`, run by process `pid`, on screen.
+    pub(super) fn show(&mut self, app: &str, pid: i32, ids: &[&'static str]) {
+        for id in ids {
+            self.windows
+                .get_mut()
+                .push(window(id, app, bounds(200, 200, 400, 300), "2", false));
+            self.window_pids.insert(id, pid);
+        }
+    }
+
     fn focus(&self, id: &WindowId) {
         for w in self.windows.borrow_mut().iter_mut() {
             w.focused = w.id == *id;
@@ -174,7 +194,20 @@ impl Backend for TestBackend {
         self.tree.as_mut().map(|t| t as &mut dyn crate::ax::AxTree)
     }
     fn screen_recording_granted(&self) -> bool {
-        self.screen_recording
+        self.screen_recording && !self.no_screen_recording
+    }
+    fn pictures_windows(&self) -> bool {
+        self.pictures
+    }
+    fn process_start(&self, pid: i32) -> Option<u64> {
+        Some(u64::try_from(pid).unwrap() * 1_000 + self.restarted)
+    }
+    fn picture_window(&mut self, request: &CaptureRequest) -> Result<Vec<u8>, ProviderError> {
+        if let Some(error) = &self.picture_error {
+            return Err(error.clone());
+        }
+        self.pictured.push(request.clone());
+        Ok(vec![1, 2, 3])
     }
     fn accessibility_granted(&self) -> bool {
         self.accessibility

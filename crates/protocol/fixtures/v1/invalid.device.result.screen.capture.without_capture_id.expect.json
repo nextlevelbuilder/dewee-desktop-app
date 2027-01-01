@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.device.result.screen.capture.without_capture_id.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

@@ -12,6 +12,7 @@ use crate::common::{
     ms, trials, AfterStop, Load, Outcome, Report, Rng, StopRun, EMOJI, VIETNAMESE_NFD,
 };
 use crate::macos::describe;
+use crate::picture::Picture;
 use dewee_desktop_control::{
     ActionOutput, AppId, DesktopProvider, ElementRole, ElementView, RunError,
 };
@@ -40,12 +41,15 @@ use std::time::{Duration, Instant};
 
 /// The child run that shows the controls.
 pub(super) const ROLE: &str = "controls";
+/// The child run that covers that window with one colour, as another program would.
+pub(super) const COVER_ROLE: &str = "cover";
 pub(super) const EL_GRANT: &str = "selftest-elements";
 pub(super) const EL_ACTIONS: &[&str] = &[
     "elements.find",
     "elements.read",
     "elements.press",
     "elements.set_value",
+    "elements.capture",
 ];
 /// What the fixture's secure field holds. No result may carry it.
 const SECRET: &str = "s3cret-never-read-9f2c";
@@ -392,6 +396,17 @@ pub(super) fn fixture() -> ExitCode {
                 }
                 json!({})
             }
+            Some("minimise") => {
+                controls
+                    .window
+                    .setStyleMask(NSWindowStyleMask::Titled | NSWindowStyleMask::Miniaturizable);
+                controls.window.miniaturize(None);
+                json!({})
+            }
+            Some("restore") => {
+                controls.window.deminiaturize(None);
+                json!({})
+            }
             Some("modal") => {
                 modal = controls
                     .dialog(main, "Modal OK", MODAL_OK)
@@ -416,6 +431,63 @@ pub(super) fn fixture() -> ExitCode {
         println!("{answer}");
         let _ = std::io::stdout().flush();
     }
+}
+
+/// The child run: a window of one colour, over the controls window and above ordinary
+/// windows, that takes neither the focus nor the pointer. It ends when its input closes.
+pub(super) fn cover_fixture() -> ExitCode {
+    let Some(main) = MainThreadMarker::new() else {
+        eprintln!("fixture: must start on the main thread");
+        return ExitCode::FAILURE;
+    };
+    let app = NSApplication::sharedApplication(main);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    app.finishLaunching();
+    let cover = window(
+        main,
+        "Dewee selftest: cover",
+        rect(380.0, 350.0, 600.0, 400.0),
+    );
+    // SAFETY: documented AppKit setters with their declared argument types; 3 is
+    // NSFloatingWindowLevel, and the colour factory returns an NSColor.
+    unsafe {
+        let orange: Retained<NSObject> = msg_send![
+            class!(NSColor),
+            colorWithSRGBRed: 1.0_f64,
+            green: 0.55_f64,
+            blue: 0.0_f64,
+            alpha: 1.0_f64,
+        ];
+        let () = msg_send![&*cover, setStyleMask: 0_usize];
+        let () = msg_send![&*cover, setBackgroundColor: &*orange];
+        let () = msg_send![&*cover, setLevel: 3_isize];
+        let () = msg_send![&*cover, setIgnoresMouseEvents: true];
+    }
+    cover.orderFrontRegardless();
+    let (tx, rx) = mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        for _ in std::io::stdin().lock().lines() {}
+        let _ = tx.send(());
+    });
+    println!(
+        "{}",
+        json!({ "ready": true, "window": cover.windowNumber() as i64 })
+    );
+    let _ = std::io::stdout().flush();
+    // SAFETY: an immutable Foundation string constant, initialised when Foundation loads.
+    let mode = unsafe { NSDefaultRunLoopMode };
+    while matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+        let until = NSDate::dateWithTimeIntervalSinceNow(0.05);
+        if let Some(event) = app.nextEventMatchingMask_untilDate_inMode_dequeue(
+            NSEventMask::Any,
+            Some(&until),
+            mode,
+            true,
+        ) {
+            app.sendEvent(&event);
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 // ---------------------------------------------------------------- sampling the person
@@ -598,6 +670,77 @@ impl Elements {
         std::thread::sleep(Duration::from_secs(1));
         Ok(())
     }
+}
+
+/// The picture of `window` under the application's grant, with the person's desktop
+/// sampled around it.
+fn picture(e: &mut Elements, window: &str) -> Result<Picture, String> {
+    let args = json!({ "window_id": window, "format": "png" });
+    match e.quietly("elements.capture", args)? {
+        ActionOutput::WindowPicture { picture, .. } => Picture::decode(&picture.data),
+        other => Err(format!("unexpected {other:?}")),
+    }
+}
+
+/// The colour of the cover, however the display's colour space renders it.
+fn of_the_cover([red, green, blue]: [u8; 3]) -> bool {
+    red > 200 && (90..200).contains(&green) && blue < 90
+}
+
+/// Another program covers the window: its picture is the one taken with nothing over it,
+/// with no pixel of the cover.
+fn covered_picture(e: &mut Elements) -> Result<String, String> {
+    let window = e.controls.window.clone();
+    let open = picture(e, &window)?;
+    let cover = Fixture::start(COVER_ROLE)?;
+    std::thread::sleep(Duration::from_secs(1));
+    let system = System::new().map_err(|e| e.to_string())?;
+    let stack: Vec<String> = system
+        .window_stack()
+        .ok_or("the window list cannot be read")?
+        .into_iter()
+        .map(|w| w.id.to_string())
+        .collect();
+    let at = |id: &str| stack.iter().position(|w| w == id);
+    want(
+        matches!((at(&cover.window), at(&window)), (Some(over), Some(under)) if over < under),
+        "the cover is not above the window",
+    )?;
+    let covered = picture(e, &window)?;
+    drop(cover);
+    std::thread::sleep(Duration::from_secs(1));
+    let (before, after) = (open.count(of_the_cover), covered.count(of_the_cover));
+    want(
+        before == 0 && after == 0,
+        format!("{before} and {after} pixels of the cover's colour"),
+    )?;
+    want(
+        (covered.width, covered.height) == (open.width, open.height),
+        "the two pictures differ in size",
+    )?;
+    let same = covered.holds(&open, 0, 0)?;
+    Ok(format!(
+        "no pixel of the other program's colour; covered: {same}"
+    ))
+}
+
+/// Another application's window and a minimised one are refused.
+fn refused_pictures(e: &mut Elements, person: &str) -> Result<String, String> {
+    e.refused(
+        "elements.capture",
+        json!({ "window_id": person }),
+        FailureCode::TargetUnavailable,
+    )?;
+    let window = e.controls.window.clone();
+    e.tell("minimise")?;
+    let minimised = e.refused(
+        "elements.capture",
+        json!({ "window_id": window }),
+        FailureCode::TargetUnavailable,
+    );
+    e.tell("restore")?;
+    minimised?;
+    Ok("the person's window and the minimised window: target_unavailable".into())
 }
 
 fn pick(found: &[ElementView], name: &str) -> Result<ElementView, String> {
@@ -1119,6 +1262,17 @@ pub(super) fn steps(
     report.check("elements: while the person types elsewhere", checked);
     let checked = in_use(&mut e, &person.window);
     report.check("elements: application in use", checked);
+    if System::new().is_ok_and(|s| s.screen_recording_granted()) {
+        let checked = covered_picture(&mut e);
+        report.check("elements.capture: a covered window", checked);
+        let checked = refused_pictures(&mut e, &person.window);
+        report.check("elements.capture: refusals", checked);
+    } else {
+        report.step(
+            "elements.capture: a covered window",
+            Outcome::Skip("Screen Recording is not granted".into()),
+        );
+    }
 
     let clipboard = System::new()
         .and_then(|system| system.clipboard_text())

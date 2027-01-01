@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.command.element_capture_without_window.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

@@ -188,7 +188,7 @@ mod platform {
     use dewee_desktop_control::{
         ActionOutput, AppId, BackgroundSupport, DesktopAction, DesktopProvider, DisplayInfo,
         ElementHandle, ElementLanes, ElementNode, ElementQuery, FocusConstraint, FoundElements,
-        Frame, OsPoint, ProviderError, ProviderInfo,
+        Frame, ImageFormat, OsPoint, Picture, ProviderError, ProviderInfo, WindowBinding, WindowId,
     };
     use dewee_device_broker::TargetState;
     use dewee_device_host::host::{run, HostOptions, ProviderSetup};
@@ -269,6 +269,25 @@ mod platform {
             each!(self, p => p.set_element_value(app, handle, value))
         }
 
+        fn bind_window(
+            &mut self,
+            app: &AppId,
+            window: &WindowId,
+        ) -> Result<WindowBinding, ProviderError> {
+            each!(self, p => p.bind_window(app, window))
+        }
+
+        fn picture_window(
+            &mut self,
+            app: &AppId,
+            binding: &WindowBinding,
+            max_width: Option<u32>,
+            format: ImageFormat,
+            quality: u8,
+        ) -> Result<Picture, ProviderError> {
+            each!(self, p => p.picture_window(app, binding, max_width, format, quality))
+        }
+
         fn person_using(&mut self, app: &AppId) -> bool {
             each!(self, p => p.person_using(app))
         }
@@ -325,6 +344,10 @@ mod platform {
 
         fn app_identity(&self, app: &AppId) -> Option<Vec<String>> {
             each!(self, p => p.app_identity(app))
+        }
+
+        fn window_document(&self, app: &AppId, window: &WindowId) -> Option<String> {
+            each!(self, p => p.window_document(app, window))
         }
 
         fn element_lanes(&self) -> Option<ElementLanes> {
@@ -484,8 +507,8 @@ mod platform {
     use super::common::{code, events_from, options};
     use dewee_desktop_control::{
         ActionOutput, AppId, BackgroundSupport, DesktopAction, DesktopProvider, DisplayInfo,
-        ElementHandle, ElementNode, ElementQuery, FocusConstraint, FoundElements, Frame, OsPoint,
-        ProviderError, ProviderInfo,
+        ElementHandle, ElementLanes, ElementNode, ElementQuery, FocusConstraint, FoundElements,
+        Frame, ImageFormat, OsPoint, Picture, ProviderError, ProviderInfo, WindowBinding, WindowId,
     };
     use dewee_device_broker::TargetState;
     use dewee_device_host::host::{run, HostOptions, ProviderSetup};
@@ -582,6 +605,26 @@ mod platform {
             self.provider.set_element_value(app, handle, value)
         }
 
+        fn bind_window(
+            &mut self,
+            app: &AppId,
+            window: &WindowId,
+        ) -> Result<WindowBinding, ProviderError> {
+            self.provider.bind_window(app, window)
+        }
+
+        fn picture_window(
+            &mut self,
+            app: &AppId,
+            binding: &WindowBinding,
+            max_width: Option<u32>,
+            format: ImageFormat,
+            quality: u8,
+        ) -> Result<Picture, ProviderError> {
+            self.provider
+                .picture_window(app, binding, max_width, format, quality)
+        }
+
         fn person_using(&mut self, app: &AppId) -> bool {
             self.provider.person_using(app)
         }
@@ -630,6 +673,22 @@ mod platform {
 
         fn drawn_apps(&self) -> Option<Vec<AppId>> {
             self.provider.drawn_apps()
+        }
+
+        fn app_aliases(&self, apps: &[AppId]) -> Vec<Vec<AppId>> {
+            self.provider.app_aliases(apps)
+        }
+
+        fn app_identity(&self, app: &AppId) -> Option<Vec<String>> {
+            self.provider.app_identity(app)
+        }
+
+        fn window_document(&self, app: &AppId, window: &WindowId) -> Option<String> {
+            self.provider.window_document(app, window)
+        }
+
+        fn element_lanes(&self) -> Option<ElementLanes> {
+            self.provider.element_lanes()
         }
     }
 

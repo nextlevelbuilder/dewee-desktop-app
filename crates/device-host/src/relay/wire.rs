@@ -812,6 +812,7 @@ pub struct LeaseFencedEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dewee_device_protocol::ELEMENT_CAPTURE_ACTION;
     use serde_json::{json, Value};
 
     fn fixture(name: &str) -> Vec<u8> {
@@ -883,10 +884,27 @@ mod tests {
             session: SessionType::Aqua,
             compositor: None,
         };
+        let want: Value = serde_json::from_slice(&fixture(
+            "request.computer.device.capabilities.pictures.json",
+        ))
+        .unwrap();
+        assert_eq!(
+            sent(&capabilities("macos", "macos", "0.1.0", &all, 1)),
+            want
+        );
+        // A provider that takes no window pictures declares the elements alone.
+        let elements = BackgroundSupport {
+            actions: ElementAction::NAMES
+                .iter()
+                .copied()
+                .filter(|a| *a != ELEMENT_CAPTURE_ACTION)
+                .collect(),
+            ..all.clone()
+        };
         let want: Value =
             serde_json::from_slice(&fixture("request.computer.device.capabilities.json")).unwrap();
         assert_eq!(
-            sent(&capabilities("macos", "macos", "0.1.0", &all, 1)),
+            sent(&capabilities("macos", "macos", "0.1.0", &elements, 1)),
             want
         );
         let none = BackgroundSupport {
