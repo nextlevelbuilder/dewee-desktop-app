@@ -8,6 +8,7 @@ import { groupGrants } from "../../features/sharing/grants";
 import { ReasonButton } from "../../features/sharing/parts";
 import { useDevices, useRevokeDevice } from "../../features/sharing/use-devices";
 import { useDeviceGrants } from "../../features/sharing/use-grants";
+import { useCertificateCopy } from "../../features/start/use-certificate-warning";
 import { safeReturnPath } from "../../features/work/return-path";
 import { useLocale, useT } from "../../runtime";
 import { useReadFailure } from "../../shared/read-failure";
@@ -228,6 +229,7 @@ function DeviceListBody({
   onRemove: (device: DeviceView) => void;
 }) {
   const t = useT(devicesMessages);
+  const certificate = useCertificateCopy();
   const { allowed, enabled, data, queryKey, error, isError, isFetching, errorUpdateCount, refetch } = list;
   const withGrants = new Set(groupGrants(grants.data?.grants ?? [], [], grants.desktop).map((g) => g.deviceId));
   const location = useLocation();
@@ -268,7 +270,7 @@ function DeviceListBody({
       <StateNotice
         tone="bad"
         title={t("errorTitle")}
-        body={t(noAnswer ? "errorBody" : "errorAnsweredBody")}
+        body={certificate.body(t(noAnswer ? "errorBody" : "errorAnsweredBody"))}
         action={<RetryAction failure={failure} error={shown.error} onRetry={shown.retry} busy={shown.busy} className="btn btn-sm" />}
       />
     );

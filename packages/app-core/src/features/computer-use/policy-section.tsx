@@ -17,6 +17,7 @@ import { useReadFailure } from "../../shared/read-failure";
 import { ReadRetry, useRetryInPlace } from "../../shared/retry-action";
 import { useSession } from "../../shell/session";
 import { useDevices } from "../sharing/use-devices";
+import { useCertificateCopy } from "../start/use-certificate-warning";
 import { policyMessages } from "./policy-messages";
 import {
   type CapabilityChoice,
@@ -43,6 +44,7 @@ export function ComputerPolicySection() {
   const reason = useGateReason("computer-policy");
   const { capabilities } = useRuntime();
   const t = useT(policyMessages);
+  const certificate = useCertificateCopy();
   const workspaceId = useSession((s) => s.workspace?.id ?? null);
   const principalId = useSession((s) => s.user?.id ?? null);
 
@@ -70,7 +72,7 @@ export function ComputerPolicySection() {
   if (reason === "unreachable") {
     return (
       <Section>
-        <p className="s13 sub cu-policy-flat">{t("unreachable")}</p>
+        <p className="s13 sub cu-policy-flat">{certificate.body(t("unreachable"))}</p>
         {capabilities.refresh && (
           <div className="row">
             <Button small onClick={() => capabilities.refresh?.()}>

@@ -7,6 +7,7 @@ import { useAvailability, useLocale, useRuntime, useT } from "../../../runtime";
 import { ReadRetry, useRetryInPlace } from "../../../shared/retry-action";
 import { isBusinessApp } from "../../sources/model";
 import { BusinessAppView } from "../../sources/source-views";
+import { useCertificateCopy } from "../../start/use-certificate-warning";
 import { detailHref } from "../dock";
 import { appsMessages } from "../messages";
 import { useAppsData } from "../use-apps-data";
@@ -44,6 +45,7 @@ export function MiniAppPanelBody({
   onReopen?(): void;
 }) {
   const t = useT(panelHostMessages);
+  const certificate = useCertificateCopy();
   const ta = useT(appsMessages);
   const locale = useLocale();
   const runtime = useRuntime();
@@ -106,7 +108,7 @@ export function MiniAppPanelBody({
         <StateNotice
           tone="bad"
           title={t("loadErrorTitle", { name })}
-          body={t("loadErrorBody")}
+          body={certificate.body(t("loadErrorBody"))}
           action={
             <ReadRetry
               error={shown.error}

@@ -17,6 +17,7 @@ import { useEffect, useState } from "react";
 import { Link, useLocation } from "react-router";
 import { useAvailability, useLocale, useT } from "../../runtime";
 import { refetchPressed } from "../../shared/read-retry";
+import { useCertificateCopy } from "../start/use-certificate-warning";
 import { useBindings, useEvents, useGoogleStatus, usePickStatus, useRows, useSourceSteps, useSourcesScope } from "./hooks";
 import { sourcesMessages } from "./messages";
 import {
@@ -130,6 +131,7 @@ export function SourceProblemNotice({
   onReconnect?(): void;
 }) {
   const t = useT(sourcesMessages);
+  const certificate = useCertificateCopy();
   const problem = sourceProblem(error);
   const retry = (
     <button type="button" className="btn btn-sm" onClick={onRetry}>
@@ -191,7 +193,7 @@ export function SourceProblemNotice({
     case "off":
       return <StateNotice title={t("offTitle")} body={t("offBody")} />;
     default:
-      return <StateNotice title={t("failedTitle")} body={t("failedBody")} tone="bad" action={retry} />;
+      return <StateNotice title={t("failedTitle")} body={certificate.body(t("failedBody"))} tone="bad" action={retry} />;
   }
 }
 

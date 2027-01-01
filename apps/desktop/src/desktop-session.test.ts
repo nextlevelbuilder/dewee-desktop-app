@@ -2930,3 +2930,161 @@ describe("app view origin", () => {
     }
   });
 });
+
+describe("a signed-in call refused by the server's certificate pin", () => {
+  const REFUSED = {
+    code: "UNAVAILABLE",
+    message: "Nothing was sent.",
+    details: { relay_code: "certificate_changed", certificate_changed: true },
+  };
+
+  it("is not an unanswered server, and raises the warning until a later request is answered", async () => {
+    let refuse = true;
+    const host = fakeHost({
+      auth_session: () => signedIn(1, LAN_WS),
+      client_agents: () => (refuse ? Promise.reject(REFUSED) : {}),
+    });
+    const { relay, certificateRefusal } = await createDesktopSession(host.bridge);
+    const seen: (string | null)[] = [];
+    certificateRefusal.subscribe(() => seen.push(certificateRefusal.get()?.origin ?? null));
+
+    const failed = await relay.agents("ws_acme").catch((error: unknown) => error);
+    expect(failed).toBeInstanceOf(RpcError);
+    expect(isNoAnswer(failed)).toBe(false);
+    expect(certificateRefusal.get()).toEqual({ origin: LAN.origin, problem: "changed" });
+
+    refuse = false;
+    await relay.agents("ws_acme");
+    expect(seen).toEqual([LAN.origin, null]);
+  });
+
+  it("stays when a request sent before the refusal is answered after it", async () => {
+    let answer = (_: unknown) => {};
+    const host = fakeHost({
+      auth_session: () => signedIn(1, LAN_WS),
+      client_workspaces: () => new Promise((resolve) => (answer = resolve)),
+      client_agents: reject(REFUSED),
+    });
+    const { relay, certificateRefusal } = await createDesktopSession(host.bridge);
+    const earlier = relay.workspaces();
+    await expect(relay.agents("ws_acme")).rejects.toThrow();
+    answer({});
+    await earlier;
+    expect(certificateRefusal.get()?.origin).toBe(LAN.origin);
+  });
+
+  it("is not raised by an unanswered server, and leaves with the account", async () => {
+    let error: unknown = { code: "UNAVAILABLE", message: "x", details: { relay_code: "no_answer" } };
+    const host = fakeHost({ auth_session: () => signedIn(1, LAN_WS), client_agents: () => Promise.reject(error) });
+    const { relay, certificateRefusal } = await createDesktopSession(host.bridge);
+    await expect(relay.agents("ws_acme")).rejects.toBeInstanceOf(NoAnswerError);
+    expect(certificateRefusal.get()).toBeNull();
+    error = REFUSED;
+    await expect(relay.agents("ws_acme")).rejects.toThrow();
+    host.emit(signedOut(2));
+    expect(certificateRefusal.get()).toBeNull();
+  });
+
+  const UNTRUSTED = { code: "UNAVAILABLE", message: "x", details: { relay_code: "certificate_untrusted", certificate_untrusted: true } };
+  const ANSWERED = { code: "NOT_FOUND", message: "x", details: { relay_code: "not_found", status: 404 } };
+  const deferred = () => {
+    let settle = { resolve: (_: unknown) => {}, reject: (_: unknown) => {} };
+    const promise = new Promise((resolve, reject) => (settle = { resolve, reject }));
+    return { promise, ...settle };
+  };
+
+  it("says a certificate this computer does not trust is that, not a changed one", async () => {
+    const host = fakeHost({ auth_session: () => signedIn(1, LAN_WS), client_agents: reject(UNTRUSTED) });
+    const { relay, certificateRefusal } = await createDesktopSession(host.bridge);
+    expect(isNoAnswer(await relay.agents("ws_acme").catch((e: unknown) => e))).toBe(false);
+    expect(certificateRefusal.get()).toEqual({ origin: LAN.origin, problem: "untrusted" });
+  });
+
+  it("comes down when the server itself answers a later request with an error", async () => {
+    let error: unknown = REFUSED;
+    const host = fakeHost({ auth_session: () => signedIn(1, LAN_WS), client_agents: () => Promise.reject(error) });
+    const { relay, certificateRefusal } = await createDesktopSession(host.bridge);
+    await expect(relay.agents("ws_acme")).rejects.toThrow();
+    // A failure that never reached the server says nothing about the certificate.
+    error = { code: "UNAVAILABLE", message: "x", details: { relay_code: "no_answer" } };
+    await expect(relay.agents("ws_acme")).rejects.toThrow();
+    expect(certificateRefusal.get()).not.toBeNull();
+    error = ANSWERED;
+    await expect(relay.agents("ws_acme")).rejects.toThrow();
+    expect(certificateRefusal.get()).toBeNull();
+  });
+
+  it("ignores a refusal that arrives after the account changed, or after the pin was removed", async () => {
+    let late = deferred();
+    const host = fakeHost({ auth_session: () => signedIn(1, LAN_WS), client_agents: () => late.promise });
+    const { relay, certificateRefusal } = await createDesktopSession(host.bridge);
+
+    const sentBefore = relay.agents("ws_acme");
+    host.emit(signedIn(2, { ...LAN_WS, id: "other", origin: "https://other.example" }));
+    // Back again: the same account, but the request belongs to the earlier time.
+    host.emit(signedIn(3, LAN_WS));
+    late.reject(REFUSED);
+    await expect(sentBefore).rejects.toThrow();
+    expect(certificateRefusal.get()).toBeNull();
+
+    late = deferred();
+    const underOldPin = relay.agents("ws_acme");
+    certificateRefusal.forget(LAN.origin);
+    late.reject(REFUSED);
+    await expect(underOldPin).rejects.toThrow();
+    expect(certificateRefusal.get()).toBeNull();
+  });
+
+  it("is raised by a new account's first request, made before it has a workspace", async () => {
+    const host = fakeHost({ auth_session: () => signedIn(1, LAN_WS), client_workspaces: reject(REFUSED) });
+    const { certificateRefusal } = await createDesktopSession(host.bridge);
+    // No workspace yet, so reading the list is the first thing the app does for this account.
+    host.emit(signedIn(2, { ...LAN, id: "other", origin: "https://other.example" }));
+    await vi.waitFor(() => expect(certificateRefusal.get()?.origin).toBe("https://other.example"));
+  });
+
+  it("is raised by a new account's first request when the previous one had its list loaded", async () => {
+    let refuse = false;
+    const host = fakeHost({
+      auth_session: () => signedIn(1, LAN_WS),
+      client_workspaces: () => (refuse ? Promise.reject(REFUSED) : { workspaces: [] }),
+    });
+    const { adapter, certificateRefusal } = await createDesktopSession(host.bridge);
+    await adapter.workspaceList?.recheck(new AbortController().signal);
+    expect(adapter.workspaceList?.get()).not.toBeNull();
+    refuse = true;
+    // Dropping the previous list is what starts the new account's read.
+    host.emit(signedIn(2, { ...LAN, id: "other", origin: "https://other.example" }));
+    await vi.waitFor(() => expect(certificateRefusal.get()?.origin).toBe("https://other.example"));
+  });
+
+  it("asks the server again on recheck only while it stands", async () => {
+    const host = fakeHost({
+      auth_session: () => signedIn(1, LAN_WS),
+      client_agents: reject(REFUSED),
+      client_workspaces: () => ({ workspaces: [] }),
+    });
+    const { relay, certificateRefusal } = await createDesktopSession(host.bridge);
+    const asked = () => host.calls.filter((c) => c.command === "client_workspaces").length;
+    certificateRefusal.recheck();
+    expect(asked()).toBe(0);
+    await expect(relay.agents("ws_acme")).rejects.toThrow();
+    certificateRefusal.recheck();
+    await vi.waitFor(() => expect(certificateRefusal.get()).toBeNull());
+    expect(asked()).toBe(1);
+  });
+
+  it.each([
+    [
+      "an upload",
+      "client_upload",
+      (relay: ClientRelay) => relay.upload({ workspaceId: "ws_acme", fileName: "a.txt", bytes: new Uint8Array(1) }),
+    ],
+    ["a chat turn", "client_stream", (relay: ClientRelay) => relay.stream({ workspaceId: "ws_acme", message: "hi" }, () => {})],
+  ])("is raised by %s", async (_name, command, send) => {
+    const host = fakeHost({ auth_session: () => signedIn(1, LAN_WS), [command]: reject(REFUSED) });
+    const { relay, certificateRefusal } = await createDesktopSession(host.bridge);
+    await expect(send(relay)).rejects.toThrow();
+    expect(certificateRefusal.get()?.origin).toBe(LAN.origin);
+  });
+});

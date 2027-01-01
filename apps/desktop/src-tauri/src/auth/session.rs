@@ -321,12 +321,11 @@ impl ClientError {
     }
 
     /// This failure as the reason a side effect certainly had no effect: `relay_code` says so.
-    /// An ended sign-in, a rate limit and a changed certificate say it themselves and stay.
+    /// An ended sign-in, a rate limit and a refused certificate say it themselves and stay.
     fn without_effect(self, relay_code: &str) -> Self {
-        let certificate = self
-            .details
-            .as_ref()
-            .is_some_and(|d| d["certificate_changed"] == json!(true));
+        let certificate = self.details.as_ref().is_some_and(|d| {
+            d["certificate_changed"] == json!(true) || d["certificate_untrusted"] == json!(true)
+        });
         if certificate || matches!(self.code, "UNAUTHENTICATED" | "RATE_LIMITED") {
             return self;
         }
@@ -381,12 +380,23 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
     else {
         if matches!(error, ApiError::CertificateChanged) {
             // Refused before any request was sent, so the outcome is known: nothing happened.
-            // `certificate_changed` lets a screen say why, instead of "check your connection".
+            // Its own relay code keeps it apart from a server that did not answer, and
+            // `certificate_changed` lets a screen say why. No certificate or key goes with it.
             let mut refused = ClientError::new(
                 "UNAVAILABLE",
                 "Nothing was sent: the server's certificate does not match the CA pinned for it.",
             );
-            refused.details = Some(json!({ "relay_code": NO_ANSWER, "certificate_changed": true }));
+            refused.details =
+                Some(json!({ "relay_code": CERTIFICATE_CHANGED, "certificate_changed": true }));
+            return refused;
+        }
+        if matches!(error, ApiError::CertificateUntrusted) {
+            let mut refused = ClientError::new(
+                "UNAVAILABLE",
+                "Nothing was sent: this computer does not trust the server's certificate.",
+            );
+            refused.details =
+                Some(json!({ "relay_code": CERTIFICATE_UNTRUSTED, "certificate_untrusted": true }));
             return refused;
         }
         if matches!(error, ApiError::NotSent) {
@@ -487,6 +497,12 @@ pub const HANDOFF_REFUSED: &str = "handoff_refused";
 
 /// Relay code of a call that got no answer at all (see `map_api_error`).
 pub const NO_ANSWER: &str = "no_answer";
+
+/// Relay code of a call refused by the server's certificate pin (see `map_api_error`).
+pub const CERTIFICATE_CHANGED: &str = "certificate_changed";
+
+/// Relay code of a call to a pinned server whose certificate the operating system refused.
+pub const CERTIFICATE_UNTRUSTED: &str = "certificate_untrusted";
 
 /// Relay code of a call whose answer came but could not be read (see `map_api_error`).
 pub const UNEXPECTED_ANSWER: &str = "unexpected_answer";
@@ -1364,6 +1380,7 @@ impl SessionManager {
                     AuthFailure::Unreachable
                 }
                 ApiError::CertificateChanged => AuthFailure::CertificateChanged,
+                ApiError::CertificateUntrusted => AuthFailure::CertificateUntrusted,
                 ApiError::Status { status: 404, .. } => AuthFailure::NotOffered,
                 ApiError::Status { .. } => AuthFailure::Failed,
             })?;
@@ -1563,6 +1580,9 @@ impl SessionManager {
             }
             Err(RefreshError::Other(ApiError::CertificateChanged)) => {
                 Err(AuthFailure::CertificateChanged)
+            }
+            Err(RefreshError::Other(ApiError::CertificateUntrusted)) => {
+                Err(AuthFailure::CertificateUntrusted)
             }
             Err(RefreshError::Other(_)) => Err(AuthFailure::Failed),
         }
@@ -1929,7 +1949,7 @@ impl SessionManager {
         }
         if matches!(
             answer,
-            Err(ApiError::NotSent | ApiError::CertificateChanged)
+            Err(ApiError::NotSent | ApiError::CertificateChanged | ApiError::CertificateUntrusted)
         ) {
             return answer.map_err(|e| map_api_error(&e, true));
         }

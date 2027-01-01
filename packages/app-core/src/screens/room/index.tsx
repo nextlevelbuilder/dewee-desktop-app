@@ -17,6 +17,7 @@ import { quoteOf } from "../../features/rooms/quote";
 import { ThreadDrawer } from "../../features/rooms/thread-drawer";
 import { Timeline } from "../../features/rooms/timeline";
 import { useRoomFeed } from "../../features/rooms/use-room-feed";
+import { useCertificateCopy } from "../../features/start/use-certificate-warning";
 import { useAvailability, useConnectionState, useRuntime, useT } from "../../runtime";
 import { focusedControl } from "../../shared/focused-control";
 import "../../features/rooms/rooms.css";
@@ -74,6 +75,7 @@ function OpenRoom({ id, direct, compact }: { id: string; direct: boolean; compac
   const { feed, error, paging, offline, canReopen, request } = useRoomFeed(id);
   const titleOf = useRoomTitle();
   const t = useT(collab);
+  const certificate = useCertificateCopy();
   const { state, key } = useLocation();
   const lastVisit = useRef(key);
   const [params, setParams] = useSearchParams();
@@ -161,7 +163,7 @@ function OpenRoom({ id, direct, compact }: { id: string; direct: boolean; compac
         <div className="row">{back}</div>
         {failed ? (
           <StateNotice
-            title={t(offerReopen ? "reopenError" : "openError")}
+            title={offerReopen ? t("reopenError") : certificate.title(t("openError"))}
             action={
               offerReopen ? (
                 <Button small onClick={() => request("reset")} disabled={!connected}>

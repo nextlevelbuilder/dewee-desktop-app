@@ -6,6 +6,7 @@ import type { DeviceView } from "../../features/sharing/devices";
 import { canRevoke, type Grant, type GrantGroup, groupGrants } from "../../features/sharing/grants";
 import { ReasonButton } from "../../features/sharing/parts";
 import { useDeviceGrants, useRevokeGrant } from "../../features/sharing/use-grants";
+import { useCertificateCopy } from "../../features/start/use-certificate-warning";
 import { safeReturnPath } from "../../features/work/return-path";
 import { useLocale, useT } from "../../runtime";
 import { useReadFailure } from "../../shared/read-failure";
@@ -252,6 +253,7 @@ function GrantListBody({
   onRevoke: (grant: Grant, device: string) => void;
 }) {
   const t = useT(grantMessages);
+  const certificate = useCertificateCopy();
   const td = useT(devicesMessages);
   const location = useLocation();
   const { data, queryKey, error, isError, isFetching, errorUpdateCount, refetch } = grants;
@@ -281,7 +283,7 @@ function GrantListBody({
       <StateNotice
         tone="bad"
         title={t("errorTitle")}
-        body={t(noAnswer ? "errorBody" : "errorAnsweredBody")}
+        body={certificate.body(t(noAnswer ? "errorBody" : "errorAnsweredBody"))}
         action={<RetryAction failure={failure} error={shown.error} onRetry={shown.retry} busy={shown.busy} className="btn btn-sm" />}
       />
     );

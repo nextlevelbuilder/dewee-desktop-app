@@ -87,7 +87,7 @@ async function boot(): Promise<void> {
   // The organization's server policy, read by the host at start; a demo build keeps none.
   const managedServer = demo ? null : await loadManagedServer(hostBridge);
   // Demo builds keep no session, so they review no certificate.
-  const serverTrust = demo ? null : createServerTrustHost(hostBridge, () => preferences.getState().locale);
+  const serverTrust = demo ? null : createServerTrustHost(hostBridge, () => preferences.getState().locale, session?.certificateRefusal);
   const computerUse = await loadComputerUse(session, () => preferences.getState().locale);
   // Demo builds are never released, so they offer no updates.
   const updater = demo ? null : await loadUpdater();

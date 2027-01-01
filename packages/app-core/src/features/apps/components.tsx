@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { useLocale, useT } from "../../runtime";
 import { ReadRetry, useRetryInPlace } from "../../shared/retry-action";
+import { useCertificateCopy } from "../start/use-certificate-warning";
 import { appsMessages } from "./messages";
 import type { AppsData, AppTrust, Contribution, Localized } from "./types";
 import { useAppsData } from "./use-apps-data";
@@ -203,6 +204,7 @@ export function AppsDataGate({
   unavailable?: { title: string; body: string };
 }) {
   const t = useT(appsMessages);
+  const certificate = useCertificateCopy();
   const { enabled, query, queryKey } = useAppsData(feature);
   // Try again keeps the notice and its button in place while the retry runs.
   const shown = useRetryInPlace({ ...query, queryKey });
@@ -232,7 +234,7 @@ export function AppsDataGate({
       <StateNotice
         tone="bad"
         title={t("loadErrorTitle")}
-        body={t("loadErrorBody")}
+        body={certificate.body(t("loadErrorBody"))}
         action={<ReadRetry error={shown.error} onRetry={shown.retry} busy={shown.busy} />}
       />
     );

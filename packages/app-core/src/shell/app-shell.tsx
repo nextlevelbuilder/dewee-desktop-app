@@ -3,6 +3,7 @@ import { ariaKeyShortcut, DemoBadge, formatShortcut, Icon, Kbd, logoUrl, StateNo
 import { type ReactNode, type RefObject, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useMatches } from "react-router";
 import { useHostSignIn } from "../features/start/sign-in-adapter";
+import { useCertificateWarning } from "../features/start/use-certificate-warning";
 import type { ScreenId } from "../routes";
 import { useAvailability, useCapabilityRevision, useRuntime, useT } from "../runtime";
 import { AccountMenu } from "./account-menu";
@@ -223,12 +224,15 @@ export function Unavailable({ dark, reason = "server" }: { dark?: boolean; reaso
   const { pathname, search, hash } = useLocation();
   // A build that can sign in asks for it; one that cannot says so.
   const canSignIn = useHostSignIn();
+  const refused = useCertificateWarning() !== null;
   const signIn = !dark && reason === "signed-out" && canSignIn;
   const [titleKey, bodyKey] = dark
     ? (["darkTitle", "darkBody"] as const)
     : signIn
       ? (["signInNeededTitle", "signInNeededBody"] as const)
-      : UNAVAILABLE_TEXT[reason];
+      : reason === "unreachable" && refused
+        ? (["capCertificateTitle", "capCertificateBody"] as const)
+        : UNAVAILABLE_TEXT[reason];
   if (!dark && reason === "no-workspace")
     return (
       <div className="main" style={{ padding: 28 }}>

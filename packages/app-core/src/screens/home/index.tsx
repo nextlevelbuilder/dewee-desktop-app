@@ -6,9 +6,11 @@ import { SourceTodayCard } from "../../features/sources/today-card";
 import { startDemo } from "../../features/start/demo-registry";
 import { SampleBadge } from "../../features/start/page-header";
 import { useSignInSession } from "../../features/start/sign-in-adapter";
+import { useCertificateWarning } from "../../features/start/use-certificate-warning";
 import { SignInAgain } from "../../features/work/parts";
 import { useAvailability, useGateReason, useLocale, useRuntime, useT } from "../../runtime";
 import { useRetryInPlace } from "../../shared/retry-action";
+import { shellMessages } from "../../shell/messages";
 import { NoWorkspaceNotice } from "../../shell/no-workspace-notice";
 import type { CardLoad } from "./home-card";
 import { AcceptedCard, AgentsCard, NeedsYouCard, RoomsCard, SuggestedCard, TodayCard } from "./home-cards";
@@ -71,6 +73,9 @@ export default function HomeScreen() {
   const workReason = useGateReason("approvals");
   const usageReason = useGateReason("usage");
   const notice = workNotice(workReason);
+  // A refused certificate is not a connection to check.
+  const certificate = useCertificateWarning() !== null && workReason === "unreachable";
+  const ts = useT(shellMessages);
   const anyLive = live.work || live.chat || live.rooms || live.usage;
 
   // The sign-in adapter is the authority on the session: signed out means sign in first.
@@ -138,8 +143,8 @@ export default function HomeScreen() {
           <NoWorkspaceNotice fallback={{ title: t(notice[0]), body: t(notice[1]) }} />
         ) : notice ? (
           <StateNotice
-            title={t(notice[0])}
-            body={t(notice[1])}
+            title={certificate ? ts("capCertificateTitle") : t(notice[0])}
+            body={certificate ? ts("capCertificateBody") : t(notice[1])}
             action={
               workReason === "unreachable" && capabilities.refresh ? (
                 <button type="button" className="btn" onClick={() => capabilities.refresh?.()}>
