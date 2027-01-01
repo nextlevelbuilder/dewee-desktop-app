@@ -42,11 +42,12 @@ pub mod mac;
 pub use ax::{part_of, AxFault, AxInfo, AxNode, AxTree, AxValue, OsRelease, ScreenWindow};
 pub use backend::{
     Backend, CaptureRequest, CaptureSource, Flags, Focused, InputEvent, KeyboardFocus, MouseButton,
-    OsRect, StackedWindow, MAX_UNICODE_UNITS,
+    OsRect, StackedWindow, Unanswered, MAX_UNICODE_UNITS,
 };
 pub use dewee_provider_shared::OwnProcesses;
 pub use provider::{
-    app_id, is_unbundled, pick_window, unbundled_app_id, MacProvider, WindowMatch, PROVIDER_NAME,
+    app_id, is_unbundled, pick_window, unbundled_app_id, CutShort, MacProvider, WindowMatch,
+    PROVIDER_NAME,
 };
 
 /// The provider over the real macOS backend.

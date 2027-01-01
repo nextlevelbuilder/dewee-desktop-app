@@ -2,20 +2,23 @@
 //! under a command's `FocusConstraint` (the window under the point, the window with keyboard
 //! focus), how a capture maps to the session's pixels, the order of a drag, the id of
 //! an app that has no stable id of its own, keeping the watch for the person's input
-//! running, and telling whether they take over while an action runs.
+//! running, telling whether they take over while an action runs, and asking a question that
+//! a stop need not wait for.
 
 use dewee_desktop_control::{
     AppId, Bounds, CaptureTarget, CaptureTransform, DisplayInfo, FocusConstraint, OsPoint,
     PixelPoint, ProviderError, Region, WindowId, WindowInfo,
 };
 
+mod answer;
 mod drag;
 #[cfg(test)]
 mod tests;
 mod watch;
 
+pub use answer::{Asker, Unanswered};
 pub use drag::{drag, drag_path, on_a_display, Drag, DRAG_STEPS};
-pub use watch::{ActionWatch, InputLog, InputWatch, Keeper};
+pub use watch::{ActionWatch, InputLog, InputSeen, InputWatch, Keeper};
 
 /// The processes whose windows no agent input may reach: this broker and the Dewee
 /// Desktop app that started it, which shows the consent and approval dialogs. An agent

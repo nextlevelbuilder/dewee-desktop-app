@@ -32,7 +32,7 @@ use dewee_device_protocol::{FailureCode, Presence, ResourceRef};
 use dewee_provider_macos::mac::{permissions, run_until, StopHotkey, System};
 use dewee_provider_macos::{
     AxFault, AxInfo, AxNode, AxTree, AxValue, Backend, CaptureRequest, Focused, InputEvent,
-    MacProvider, OsRelease, OwnProcesses, ScreenWindow, StackedWindow,
+    MacProvider, OsRelease, OwnProcesses, ScreenWindow, StackedWindow, Unanswered,
 };
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, Sel};
@@ -696,6 +696,16 @@ impl Backend for Tap {
         checked(&self.log, "keyboard_focus", || self.inner.keyboard_focus())
     }
 
+    fn keyboard_focus_unless(
+        &mut self,
+        give_up: &dyn Fn() -> bool,
+    ) -> Result<Option<Focused>, Unanswered> {
+        let inner = &mut self.inner;
+        checked(&self.log, "keyboard_focus", || {
+            inner.keyboard_focus_unless(give_up)
+        })
+    }
+
     fn on_main_thread(&self) -> bool {
         self.inner.on_main_thread()
     }
@@ -949,6 +959,19 @@ impl Session {
         kept.map(|(at, reading)| format!("+{} ms {reading}", at.duration_since(since).as_millis()))
             .collect::<Vec<_>>()
             .join(", ")
+    }
+
+    /// Why the action that began at `since` ended early: what the provider says, where the
+    /// lane stands, what the input watch has counted and what the checks were told.
+    fn why_cut_short(&self, since: Instant) -> String {
+        let provider = self.run.session.provider();
+        format!(
+            "cut short by {:?}; lane {:?}; input watch {:?}; last checks: {}",
+            provider.cut_short(),
+            self.lane.state(),
+            provider.backend().inner.input_seen(),
+            self.readings_since(since)
+        )
     }
 
     /// A new grant store, lane and provider: a stopped lane never runs again.
@@ -1391,7 +1414,7 @@ fn type_into(
     }
     let started = Instant::now();
     s.act(&aimed(aim, &id), "keyboard.type", json!({ "text": typed }))
-        .map_err(|e| format!("{e}; last checks: {}", s.readings_since(started)))?;
+        .map_err(|e| format!("{e}; {}", s.why_cut_short(started)))?;
     let took = started.elapsed().as_millis();
     std::thread::sleep(Duration::from_millis(busy_ms));
     // Read until the text is right or has stopped changing, so that slow delivery is told

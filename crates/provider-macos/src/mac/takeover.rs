@@ -18,7 +18,7 @@
 //! When the person takes Accessibility back, the tap may still say it is on although no
 //! event arrives, so the watch asks for the permission too, and ends without it.
 
-use dewee_provider_shared::{InputLog, InputWatch};
+use dewee_provider_shared::{InputLog, InputSeen, InputWatch};
 use objc2_application_services::AXIsProcessTrusted;
 use objc2_core_foundation::{
     kCFRunLoopCommonModes, kCFRunLoopDefaultMode, CFMachPort, CFRetained, CFRunLoop,
@@ -291,6 +291,10 @@ impl InputWatch for Watch {
             return None;
         }
         self.state.log.seconds_since_human_input()
+    }
+
+    fn seen(&self) -> Option<InputSeen> {
+        Some(self.state.log.seen())
     }
 }
 
