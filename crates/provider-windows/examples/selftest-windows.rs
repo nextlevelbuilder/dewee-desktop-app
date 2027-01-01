@@ -1034,7 +1034,7 @@ mod selftest {
             Self::settle();
             let title = self.page().ok_or("the page's window is gone")?.title;
             check(
-                typed.is_ok() && title.starts_with("note:13"),
+                typed.is_ok() && title.starts_with("sign-in note:13"),
                 "three lines were typed into the text area",
                 format!("title {title:?}, result {:?}", typed.map_err(describe)),
             )
@@ -1105,9 +1105,9 @@ mod selftest {
 
     /// A field of several lines whose title says how much it holds.
     const NOTE_PAGE: &str = "<!doctype html><meta charset=\"utf-8\">\
-        <title>note:0</title>\
+        <title>sign-in note:0</title>\
         <textarea id=\"t\" autofocus></textarea>\
-        <script>t.oninput = () => { document.title = `note:${t.value.length}`; };\
+        <script>t.oninput = () => { document.title = `sign-in note:${t.value.length}`; };\
         </script>";
 
     /// What is in a captured image: it must decode and show more than one colour. An image
