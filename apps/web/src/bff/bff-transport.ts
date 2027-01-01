@@ -54,6 +54,7 @@ import {
   knowledgeDocumentsQuery,
   knowledgeDocumentsSearch,
   knowledgeSearchOf,
+  liveBody,
   MAX_FILE_BYTES,
   MAX_IMAGE_BYTES,
   type MediaRef,
@@ -86,6 +87,7 @@ import {
   mediaWire,
   NoAnswerError,
   type OpenedFile,
+  parseLiveResponse,
   parseMediaRef,
   type RelayFrame,
   type RelayTurn,
@@ -620,6 +622,20 @@ export class BffTransport implements Transport {
         return (await this.readImage(raw, signal)) as T;
       case "chat.media.upload":
         return (await this.upload(raw, options)) as T;
+      case "live.status":
+      case "live.start":
+      case "live.stop": {
+        const body = liveBody(method, raw);
+        if (!body) throw invalid("Invalid live session request.");
+        const operation = method.slice(5);
+        const result = await this.client.json(
+          "POST",
+          `${await this.workspacePath()}/live/${operation}`,
+          body,
+          method === "live.status" ? signal : undefined,
+        );
+        return parseLiveResponse(method, result) as T;
+      }
       case "chat.abort": {
         if (!p.sessionKey) throw invalid("A conversation is required.");
         const body: Record<string, string> = { session_key: p.sessionKey };

@@ -367,6 +367,7 @@ pub fn run() {
             auth_commands::client_trace,
             auth_commands::client_cancel,
             auth_commands::client_abort,
+            auth_commands::client_live,
             auth_commands::client_stream,
             auth_commands::client_upload,
             end_session::open_page,

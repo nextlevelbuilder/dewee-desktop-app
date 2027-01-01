@@ -2820,3 +2820,15 @@ describe("conversation list paging", () => {
     expect(bff.calls.at(-1)?.path).toBe("/bff/api/workspaces/ws_2/sessions?limit=50");
   });
 });
+
+it("checks live responses before connecting and refuses extra grant authority", async () => {
+  const { parts } = await boot({
+    "POST /bff/api/workspaces/ws_1/live/status": () => Response.json({ enabled: true }),
+    "POST /bff/api/workspaces/ws_1/live/start": () => Response.json({ url: "wss://example.invalid" }),
+  });
+  const t = parts.parts.transport;
+  await expect(t.request("live.status", {})).resolves.toEqual({ enabled: true });
+  const start = { agent_id: "assistant", session_key: "agent:assistant:app:direct:u-1", processor: "gemini-live", consent: true };
+  await expect(t.request("live.start", { ...start, room: "wrong" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+  await expect(t.request("live.start", start)).rejects.toThrow("Invalid live session response");
+});

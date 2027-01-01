@@ -2690,6 +2690,18 @@ describe("desktop chat over the relay", () => {
     expect(classifyError(error).kind).toBe("unknown");
   });
 
+  it("sends a live status read through the trusted workspace and rejects forged grant requests", async () => {
+    const host = fakeHost({ auth_session: ready(), client_live: () => ({ enabled: true }) });
+    const { transport } = await createDesktopSession(host.bridge);
+    await expect(transport.request("live.status", {})).resolves.toEqual({ enabled: true });
+    expect(host.calls.at(-1)).toEqual({
+      command: "client_live",
+      args: { request: { workspaceId: "ws_acme", operation: "status", body: {} } },
+    });
+    await expect(transport.request("live.start", { consent: false })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(host.calls.filter((c) => c.command === "client_live")).toHaveLength(1);
+  });
+
   it("stops a run as a side effect: no signal, no request id, an invalid agent left out", async () => {
     const host = fakeHost({ auth_session: ready(), client_abort: () => ({ aborted: true }), client_cancel: () => undefined });
     const { transport } = await createDesktopSession(host.bridge);

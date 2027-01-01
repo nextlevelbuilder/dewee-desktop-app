@@ -381,3 +381,9 @@ Base dev 61fcc15. Linux Chromium 154 with synthetic microphone, English componen
 - app-core `vitest run voice-note attachments.test composer-references room.test media-preview sent-files sent-image-preview composer-format composer-paste` passed 265. Includes a verified fixture composer upload, explicit Send and sign-out during recording.
 - web-worker `vitest run handler.test chat-media.test chat-file.test` passed 732. TypeScript passed in app-core, desktop, web and web-worker. Both Vite builds, service worker and no-test-catalog checks, staging Worker dry run, Tauri config schema and plist parsing passed.
 - No release gate change. See docs/MULTIMODAL-LIVE-WORKSPACE.md for boundaries and the L0 probe.
+
+## #212 / #214 personal voice, default off
+
+Linux, Chromium 154, synthetic mic. A temporary loopback LiveKit server and two SDK clients connected, transferred audio and deleted the room on departure. The first Python harness exited abnormally after delivery. Closing both SDK audio streams before disconnecting fixed the rerun. Chromium then exercised the actual joinLive client against that local server with a test grant and a simulated agent participant, reached listening, delivered frames to the worker's Microphone handler, muted and ended. The local fixture substituted the grant transport and the agent response. It did not use Cloud, Gemini or production credentials.
+
+Scoped Vitest runs included core live.test, live-voice.test, bff-web.test, handler.test and desktop-session.test. TypeScript, both renderer builds, service worker, test catalog exclusion and Linux cargo check --tests --locked passed. Independent QA, exact revisions and deployment status are tracked on the PR. Physical devices, provider output, latency, billing and signed-in staging remain open. No live release claim.

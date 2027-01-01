@@ -8,8 +8,7 @@ import { onSignOut } from "./verified-key";
 const copy = defineMessages({
   en: {
     title: "Voice note",
-    explain:
-      "Record up to 2 minutes on this device. Switching tabs while recording discards the note. Review before uploading. Live calls are unavailable here.",
+    explain: "Record up to 2 minutes on this device. Switching tabs while recording discards the note. Review before uploading.",
     start: "Start recording",
     stop: "Stop recording",
     recording: "Recording",
@@ -25,8 +24,7 @@ const copy = defineMessages({
   },
   vi: {
     title: "Tin nhắn thoại",
-    explain:
-      "Ghi âm tối đa 2 phút trên thiết bị này. Chuyển thẻ khi đang ghi sẽ hủy bản ghi. Nghe lại trước khi tải lên. Hiện chưa thể gọi trực tiếp tại đây.",
+    explain: "Ghi âm tối đa 2 phút trên thiết bị này. Chuyển thẻ khi đang ghi sẽ hủy bản ghi. Nghe lại trước khi tải lên.",
     start: "Bắt đầu ghi âm",
     stop: "Dừng ghi âm",
     recording: "Đang ghi âm",
