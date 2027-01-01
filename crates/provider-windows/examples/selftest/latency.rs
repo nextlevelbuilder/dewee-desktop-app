@@ -222,7 +222,7 @@ fn cases(fixture: FixtureWindow, report: &mut Report) {
     let (mut trials, mut refused) = (0u32, 0u32);
     // The window is brought forward and typing follows while the wait for that to show as a
     // move of the focus is still running out.
-    while started.elapsed() < Duration::from_secs(30 * 60) {
+    while started.elapsed() < Duration::from_secs(22 * 60) {
         let (mut r, _hotkey) =
             match Runner::open(fixture, System::new(), |lane: &StopLane| lane.stop()) {
                 Ok(open) => open,

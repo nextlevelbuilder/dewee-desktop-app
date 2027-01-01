@@ -418,9 +418,13 @@ impl Load {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
         let mut load = Self(Vec::new());
-        for _ in 0..cores * 4 {
+        for _ in 0..cores * 3 {
+            let mut command = Command::new(&exe);
+            // High priority, so that the others are woken late while one is busy.
+            #[cfg(windows)]
+            std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0000_0080);
             load.0.push(
-                Command::new(&exe)
+                command
                     .env(BURN_ROLE, "1")
                     .stdin(Stdio::piped())
                     .stdout(Stdio::null())
@@ -454,8 +458,14 @@ pub fn burn() -> ! {
         std::process::exit(0);
     });
     let mut x = 0u64;
+    let mut rng = Rng::new();
     loop {
-        x = std::hint::black_box(x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1));
+        let busy = std::time::Duration::from_millis(rng.between(20, 150));
+        let from = std::time::Instant::now();
+        while from.elapsed() < busy {
+            x = std::hint::black_box(x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(rng.between(50, 250)));
     }
 }
 
