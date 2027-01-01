@@ -265,6 +265,16 @@ pub(crate) fn password_verdict(is_password: Option<bool>, has_focus: Option<bool
     }
 }
 
+/// What the element with keyboard focus is, as its program says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FocusReport {
+    /// A value that changes when the focus moves to another element; `None` when it cannot
+    /// be told, or the element answered does not have the keyboard focus.
+    pub element: Option<u64>,
+    /// It is a password field; `None` when that cannot be told. See [`password_verdict`].
+    pub password: Option<bool>,
+}
+
 /// Makes the backend of one element lane; `None` when it cannot be made now.
 pub type ElementBackend<B> = Box<dyn Fn() -> Option<B> + Send + Sync>;
 
@@ -302,12 +312,21 @@ pub trait Backend: 'static {
     /// The wheel goes to the window under the pointer. When it does not (the person turned
     /// "scroll inactive windows" off), it goes to the window with keyboard focus.
     fn wheel_follows_pointer(&self) -> bool;
+    /// What has keyboard focus, read from one answer, so that what is said of the element
+    /// is said of that element. A program may answer with where the focus was a while ago.
+    fn focus_report(&self) -> FocusReport;
     /// The element with keyboard focus is a password field; `None` when it cannot be told,
     /// which counts as one. See [`password_verdict`].
-    fn password_focused(&self) -> Option<bool>;
-    /// Which element has keyboard focus, as a value that changes when the focus moves to
-    /// another one; `None` when it cannot be told.
-    fn focused_element(&self) -> Option<u64>;
+    fn password_focused(&self) -> Option<bool> {
+        self.focus_report().password
+    }
+    /// The element with keyboard focus takes the key `vk`, Tab or Enter, as text: a
+    /// console, or an editor of several lines. False when that cannot be told.
+    fn keeps_focus(&self, vk: u16) -> bool;
+    /// The element at `at` is a password field; `None` when it cannot be told.
+    fn password_at(&self, at: OsPoint) -> Option<bool>;
+    /// Milliseconds on a clock that only goes forward.
+    fn now_ms(&self) -> u64;
     /// The pointer.
     fn cursor(&self) -> Option<OsPoint>;
     /// How reliably the person's input is noticed now.

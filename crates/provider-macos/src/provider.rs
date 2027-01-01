@@ -35,10 +35,14 @@ const ELEMENT_LANES: usize = 1;
 const DRAG_STEP_MS: u64 = 8;
 /// Longest single sleep of `observe.wait`, so a stop ends it early.
 const WAIT_SLICE_MS: u64 = 50;
-/// Pause after Tab or Return, which can move the focus into a password field: a program
-/// turns secure input on only once it has handled the key, and until then the text that
-/// follows would pass the check and be typed into that field.
+/// Pause after input that can move the focus into a password field (Tab or Return within a
+/// text; at the end of typing, a key, a click, a drag or bringing something forward): a
+/// program turns secure input on only once it has handled the input, and until then the
+/// text that follows would pass the check and be typed into that field.
 const FOCUS_SETTLE_MS: u64 = 150;
+/// Pause between two pieces of typed text, so that a program that moves the focus by
+/// itself as text arrives has a moment to turn secure input on before the next check.
+const PIECE_PAUSE_MS: u64 = 5;
 /// Before a scroll, how often the cursor is read, and how long between two readings, until
 /// it is where the pointer was moved to.
 const ARRIVAL_CHECKS: u32 = 20;
@@ -442,6 +446,8 @@ impl<B: Backend> MacProvider<B> {
         for piece in typing_pieces(text) {
             if std::mem::take(&mut moving) {
                 self.wait(FOCUS_SETTLE_MS);
+            } else if progress.started {
+                self.wait(PIECE_PAUSE_MS);
             }
             self.guard_keys(focus, &progress)?;
             match piece {
@@ -452,10 +458,9 @@ impl<B: Backend> MacProvider<B> {
                 Piece::Text(text) => self.post(InputEvent::Unicode { text }, &mut progress)?,
             }
         }
-        // The next command's checks must see where a last Tab or Return went.
-        if moving {
-            self.wait(FOCUS_SETTLE_MS);
-        }
+        // The next command's checks must see where a last Tab or Return went, or where the
+        // program moved on to by itself.
+        self.wait(FOCUS_SETTLE_MS);
         Ok(())
     }
 
@@ -478,10 +483,8 @@ impl<B: Backend> MacProvider<B> {
             self.tap(code, flags, &mut progress)?;
         }
         self.release_modifiers(flags, &codes, &mut progress)?;
-        // Waited out as within a typed text: the next command may type where it went.
-        if code.is_some_and(|c| c == keys::RETURN || c == keys::TAB) {
-            self.wait(FOCUS_SETTLE_MS);
-        }
+        // Any key or shortcut can move the focus: the next command may type where it went.
+        self.wait(FOCUS_SETTLE_MS);
         Ok(())
     }
 
@@ -529,7 +532,9 @@ impl<B: Backend> MacProvider<B> {
                 &mut progress,
             )?;
         }
-        self.release_modifiers(flags, &codes, &mut progress)
+        self.release_modifiers(flags, &codes, &mut progress)?;
+        self.wait(FOCUS_SETTLE_MS);
+        Ok(())
     }
 
     fn drag(
@@ -548,7 +553,9 @@ impl<B: Backend> MacProvider<B> {
             },
             from,
             to,
-        )
+        )?;
+        self.wait(FOCUS_SETTLE_MS);
+        Ok(())
     }
 
     fn pointer(
@@ -991,6 +998,7 @@ impl<B: Backend> DesktopProvider for MacProvider<B> {
                     return Err(ProviderError::TargetGone);
                 }
                 self.backend.open_app(app)?;
+                self.wait(FOCUS_SETTLE_MS);
                 ActionOutput::Done
             }
             DesktopAction::FocusApp { app } => {
@@ -998,6 +1006,7 @@ impl<B: Backend> DesktopProvider for MacProvider<B> {
                     return Err(ProviderError::TargetGone);
                 }
                 self.backend.activate_app(app)?;
+                self.wait(FOCUS_SETTLE_MS);
                 ActionOutput::Done
             }
             DesktopAction::FocusWindow { window } => {
@@ -1011,6 +1020,7 @@ impl<B: Backend> DesktopProvider for MacProvider<B> {
                     return Err(ProviderError::TargetGone);
                 }
                 self.backend.raise_window(&w)?;
+                self.wait(FOCUS_SETTLE_MS);
                 ActionOutput::Done
             }
         })

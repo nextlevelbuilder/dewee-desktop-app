@@ -82,6 +82,10 @@ pub(super) struct TestBackend {
     /// A Tab or Return moves the focus into a password field, whose program turns secure
     /// input on only this much waiting later.
     password_field_lag_ms: Option<u64>,
+    /// The event after this many posted ones (a click, a key, a typed piece) moves the
+    /// focus into a password field, whose program turns secure input on only this much
+    /// waiting later.
+    moves_to_password: Option<(usize, u64)>,
     /// How much must have been waited for that secure input to be on.
     secure_from: Option<u64>,
     captures: Vec<CaptureRequest>,
@@ -378,6 +382,12 @@ impl Backend for TestBackend {
             if *code == crate::keys::RETURN || *code == crate::keys::TAB {
                 let lag = self.password_field_lag_ms;
                 self.secure_from = lag.map(|lag| self.slept + lag);
+            }
+        }
+        if let Some((after, lag)) = self.moves_to_password {
+            if n >= after {
+                self.moves_to_password = None;
+                self.secure_from = Some(self.slept + lag);
             }
         }
         if let Some((after, lane)) = self.stop_after.clone() {
@@ -826,6 +836,42 @@ fn text_after_a_tab_or_return_never_reaches_the_password_field_it_moved_to() {
         assert_eq!(p.backend.posted.len(), 3, "{:?}", p.backend.posted);
         assert!(held_nothing(&p));
     }
+}
+
+#[test]
+fn the_command_after_a_click_a_key_or_text_sees_the_password_field_it_moved_to() {
+    let cases = [
+        // A click: the move, the press and the release.
+        (click(Button::Left, 1, Vec::new()), vec![IN_FIXTURE], 3),
+        // A key that is neither Tab nor Return.
+        (key(&["down"]), Vec::new(), 2),
+        // Text that a program answers by moving on, as from one digit's field to the next.
+        (type_text("1234"), Vec::new(), 1),
+    ];
+    for (action, points, events) in cases {
+        let mut p = provider();
+        p.backend.moves_to_password = Some((events, 100));
+        p.perform(&action, &points, &on_app(FIXTURE)).unwrap();
+        let posted = p.backend.posted.len();
+        assert_eq!(
+            p.perform(&type_text("secret"), &[], &on_app(FIXTURE)),
+            Err(ProviderError::SecureInput),
+            "{action:?}"
+        );
+        assert_eq!(p.backend.posted.len(), posted, "{action:?}");
+    }
+}
+
+#[test]
+fn a_program_that_moves_to_a_password_field_while_text_is_typed_gets_time_to_say_so() {
+    let mut p = provider();
+    p.backend.moves_to_password = Some((2, 3));
+    assert_eq!(
+        p.perform(&type_text(&"a".repeat(70)), &[], &on_app(FIXTURE)),
+        Err(ProviderError::FailedAfterStart)
+    );
+    assert_eq!(p.backend.posted.len(), 2, "{:?}", p.backend.posted);
+    assert!(held_nothing(&p));
 }
 
 #[test]

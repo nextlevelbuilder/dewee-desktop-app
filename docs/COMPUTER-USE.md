@@ -95,7 +95,7 @@ No agent can answer a prompt with its own input. While a consent prompt is open,
 
 **Where input lands under an app or window target (macOS).** Keys and text are posted to the target app's process only. Pointer events cannot be, because one posted to a process names no window and no view receives it. They go to the login session, each only after the window under the point is checked to be one the target allows; a drag starts only when its whole path is, and a scroll is sent only once the cursor has arrived. A window that appears between that check and the event would receive it. A drag checks its whole path before the button goes down and its drop point again before release, but not each step in between, so a window that appears over the path during the drag is passed over with the button held. The Linux (X11) and Windows providers check a drag's whole path the same way under an app or window target.
 
-**A protected surface that comes up during an action (macOS).** The lock screen, permission prompts and, before a key event, secure input are asked about again before every key event or typed chunk, and the lock screen and prompts before each click, scroll and step of a drag. The Linux provider asks about the lock screen and prompts before every input event, and the Windows provider asks about them and password fields. After a Tab or Return the provider waits 150 ms before anything else, so a program can turn secure input on for a password field the key moved to. The wait is fixed: macOS does not say which field took the focus.
+**A protected surface that comes up during an action (macOS).** The lock screen, permission prompts and, before a key event, secure input are asked about again before every key event or typed chunk, and the lock screen and prompts before each click, scroll and step of a drag. The Linux provider asks about the lock screen and prompts before every input event, and the Windows provider asks about them and password fields. How the providers keep text out of a password field that focus has only just reached is under [Typing and password fields](#typing-and-password-fields).
 
 Folder access is attached only in staging builds. The Gateway side (nextlevelbuilder/dewee#3821, merged into its `dev`) must be deployed to staging first, because a Gateway without it refuses the `files.*` action names the device advertises.
 
@@ -107,6 +107,31 @@ Owner test on the macOS, Linux and Windows beta, against staging:
 4. Press stop while a prompt is open: the prompt closes and nothing is written.
 5. With an approval prompt open, ask the agent to click or type into it: nothing reaches the prompt.
 6. Ask the agent to write a file of many short lines: the approval prompt stays usable, with its buttons on screen.
+
+## Typing and password fields
+
+Text and keys are not sent into a password field. The check asks what has focus, and a program answers when it gets to it: a browser may go on reporting the field it has just left. So the check is repeated before every key and every piece of text (at most 20 UTF-16 units), and input that can move the focus is given time to show.
+
+**Windows.** The provider reads the focused element from UI Automation (and the password style of a Win32 edit control), and sends nothing unless that element has the keyboard focus, can be told apart from others and says it takes no password.
+
+- After a click, a drag, bringing a window or application forward, a key or shortcut, or typed text, the next input waits until another element is reported or 1 s has passed since.
+- After a Tab or Enter it waits up to 1 s to see another element. If none is seen and the field does not take that key as text, where the focus is is unknown: the rest of the text is not typed (`outcome_unknown`), and further text is refused `secure_input` until another element is reported, something is clicked, or 5 s have passed. A field takes the key as text when it is a console, a Win32 edit control of several lines, a document no web engine draws, or, for Enter only, a field that says it holds several lines, such as a browser's text area.
+- A newly reported element must still be reported 50 ms later. An element that changes between two pieces of text, without the provider having moved it, must come to rest before the next piece.
+- A click on a password field holds back all keys and text for that window until something else is clicked or the person uses the mouse or keyboard, whatever the program reports meanwhile.
+
+The price: a Tab or Enter that leaves the focus in a single-line field ends the text there; so does a Tab in a code editor drawn by a web engine. The agent looks, then sends the rest.
+
+**macOS.** The provider refuses keys while secure keyboard entry is on, which a program turns on when its password field has focus. It waits 150 ms after a Tab or Return within a text, and at the end of typing, a key, a click, a drag or bringing something forward, and 5 ms between two pieces of text. macOS does not tell it which field took the focus.
+
+**Linux (X11, Wayland and the virtual screen).** Typed keys and text are **not** checked for a password field. Only the background element actions refuse password fields. Keys are refused while another program holds the keyboard, which an ordinary password field does not do.
+
+**What the check cannot see.** These remain, on Windows and macOS:
+
+- A program that reports a focus move later than the waits above, or not at all, is believed: after 1 s following a click, a shortcut or a window switch, and after 5 s following an unseen Tab or Enter.
+- A program that moves the focus by itself while text is arriving (a form that advances from field to field) receives what is already on its way in whichever field has the focus when it reads it. The check before a piece sees only a move already made and reported, and nothing tells the provider that a program has read what was sent.
+- Focus can move between a check and the event that follows it.
+- In a field that takes Enter as text, a program that answers Enter by moving to a password field is caught only if it reports the move within 1 s.
+- A password field a program does not mark as one, including a password prompt in a terminal, looks like any other field.
 
 ## Broker IPC: pause, stop one grant, takeover, certificate pins
 

@@ -34,8 +34,8 @@ pub use guard::release_held_on_eof;
 pub use hotkey::{HotkeyError, StopHotkey, STOP_HOTKEY};
 
 use crate::backend::{
-    Backend, CaptureRequest, Control, ControlDetails, Desktop, ElementBackend, HeldInput,
-    InputEvent, PersonRecent, Press, Target,
+    Backend, CaptureRequest, Control, ControlDetails, Desktop, ElementBackend, FocusReport,
+    HeldInput, InputEvent, PersonRecent, Press, Target,
 };
 use crate::guard::Teller;
 use crate::image::Rgb;
@@ -47,7 +47,7 @@ use dewee_desktop_control::{
 use dewee_provider_shared::Keeper;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
@@ -420,12 +420,23 @@ impl Backend for System {
         asked.is_ok() && routing == MOUSEWHEEL_ROUTING_MOUSE_POS
     }
 
-    fn password_focused(&self) -> Option<bool> {
-        password::focused()
+    fn focus_report(&self) -> FocusReport {
+        password::report()
     }
 
-    fn focused_element(&self) -> Option<u64> {
-        password::focused_element()
+    fn keeps_focus(&self, vk: u16) -> bool {
+        password::keeps_focus(vk)
+    }
+
+    fn password_at(&self, at: OsPoint) -> Option<bool> {
+        dpi_aware();
+        password::at(at)
+    }
+
+    fn now_ms(&self) -> u64 {
+        static STARTED: OnceLock<Instant> = OnceLock::new();
+        let elapsed = STARTED.get_or_init(Instant::now).elapsed();
+        u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
     }
 
     fn cursor(&self) -> Option<OsPoint> {

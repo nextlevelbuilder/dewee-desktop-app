@@ -358,3 +358,13 @@ Stop hotkey to both lanes answered, p50 / p95 / max in ms, limit p95 250 ms:
 - The Linux X11 stop check **failed** in two of the first three runs of this change (`f7405be4`, `45ef372e`; passed on `e148403e`, and on `9b4a7f09` and `e87b4ecb` after them): a grant asked for right after a resume was refused as `stopped`. The stop step and the Linux product code are the same as on `dev`, and about 900 trials in the Linux container did not reproduce it. The cause is **not proven**. The run now resumes only once the hotkey's work has returned, accepts only a state written after the resume, and says how often the hotkey fired if it happens again. One thing seen while looking: the lanes see a stop before it is written to the journal, and the broker is told of it only after that write. Since then the broker is told first and the write comes last, tested in the Linux container with a journal whose append is held (`the_broker_hears_of_a_stop_before_the_stop_is_written`); the order before the change fails that test. This does not show it caused the failure above.
 - On `e87b4ecb` the macOS parity job, which has no lanes in it, **failed** 1 of 80 steps: stop while typing Vietnamese NFD with 8 CPU burners, p95 261.9 ms against 250, the slowest trials waiting on the `keyboard_focus` question to the front application. A re-run of the job on the same commit passed 80 of 80 (that step p95 87.7 ms). This change does not touch that path, and the same question had taken 386.5 ms at worst in a run without these changes (run 53055203894). The limit is unchanged.
 - **NOT TESTED**: a physical computer, a real Gateway.
+
+## Computer Use: text waits for the focus to be established (Linux container only)
+
+Refs #583. 2027-01-01: **no physical computer**, and no gate or slice status above changes.
+
+- Deterministic tests over the fake backends reproduce a late focus report and failed before the change: Windows, a report that stays on the old field past the 1 s wait after a Tab, after a click, and a move the program makes while text is typed (3 tests); macOS, secure input coming on after a click, a key, typed text, and while text is typed (2 tests).
+- The one hosted-runner failure that prompted this (`browser password field after Tab`, run 53096866303) was not reproduced, and what UI Automation answered with during it is **not known**. The provider went on typing when it had not seen a Tab move the focus; it now does not.
+- Linux (X11 and Wayland) does not check typed keys for password fields, before or after this change.
+- **NOT TESTED**: a physical computer, a real Gateway.
+
