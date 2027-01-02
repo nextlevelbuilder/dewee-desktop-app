@@ -13,6 +13,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RuntimeProvider } from "../../runtime";
 import { useSession } from "../../shell/session";
+import type { CertificateRefusal, ServerTrustHost } from "../start/server-trust";
 import { SignInAdapterProvider } from "../start/sign-in-adapter";
 import { createFakeAdapter, TEST_ACCOUNT } from "../start/test-runtime.test-utils";
 import {
@@ -99,7 +100,11 @@ afterEach(() => {
 
 type Read = (params: unknown, signal: AbortSignal | undefined) => unknown;
 
-function setup(node: React.ReactNode, read: Read = async () => png(), opts: { scope?: typeof SCOPE | null; locale?: "en" | "vi" } = {}) {
+function setup(
+  node: React.ReactNode,
+  read: Read = async () => png(),
+  opts: { scope?: typeof SCOPE | null; locale?: "en" | "vi"; refusal?: CertificateRefusal } = {},
+) {
   const asked = vi.fn(read);
   const openAgentFile = vi.fn(async () => ({ outcome: "opened" as const }));
   const runtime = {
@@ -110,6 +115,7 @@ function setup(node: React.ReactNode, read: Read = async () => png(), opts: { sc
     preferences: createPreferences(memoryStorage(), opts.locale ?? "en"),
     openExternal: vi.fn(),
     openAgentFile,
+    ...(opts.refusal ? { serverTrust: { refusal: opts.refusal } as ServerTrustHost } : {}),
   };
   const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
   useSession.getState().setSession(TEST_ACCOUNT.user, TEST_ACCOUNT.workspace);
@@ -217,6 +223,35 @@ describe("an image an agent delivered", () => {
       fireEvent.click(link() as HTMLElement);
     });
     expect(openAgentFile).toHaveBeenCalledWith(expect.objectContaining({ ...SCOPE, path: PATH }));
+  });
+
+  it("names the certificate, not the connection, only while its warning stands", async () => {
+    let warning: { origin: string; problem: "changed" } | null = { origin: "https://chat.corp.example", problem: "changed" };
+    const listeners = new Set<() => void>();
+    const refusal: CertificateRefusal = {
+      get: () => warning,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      forget: () => {},
+      recheck: () => {},
+    };
+    setup(
+      item(agentRow([IMAGE])),
+      async () => {
+        throw new RpcError({ code: "certificate_changed", message: "" });
+      },
+      { refusal },
+    );
+    await comeNear();
+    expect(screen.getByText("Waiting on the server's certificate")).toBeTruthy();
+    expect(screen.queryByText("Can't reach Dewee")).toBeNull();
+    act(() => {
+      warning = null;
+      for (const listener of listeners) listener();
+    });
+    expect(screen.getByText("Can't reach Dewee")).toBeTruthy();
   });
 
   it("is read again after a lost connection, when it next comes near or the device is back online", async () => {

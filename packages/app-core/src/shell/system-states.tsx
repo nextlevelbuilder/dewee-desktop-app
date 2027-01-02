@@ -249,7 +249,7 @@ function DegradedBanner() {
   const t = useT(shellMessages);
   const locale = useLocale();
   const degraded = useAppStatus((s) => s.degraded);
-  const certificate = useCertificateCopy();
+  const refused = useCertificateWarning() !== null;
   const entries = Object.entries(degraded) as [StatusArea, { lastUpdate: number | null }][];
   if (entries.length === 0) return null;
   const areas = entries.map(([a]) => t(AREA_KEY[a])).join(", ");
@@ -257,7 +257,7 @@ function DegradedBanner() {
   const body =
     times.length > 0
       ? t("degradedBody", { areas, time: formatTime(new Date(Math.min(...times)), locale) })
-      : certificate.body(t("degradedNever", { areas }));
+      : t(refused ? "degradedRefused" : "degradedNever", { areas });
   return (
     <div className="sysbanner warn">
       <b className="s13">{t("degradedTitle")}</b>

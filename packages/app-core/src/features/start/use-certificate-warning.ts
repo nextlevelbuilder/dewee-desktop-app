@@ -1,4 +1,4 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useRuntime, useT } from "../../runtime";
 import { shellMessages } from "../../shell/messages";
 import type { CertificateWarning } from "./server-trust";
@@ -19,8 +19,12 @@ export function useCertificateWarning(): CertificateWarning | null {
 export function useCertificateCopy(): { title(own: string): string; body(own: string): string } {
   const refused = useCertificateWarning() !== null;
   const t = useT(shellMessages);
-  return {
-    title: (own) => (refused ? t("capCertificateTitle") : own),
-    body: (own) => (refused ? t("capCertificateBody") : own),
-  };
+  // The same object until the words change, so an effect may depend on it.
+  return useMemo(
+    () => ({
+      title: (own: string) => (refused ? t("capCertificateTitle") : own),
+      body: (own: string) => (refused ? t("capCertificateBody") : own),
+    }),
+    [refused, t],
+  );
 }

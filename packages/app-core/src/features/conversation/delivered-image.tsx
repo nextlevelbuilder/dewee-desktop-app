@@ -33,7 +33,6 @@ export function useDeliveredRead(scope: AgentFileScope | null): (path: string) =
   const owner = useVerifiedKey(PREVIEW_PART);
   const { transport } = useRuntime();
   const t = useT(markdownMessages);
-  const certificate = useCertificateCopy();
   return (path) => async (signal) => {
     if (!scope) return t("imageNoPreview");
     let state = keptImage(owner, scope, path);
@@ -41,9 +40,7 @@ export function useDeliveredRead(scope: AgentFileScope | null): (path: string) =
       state = await readDeliveredImage(transport, scope, path, signal);
       keepImage(owner, scope, path, state);
     }
-    if ("blob" in state) return state.blob;
-    const why = t(FAILURE_COPY[state.failure] ?? "imageNoPreview");
-    return state.failure === "offline" ? certificate.title(why) : why;
+    return "blob" in state ? state.blob : t(FAILURE_COPY[state.failure] ?? "imageNoPreview");
   };
 }
 
