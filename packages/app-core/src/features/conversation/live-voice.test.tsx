@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { RuntimeProvider } from "../../runtime";
+import type { CertificateRefusal, ServerTrustHost } from "../start/server-trust";
 import { createTestRuntime } from "../start/test-runtime.test-utils";
 import { LiveVoice } from "./live-voice";
 
@@ -45,8 +46,9 @@ function grant() {
 }
 const start = vi.fn();
 const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
-async function show(enabled = true) {
+async function show(enabled = true, refusal?: CertificateRefusal) {
   const { runtime } = createTestRuntime({ demo: false });
+  if (refusal) runtime.serverTrust = { refusal } as ServerTrustHost;
   Object.defineProperty(runtime.transport, "kind", { value: "web" });
   const request = vi.fn(async (method: string) =>
     method === "live.status" ? { enabled } : method === "live.start" ? start() : { stopped: true },
@@ -120,6 +122,14 @@ it.each(["unknown guest", "wrong local identity"])("refuses %s before microphone
   await screen.findByText(/Call interrupted/);
   expect(capture).not.toHaveBeenCalled();
   expect(disconnect).toHaveBeenCalledOnce();
+});
+it("still says the microphone is off, without blaming the connection, while a certificate is refused", async () => {
+  agent.kind = "human";
+  const warning = { origin: "https://chat.corp.example", problem: "changed" } as const;
+  await show(true, { get: () => warning, subscribe: () => () => {}, forget: () => {}, recheck: () => {} });
+  click(consent);
+  await screen.findByText(/Call interrupted\. Your microphone is off\. This stays off while the server's certificate is refused/);
+  expect(screen.queryByText(/Check your connection/)).toBeNull();
 });
 it("releases a late microphone after leaving the chat", async () => {
   const pending = deferred<typeof stream>();

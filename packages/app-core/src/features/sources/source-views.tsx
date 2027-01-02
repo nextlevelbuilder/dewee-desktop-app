@@ -166,7 +166,14 @@ export function SourceProblemNotice({
     case "rate-limited":
       return <RateLimited seconds={problem.retryAfterSeconds} onRetry={onRetry} />;
     case "unavailable":
-      return <StateNotice title={t("unavailableReadTitle")} body={t("unavailableReadBody")} tone="bad" action={retry} />;
+      return (
+        <StateNotice
+          title={certificate.title(t("unavailableReadTitle"))}
+          body={certificate.body(t("unavailableReadBody"))}
+          tone="bad"
+          action={retry}
+        />
+      );
     case "expired":
       return <StateNotice title={t("expiredTitle")} body={t("expiredBody")} tone="warn" action={retry} />;
     case "not-set-up":

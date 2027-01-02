@@ -1,8 +1,9 @@
 import { Button, Dialog } from "@dewee/ui";
 import { type KeyboardEvent, type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useT } from "../../runtime";
+import { useCertificateCopy } from "../start/use-certificate-warning";
 import { mediaMessages } from "./media-messages";
-import { convMessages } from "./messages";
+import { convMessages, markdownMessages } from "./messages";
 import { useObjectUrl } from "./use-object-url";
 import "./media.css";
 
@@ -64,6 +65,8 @@ function Viewer({
 }) {
   const t = useT(mediaMessages);
   const c = useT(convMessages);
+  const md = useT(markdownMessages);
+  const certificate = useCertificateCopy();
   const { source } = image;
   const [read, setRead] = useState<Blob | string | undefined>(() => (typeof source === "function" ? undefined : source));
   // The source is read once per image shown: a new function for the same image is not a new read.
@@ -166,7 +169,9 @@ function Viewer({
     }
   };
 
-  const failure = typeof read === "string" ? read : broken ? c("previewBroken") : undefined;
+  // A read's words are kept; the certificate's replace "can't reach" only while its warning stands.
+  const said = read === md("imageOffline") ? certificate.title(read) : read;
+  const failure = typeof said === "string" ? said : broken ? c("previewBroken") : undefined;
   const shown = !!url && !failure;
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: shortcuts for the buttons below; each has its own control

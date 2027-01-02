@@ -2,6 +2,7 @@ import { defineMessages } from "@dewee/core";
 import { Button, Dialog, Icon } from "@dewee/ui";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useConnectionState, useRuntime, useT } from "../../runtime";
+import { useCertificateCopy, useCertificateWarning } from "../start/use-certificate-warning";
 import { joinLive, type LiveState } from "./live-call";
 import { onSignOut, useVerifiedKey } from "./verified-key";
 
@@ -29,6 +30,7 @@ const copy = defineMessages({
     ended: "Call ended.",
     expired: "Time’s up. Start a new call to continue.",
     failed: "Call interrupted. Your microphone is off. Check your connection before starting another call.",
+    interrupted: "Call interrupted. Your microphone is off.",
   },
   vi: {
     title: "Trò chuyện thoại",
@@ -53,6 +55,7 @@ const copy = defineMessages({
     ended: "Cuộc gọi đã kết thúc.",
     expired: "Đã hết giờ. Hãy gọi lại để tiếp tục.",
     failed: "Cuộc gọi bị gián đoạn. Micrô đã tắt. Hãy kiểm tra kết nối trước khi gọi lại.",
+    interrupted: "Cuộc gọi bị gián đoạn. Micrô đã tắt.",
   },
 });
 
@@ -90,6 +93,8 @@ function Launcher({ target, compact }: { target: Target; compact?: boolean }) {
 function CallDialog({ target, close }: { target: Target; close: () => void }) {
   const t = useT(copy);
   const { transport } = useRuntime();
+  const certificate = useCertificateCopy();
+  const refused = useCertificateWarning() !== null;
   const [ready, setReady] = useState<boolean>();
   const [state, setState] = useState<LiveState>();
   const audio = useRef<HTMLAudioElement>(null);
@@ -146,6 +151,13 @@ function CallDialog({ target, close }: { target: Target; close: () => void }) {
     });
   }
   const active = state?.phase === "listening" || state?.phase === "joining";
+  const status = () => {
+    if (!state) return t(ready === undefined ? "checking" : ready ? "explain" : "unavailable");
+    if (state.muted) return t("muted");
+    // The microphone is still said to be off: only the advice about the connection gives way.
+    if (state.phase === "failed" && refused) return `${t("interrupted")} ${certificate.body(t("failed"))}`;
+    return t(state.phase);
+  };
   const end = () => {
     if (active) call.current?.end();
     else close();
@@ -155,9 +167,7 @@ function CallDialog({ target, close }: { target: Target; close: () => void }) {
       <h2 className="h2">{t("title")}</h2>
       {/* biome-ignore lint/a11y/useMediaCaption: live captions are rendered from transcription events below */}
       <audio ref={audio} hidden />
-      <p role="status">
-        {state ? t(state.muted ? "muted" : state.phase) : t(ready === undefined ? "checking" : ready ? "explain" : "unavailable")}
-      </p>
+      <p role="status">{status()}</p>
       {state?.caption && (
         <p dir="auto" style={{ overflowWrap: "anywhere" }}>
           <strong>{t(state.caption.mine ? "mine" : "assistant")} </strong>

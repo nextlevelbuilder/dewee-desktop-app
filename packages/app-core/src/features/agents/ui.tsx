@@ -4,6 +4,7 @@ import { Link, useLocation } from "react-router";
 import { useT } from "../../runtime";
 import { type ReadFailure, type ReadFailureKind, useReadFailure } from "../../shared/read-failure";
 import { RetryAction } from "../../shared/retry-action";
+import { useCertificateCopy } from "../start/use-certificate-warning";
 import { laneMessages } from "./messages";
 import "./lane.css";
 
@@ -65,6 +66,9 @@ export function LoadError({
   const location = useLocation();
   const failure = useReadFailure(error);
   const { title, body } = copyFor(failure);
+  const certificate = useCertificateCopy();
+  // "Couldn't load" speaks of no answer or of the server's own: neither is so for a refused certificate.
+  const words = title === "errorTitle" && body !== "unreadableBody" ? certificate.body(t(body)) : t(body);
   const action =
     failure.kind === "signed-out" ? (
       <Link className="btn-p" to="/login" state={{ from: `${location.pathname}${location.search}${location.hash}` }}>
@@ -81,7 +85,7 @@ export function LoadError({
     <StateNotice
       tone={BAD_TONE.has(failure.kind) ? "bad" : undefined}
       title={t(title)}
-      body={failure.kind === "not-found" && notFoundBody ? notFoundBody : t(body)}
+      body={failure.kind === "not-found" && notFoundBody ? notFoundBody : words}
       action={action}
     />
   );
